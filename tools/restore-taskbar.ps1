@@ -19,10 +19,10 @@ if (Test-Path $stateFile) {
     try { $wasAutohide = [bool](Get-Content $stateFile -Raw | ConvertFrom-Json).was_autohide } catch {}
 }
 
-$main = [IslandTaskbar]::FindWindowEx([IntPtr]::Zero, [IntPtr]::Zero, 'Shell_TrayWnd', $null)
+$main = [IslandTaskbar]::FindWindowEx([IntPtr]::Zero, [IntPtr]::Zero, 'Shell_TrayWnd', [NullString]::Value)
 $windows = @($main)
 $after = [IntPtr]::Zero
-while (($after = [IslandTaskbar]::FindWindowEx([IntPtr]::Zero, $after, 'Shell_SecondaryTrayWnd', $null)) -ne [IntPtr]::Zero) { $windows += $after }
+while (($after = [IslandTaskbar]::FindWindowEx([IntPtr]::Zero, $after, 'Shell_SecondaryTrayWnd', [NullString]::Value)) -ne [IntPtr]::Zero) { $windows += $after }
 foreach ($w in $windows) { if ($w -ne [IntPtr]::Zero) { [void][IslandTaskbar]::ShowWindow($w, 8) } } # SW_SHOWNA
 
 $data = New-Object IslandTaskbar+APPBARDATA

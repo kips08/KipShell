@@ -7,7 +7,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, ShowWindow, SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNA,
+    FindWindowExW, FindWindowW, IsWindowVisible, ShowWindow, SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNA,
 };
 
 const ABS_AUTOHIDE: u32 = 0x1;
@@ -67,6 +67,12 @@ fn show_all(cmd: SHOW_WINDOW_CMD) {
 
 fn save(state: TaskbarState, state_file: &Path) -> windows::core::Result<()> {
     state.save(state_file).map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e.to_string()))
+}
+
+/// Whether any taskbar is on screen (Explorer restarted, or another program showed it).
+pub fn is_any_visible() -> bool {
+    // SAFETY: IsWindowVisible only reads a flag of a window handle from FindWindow.
+    all_taskbars().into_iter().any(|hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool())
 }
 
 /// Hides every taskbar. Safe to call again after Explorer restarts.
