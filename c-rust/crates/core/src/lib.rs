@@ -1,1 +1,6 @@
 //! Pure, testable logic for Island Dock. No Win32 calls and no `unsafe` here.
+
+pub mod paths;
+pub mod taskbar_state;
+
+pub use taskbar_state::TaskbarState;
