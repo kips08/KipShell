@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos,
     GetForegroundWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
     TrackPopupMenu, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, HMENU,
-    MA_NOACTIVATE, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, OBJID_WINDOW, TPM_BOTTOMALIGN, TPM_CENTERALIGN, TPM_NONOTIFY,
+    MA_NOACTIVATE, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, OBJID_WINDOW, TPM_BOTTOMALIGN, TPM_NONOTIFY,
     TPM_RETURNCMD, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
@@ -394,7 +394,7 @@ fn click(hwnd: HWND, x_px: i32, button: u32) {
             let front = unsafe { GetForegroundWindow() }.0 as isize;
             if item.windows.len() > 1 {
                 // Several windows: let the user pick one, as the taskbar does.
-                pick_window(hwnd, &item, at, front);
+                pick_window(&item, at, front);
                 return;
             }
             match on_click(&item, front, None) {
@@ -408,38 +408,24 @@ fn click(hwnd: HWND, x_px: i32, button: u32) {
     }
 }
 
-/// The app's windows in a list above its icon; the one in front is checked. Modal: no borrow held.
-fn pick_window(hwnd: HWND, item: &Item, at: POINT, front: isize) {
-    let Some(titles) = with_dock(|d| {
+/// Live previews of the app's windows above its icon; the dock stays up while they show.
+fn pick_window(item: &Item, at: POINT, front: isize) {
+    let Some((windows, scale)) = with_dock(|d| {
         d.menu_open = true;
-        item.windows
+        let titles = item.windows
             .iter()
-            .map(|h| d.windows.iter().find(|w| w.hwnd == *h).map(|w| w.title.clone()).unwrap_or_default())
-            .collect::<Vec<String>>()
+            .map(|h| (*h, d.windows.iter().find(|w| w.hwnd == *h).map(|w| w.title.clone()).unwrap_or_default()))
+            .collect::<Vec<_>>();
+        (titles, d.scale)
     }) else {
         return;
     };
-    // SAFETY: a menu we create, show modally on our own window, and destroy.
-    let cmd = unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        for (i, title) in titles.iter().enumerate() {
-            let short: String = title.chars().take(70).collect();
-            let flags = if item.windows[i] == front { MF_STRING | MF_CHECKED } else { MF_STRING };
-            let _ = AppendMenuW(menu, flags, CMD_WINDOW + i, &HSTRING::from(short));
-        }
-        let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_CENTERALIGN, at.x, at.y, 0, hwnd, None).0 as usize;
-        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-        cmd
-    };
-    with_dock(|d| {
-        d.menu_open = false;
-        d.left_at = None;
+    crate::window_preview::show(at, scale, windows, front, || {
+        with_dock(|d| {
+            d.menu_open = false;
+            d.left_at = None;
+        });
     });
-    if (CMD_WINDOW..CMD_WINDOW + item.windows.len()).contains(&cmd) {
-        apps::focus(item.windows[cmd - CMD_WINDOW]);
-    }
 }
 
 fn start_launch(item: &Item) {

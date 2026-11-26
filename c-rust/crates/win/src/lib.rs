@@ -14,3 +14,4 @@ pub mod apps;
 pub mod icons;
 pub mod dock_window;
 pub mod tray_overflow;
+pub mod window_preview;
