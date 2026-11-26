@@ -41,7 +41,7 @@ fn is_shell(hwnd: HWND) -> bool {
     SHELL_CLASSES.contains(&class_name(hwnd).as_str())
 }
 
-fn window_pid(hwnd: HWND) -> u32 {
+pub(crate) fn window_pid(hwnd: HWND) -> u32 {
     let mut pid = 0;
     // SAFETY: reads the owning process id into a local.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
@@ -63,7 +63,7 @@ pub fn primary_rect() -> RECT {
     primary_monitor().1
 }
 
-fn is_cloaked(hwnd: HWND) -> bool {
+pub(crate) fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     // SAFETY: reads a u32 attribute into a local of the matching size.
     unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4) }.is_ok() && cloaked != 0
@@ -197,7 +197,7 @@ pub struct Focused {
     pub is_desktop: bool,
 }
 
-fn process_path(pid: u32) -> Option<String> {
+pub(crate) fn process_path(pid: u32) -> Option<String> {
     // SAFETY: opens the process for a name query only and closes the handle.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -257,7 +257,7 @@ fn app_name(path: &str) -> String {
     name
 }
 
-fn window_text(hwnd: HWND) -> String {
+pub(crate) fn window_text(hwnd: HWND) -> String {
     let mut buf = [0u16; 256];
     // SAFETY: InternalGetWindowText reads the cached title without messaging the window.
     let n = unsafe { InternalGetWindowText(hwnd, &mut buf) };

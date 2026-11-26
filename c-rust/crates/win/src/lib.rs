@@ -10,3 +10,5 @@ pub mod scene;
 pub mod appbar;
 pub mod clock;
 pub mod power;
+pub mod apps;
+pub mod icons;

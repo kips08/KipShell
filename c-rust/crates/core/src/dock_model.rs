@@ -10,6 +10,9 @@ pub struct Pin {
     pub app_id: String,
     pub path: String,
     pub name: String,
+    /// The shortcut's target exe, lowercase: windows rarely carry the AppUserModelID the pin has.
+    #[serde(default)]
+    pub target: String,
 }
 
 /// A top-level window the dock should show.
@@ -31,6 +34,8 @@ pub struct Item {
 
 fn belongs(window: &Window, pin: &Pin) -> bool {
     window.app_id == pin.app_id
+        // Only windows without an id of their own: Chrome's other profiles get their own icon, as on the taskbar.
+        || (!pin.target.is_empty() && window.app_id == window.exe && window.exe.to_lowercase() == pin.target)
         || (pin.path.to_lowercase().ends_with(".exe") && window.exe.to_lowercase() == pin.path.to_lowercase())
 }
 
@@ -99,7 +104,7 @@ mod tests {
     use super::*;
 
     fn pin(app_id: &str, path: &str) -> Pin {
-        Pin { app_id: app_id.into(), path: path.into(), name: app_id.into() }
+        Pin { app_id: app_id.into(), path: path.into(), name: app_id.into(), target: String::new() }
     }
 
     fn win(hwnd: isize, app_id: &str, exe: &str) -> Window {
@@ -130,6 +135,17 @@ mod tests {
         let got = items(&pins, &wins);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].windows, [1, 2]);
+    }
+
+    #[test]
+    fn windows_group_under_their_pin_by_shortcut_target() {
+        let word = Pin { target: "c:/office/winword.exe".into(), ..pin("Microsoft.Office.WINWORD.EXE.15", "Word.lnk") };
+        let got = items(&[word], &[win(1, "c:/office/winword.exe", "c:/office/winword.exe")]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].windows, [1]);
+        // A window with its own AppUserModelID (a second Chrome profile) stays a separate icon, as on the taskbar.
+        let chrome = Pin { target: "c:/chrome.exe".into(), ..pin("Chrome", "Chrome.lnk") };
+        assert_eq!(items(&[chrome], &[win(2, "Chrome.Profile3", "c:/chrome.exe")]).len(), 2);
     }
 
     #[test]

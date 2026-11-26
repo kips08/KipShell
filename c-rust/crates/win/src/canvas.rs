@@ -5,16 +5,17 @@ use island_core::bar::Rgb;
 use windows::core::{w, Result, HSTRING};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+    D2D1_BITMAP_PROPERTIES, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -213,6 +214,75 @@ impl Canvas {
             let _ = layout.GetMetrics(&mut metrics);
         }
         metrics.width.min(max_width)
+    }
+
+    /// A bitmap of `width`×`height` premultiplied BGRA pixels, usable with `image` on this canvas.
+    pub fn bitmap(&self, width: u32, height: u32, bgra: &[u8]) -> Option<ID2D1Bitmap> {
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        // SAFETY: `bgra` holds width × height × 4 bytes and outlives the call (D2D copies it).
+        unsafe {
+            self.target
+                .CreateBitmap(D2D_SIZE_U { width, height }, Some(bgra.as_ptr() as _), width * 4, &props)
+                .ok()
+        }
+    }
+
+    pub fn image(&mut self, bitmap: &ID2D1Bitmap, rect: (f32, f32, f32, f32), alpha: f32) {
+        let r = D2D_RECT_F { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 };
+        // SAFETY: draws a bitmap made by this render target inside an open BeginDraw.
+        unsafe { self.target.DrawBitmap(bitmap, Some(&r), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) };
+    }
+
+    /// A rounded rectangle, optionally with a 1 px border of (colour, alpha).
+    pub fn rounded(&mut self, rect: (f32, f32, f32, f32), radius: f32, fill: Rgb, fill_alpha: f32, border: Option<(Rgb, f32)>) {
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 },
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: draws inside an open BeginDraw; brushes live for the call.
+        unsafe {
+            if let Ok(brush) = self.target.CreateSolidColorBrush(&color(fill, fill_alpha), None) {
+                self.target.FillRoundedRectangle(&rr, &brush);
+            }
+            if let Some((rgb, alpha)) = border {
+                let inner = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F { left: rect.0 + 0.5, top: rect.1 + 0.5, right: rect.2 - 0.5, bottom: rect.3 - 0.5 },
+                    ..rr
+                };
+                if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
+                    self.target.DrawRoundedRectangle(&inner, &brush, 1.0, None);
+                }
+            }
+        }
+    }
+
+    pub fn circle(&mut self, center: (f32, f32), radius: f32, rgb: Rgb, alpha: f32) {
+        let e = D2D1_ELLIPSE { point: D2D_POINT_2F { x: center.0, y: center.1 }, radiusX: radius, radiusY: radius };
+        // SAFETY: draws inside an open BeginDraw; the brush lives for the call.
+        unsafe {
+            if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
+                self.target.FillEllipse(&e, &brush);
+            }
+        }
+    }
+
+    /// `s` centred in `rect` (the fallback icon's letter).
+    pub fn centered(&mut self, s: &str, font: Font, rect: (f32, f32, f32, f32), rgb: Rgb, alpha: f32) {
+        let Some(format) = self.layout_format(font) else { return };
+        let text: Vec<u16> = s.encode_utf16().collect();
+        // SAFETY: lays out an owned buffer and draws it inside an open BeginDraw.
+        unsafe {
+            let Ok(layout) = self.dwrite.CreateTextLayout(&text, format, rect.2 - rect.0, rect.3 - rect.1) else { return };
+            let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
+                self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0, y: rect.1 }, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+        }
     }
 
     /// Ends the frame and shows it on `hwnd` at (`x`, `y`) with `opacity` 0..1.
