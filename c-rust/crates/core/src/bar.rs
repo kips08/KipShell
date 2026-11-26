@@ -50,6 +50,20 @@ pub fn look(scene: &Scene, hide_when_maximized: bool) -> Look {
     }
 }
 
+/// Shell processes whose overlays (Task View, Alt+Tab, Start, search, snipping) cover the
+/// monitor briefly; they must not count as a fullscreen app, or maximized windows jump.
+pub fn is_shell_overlay(exe_file_name: &str) -> bool {
+    const SHELL: [&str; 6] = [
+        "explorer.exe",
+        "shellexperiencehost.exe",
+        "searchhost.exe",
+        "startmenuexperiencehost.exe",
+        "screenclippinghost.exe",
+        "snippingtool.exe",
+    ];
+    SHELL.contains(&exe_file_name.to_ascii_lowercase().as_str())
+}
+
 /// 0..1, the mod's weights (L2768).
 pub fn luminance(c: Rgb) -> f32 {
     (0.299 * c.0 as f32 + 0.587 * c.1 as f32 + 0.114 * c.2 as f32) / 255.0
@@ -142,6 +156,15 @@ mod tests {
     fn fullscreen_hides_even_when_hiding_is_off() {
         let l = look(&Scene { fullscreen: true, maximized: Some(None), ..Scene::default() }, false);
         assert!(!l.shown);
+    }
+
+    #[test]
+    fn shell_overlays_are_not_fullscreen_apps() {
+        // Task View, Alt+Tab, Start, search and the snip overlay cover the monitor for a moment.
+        for exe in ["explorer.exe", "EXPLORER.EXE", "ShellExperienceHost.exe", "SearchHost.exe", "StartMenuExperienceHost.exe", "ScreenClippingHost.exe"] {
+            assert!(is_shell_overlay(exe), "{exe}");
+        }
+        assert!(!is_shell_overlay("chrome.exe"));
     }
 
     #[test]

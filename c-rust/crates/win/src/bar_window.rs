@@ -11,12 +11,13 @@ use island_core::bar::{app_label, look, text_color, Fill, Look, Rgb, Spring};
 use island_core::settings::Settings;
 use std::cell::{Cell, RefCell};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    IsWindow, KillTimer, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, MSG,
+    IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, MSG,
     MSGFLT_ALLOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, MA_NOACTIVATE,
@@ -44,6 +45,9 @@ const ANIM_TIMER: usize = 3;
 const ANIM_MS: u32 = 16;
 const MSG_FOREGROUND: u32 = WM_APP + 1;
 const MSG_APPBAR: u32 = WM_APP + 2;
+const MSG_RESCALE: u32 = WM_APP + 3;
+/// Explorer's appbar notification: another appbar or the taskbar moved.
+const ABN_POSCHANGED: usize = 1;
 const OFFSCREEN: i32 = -32000;
 
 type Callback = RefCell<Option<Box<dyn FnMut()>>>;
@@ -58,6 +62,8 @@ struct Bar {
     fill: Fill,
     opacity: Spring,
     reserved: i32,
+    /// Where Explorer put our strip (below any other top appbar).
+    top: i32,
     label: String,
     clock: String,
     logo_end: f32,
@@ -85,9 +91,15 @@ fn with_bar<T>(f: impl FnOnce(&mut Bar) -> T) -> Option<T> {
     BAR.with(|b| b.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
-fn metrics(hwnd: HWND) -> (f32, i32, RECT) {
-    // SAFETY: reads the DPI of our own window.
-    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+/// Scale from the primary monitor, not our window: the window parks off-screen when hidden.
+fn metrics() -> (f32, i32, RECT) {
+    let (mut dpi, mut unused) = (96u32, 0u32);
+    // SAFETY: reads the effective DPI of the primary monitor into locals.
+    unsafe {
+        let primary = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let _ = GetDpiForMonitor(primary, MDT_EFFECTIVE_DPI, &mut dpi, &mut unused);
+    }
+    let dpi = dpi.max(96);
     let scale = dpi as f32 / 96.0;
     (scale, (BAR_HEIGHT * scale).round() as i32, scene::primary_rect())
 }
@@ -119,7 +131,7 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     let limit = if bar.label.contains(" · ") { LABEL_MAX } else { LABEL_MAX_NAME_ONLY };
     let room = clock_x - PADDING * s - x;
     c.text(&bar.label, Font::Text, x, (limit * s).min(room), fg, 0.95);
-    let (px, py) = if bar.opacity.value <= 0.0 { (OFFSCREEN, OFFSCREEN) } else { (bar.monitor.left, bar.monitor.top) };
+    let (px, py) = if bar.opacity.value <= 0.0 { (OFFSCREEN, OFFSCREEN) } else { (bar.monitor.left, bar.top) };
     let _ = c.present(hwnd, px, py, bar.opacity.value);
 }
 
@@ -144,7 +156,8 @@ fn start_animation(hwnd: HWND) {
 /// Reads the screen, applies the new look: strip size, then fade target.
 fn check(hwnd: HWND) {
     let Some((height, hide)) = with_bar(|bar| (bar.height, bar.hide_when_maximized)) else { return };
-    let new = look(&scene::read(height), hide);
+    let scene = scene::read(height);
+    let new = look(&scene, hide);
     let Some((reserve_change, shown_change, monitor)) = with_bar(|bar| {
         let px = if new.reserve { bar.height } else { 0 };
         let reserve_change = (bar.reserved != px).then_some(px);
@@ -160,7 +173,12 @@ fn check(hwnd: HWND) {
         return;
     };
     if let Some(px) = reserve_change {
-        appbar::set_thickness(hwnd, monitor, px);
+        let top = appbar::set_thickness(hwnd, monitor, px);
+        with_bar(|bar| bar.top = top);
+    }
+    if scene.fullscreen && shown_change {
+        // Gone at once: a fading bar would sit on top of the fullscreen app for a second.
+        with_bar(|bar| bar.opacity = Spring { value: 0.0, velocity: 0.0 });
     }
     if shown_change {
         start_animation(hwnd);
@@ -196,7 +214,7 @@ fn tick_clock(hwnd: HWND) {
 }
 
 fn rescale(hwnd: HWND) {
-    let (scale, height, monitor) = metrics(hwnd);
+    let (scale, height, monitor) = metrics();
     let reserved = with_bar(|bar| {
         (bar.scale, bar.height, bar.monitor) = (scale, height, monitor);
         if bar.reserved > 0 {
@@ -205,15 +223,23 @@ fn rescale(hwnd: HWND) {
         bar.reserved
     });
     if let Some(px) = reserved {
-        appbar::set_thickness(hwnd, monitor, px);
+        let top = appbar::set_thickness(hwnd, monitor, px);
+        with_bar(|bar| bar.top = top);
     }
     redraw(hwnd);
 }
 
 fn reregister(hwnd: HWND) {
     appbar::register(hwnd, MSG_APPBAR);
+    reapply(hwnd);
+}
+
+/// Asks Explorer for our strip again (it moves when other appbars come or go).
+fn reapply(hwnd: HWND) {
     if let Some((px, monitor)) = with_bar(|bar| (bar.reserved, bar.monitor)) {
-        appbar::set_thickness(hwnd, monitor, px);
+        let top = appbar::set_thickness(hwnd, monitor, px);
+        with_bar(|bar| bar.top = top);
+        redraw(hwnd);
     }
 }
 
@@ -247,13 +273,23 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             LRESULT(0)
         }
         MSG_FOREGROUND => {
+            scene::forget_color();
             if refresh_label() {
                 redraw(hwnd);
             }
             check(hwnd);
             LRESULT(0)
         }
-        MSG_APPBAR => LRESULT(0),
+        MSG_APPBAR => {
+            if wparam.0 == ABN_POSCHANGED {
+                reapply(hwnd);
+            }
+            LRESULT(0)
+        }
+        MSG_RESCALE => {
+            rescale(hwnd);
+            LRESULT(0)
+        }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
@@ -267,7 +303,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             LRESULT(0)
         }
         WM_DPICHANGED | WM_DISPLAYCHANGE => {
-            rescale(hwnd);
+            // These can arrive nested (inside present or an appbar call): rescale from the loop.
+            // SAFETY: posts a plain message to our own window.
+            let _ = unsafe { PostMessageW(hwnd, MSG_RESCALE, WPARAM(0), LPARAM(0)) };
             LRESULT(0)
         }
         WM_ENDSESSION if wparam.0 != 0 => {
@@ -339,10 +377,11 @@ pub fn run(on_end_session: impl FnMut() + 'static) -> i32 {
         };
         // We run elevated; Explorer's TaskbarCreated broadcast comes from medium integrity.
         let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_created_msg, MSGFLT_ALLOW, None);
+        let _ = ChangeWindowMessageFilterEx(hwnd, MSG_APPBAR, MSGFLT_ALLOW, None);
         hwnd
     };
 
-    let (scale, height, monitor) = metrics(hwnd);
+    let (scale, height, monitor) = metrics();
     BAR.with(|b| {
         *b.borrow_mut() = Some(Bar {
             canvas,
@@ -353,6 +392,7 @@ pub fn run(on_end_session: impl FnMut() + 'static) -> i32 {
             fill: Fill::Clear,
             opacity: Spring { value: 0.0, velocity: 0.0 },
             reserved: 0,
+            top: monitor.top,
             label: String::new(),
             clock: String::new(),
             logo_end: 0.0,
@@ -390,8 +430,8 @@ mod tests {
     use super::*;
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowExW, GetWindowThreadProcessId, PostMessageW, SendMessageTimeoutW, SendMessageW, SMTO_ABORTIFHUNG,
-        WM_NULL,
+        FindWindowExW, GetWindowThreadProcessId, PostMessageW, SendMessageTimeoutW, SendMessageW, SystemParametersInfoW,
+        SMTO_ABORTIFHUNG, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_NULL,
     };
 
     /// The bar the given thread created (tests run in parallel, each with its own bar).
@@ -440,6 +480,37 @@ mod tests {
             }
         });
         assert_eq!(code, 0);
+    }
+
+    fn work_area_top() -> i32 {
+        let mut r = RECT::default();
+        // SAFETY: SPI_GETWORKAREA writes a RECT into the local.
+        let _ = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut RECT as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+        r.top
+    }
+
+    #[test]
+    fn tests_never_reserve_a_strip_on_the_real_desktop() {
+        let before = work_area_top();
+        let during = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(i32::MIN));
+        let seen = during.clone();
+        // SAFETY: reads this thread's id.
+        let thread = unsafe { GetCurrentThreadId() };
+        std::thread::spawn(move || {
+            for _ in 0..100 {
+                let hwnd = bar_of(thread);
+                if !hwnd.is_invalid() {
+                    std::thread::sleep(std::time::Duration::from_millis(500)); // let it settle its strip
+                    seen.store(work_area_top(), std::sync::atomic::Ordering::SeqCst);
+                    // SAFETY: a timed cross-thread close to a window that exists.
+                    unsafe { SendMessageTimeoutW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 5000, None) };
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        });
+        run(|| {});
+        assert_eq!(during.load(std::sync::atomic::Ordering::SeqCst), before);
     }
 
     #[test]

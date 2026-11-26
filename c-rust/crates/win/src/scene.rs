@@ -2,8 +2,8 @@
 //! a fullscreen app, the cursor at the top edge, and the app in front.
 //! Nothing here sends messages to other windows, so a hung app can't stall the bar.
 
-use island_core::bar::{Rgb, Scene};
-use std::cell::RefCell;
+use island_core::bar::{is_shell_overlay, Rgb, Scene};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use windows::core::{w, PCWSTR, PWSTR};
@@ -125,6 +125,28 @@ fn window_color(hwnd: HWND, monitor: RECT, bar_height: i32) -> Option<Rgb> {
     (pixel.0 != 0xFFFF_FFFF).then(|| rgb(pixel.0))
 }
 
+thread_local! {
+    /// The last maximized window and its color: reading a screen pixel every 120 ms is slow,
+    /// and a tooltip passing over the sample point would flip the bar's color.
+    static COLOR: Cell<Option<(isize, Option<Rgb>)>> = const { Cell::new(None) };
+}
+
+fn cached_color(hwnd: HWND, monitor: RECT, bar_height: i32) -> Option<Rgb> {
+    if let Some((cached, color)) = COLOR.with(Cell::get) {
+        if cached == hwnd.0 as isize {
+            return color;
+        }
+    }
+    let color = window_color(hwnd, monitor, bar_height);
+    COLOR.with(|c| c.set(Some((hwnd.0 as isize, color))));
+    color
+}
+
+/// Reads the maximized window's color again on the next `read` (call when the app in front changes).
+pub fn forget_color() {
+    COLOR.with(|c| c.set(None));
+}
+
 fn covers(outer: RECT, inner: RECT) -> bool {
     outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom
 }
@@ -144,7 +166,12 @@ fn fullscreen(monitor: RECT) -> bool {
         }
         let mut rect = RECT::default();
         // A maximized window also overhangs the monitor; only a borderless cover is fullscreen.
-        GetWindowRect(front, &mut rect).is_ok() && !IsZoomed(front).as_bool() && covers(rect, monitor)
+        if !(GetWindowRect(front, &mut rect).is_ok() && !IsZoomed(front).as_bool() && covers(rect, monitor)) {
+            return false;
+        }
+        // Task View, Alt+Tab, Start and snipping cover the monitor too, for a moment.
+        let exe = process_path(window_pid(front)).unwrap_or_default();
+        !is_shell_overlay(exe.rsplit('\\').next().unwrap_or(&exe))
     }
 }
 
@@ -157,7 +184,7 @@ pub fn read(bar_height: i32) -> Scene {
     let cursor_at_top =
         cursor.y <= rect.top + bar_height && cursor.x >= rect.left && cursor.x < rect.right;
     Scene {
-        maximized: maximized_window(monitor).map(|hwnd| window_color(hwnd, rect, bar_height)),
+        maximized: maximized_window(monitor).map(|hwnd| cached_color(hwnd, rect, bar_height)),
         fullscreen: fullscreen(rect),
         cursor_at_top,
     }
