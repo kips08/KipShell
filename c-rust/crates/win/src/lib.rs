@@ -1,5 +1,6 @@
 //! Thin Win32 layer. The only crate allowed to contain `unsafe`; every block carries a `// SAFETY:` line.
 
 pub mod bar_window;
+pub mod ping;
 pub mod single_instance;
 pub mod taskbar;

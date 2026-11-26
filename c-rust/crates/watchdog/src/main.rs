@@ -1,3 +1,93 @@
 #![windows_subsystem = "windows"]
 
-fn main() {}
+//! Starts island-dock.exe and keeps it alive: restarts it after a crash or a
+//! hang, and always gives the taskbar back first.
+
+use island_core::restart_policy::{
+    Decision, ExitKind, RestartPolicy, CRASH_WINDOW, HANG_TIMEOUT, MAX_CRASHES, PING_INTERVAL,
+};
+use island_core::{paths, TaskbarState};
+use island_win::{bar_window, ping, single_instance, taskbar};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const PING_TIMEOUT_MS: u32 = 2000;
+
+fn main() {
+    let Some(_instance) = single_instance::acquire("Local\\IslandDock.Watchdog") else {
+        return;
+    };
+    let dir = paths::data_dir();
+    let state_file = TaskbarState::file(&dir);
+    let log = Log(dir.join("logs").join("watchdog.log"));
+    taskbar::recover_if_needed(&state_file);
+
+    let exe = island_exe();
+    let mut policy = RestartPolicy::new(MAX_CRASHES, CRASH_WINDOW);
+    loop {
+        let mut child = match Command::new(&exe).spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                log.write(&format!("cannot start {}: {e}", exe.display()));
+                ping::message_box("Island Dock", &format!("Island Dock tidak bisa dijalankan:\n{e}"));
+                return;
+            }
+        };
+        log.write(&format!("started island pid {}", child.id()));
+        let kind = watch(&mut child);
+        let _ = taskbar::restore(&state_file);
+        let decision = policy.on_exit(Instant::now(), kind);
+        log.write(&format!("island stopped: {kind:?} -> {decision:?}"));
+        match decision {
+            Decision::Restart => continue,
+            Decision::Stop => return,
+            Decision::GiveUp => {
+                ping::message_box(
+                    "Island Dock",
+                    "Island Dock berhenti karena crash berulang. Taskbar Windows dikembalikan.",
+                );
+                return;
+            }
+        }
+    }
+}
+
+fn island_exe() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_default()
+        .join("island-dock.exe")
+}
+
+/// Waits until the island exits, or kills it after `HANG_TIMEOUT` without an answer.
+fn watch(child: &mut Child) -> ExitKind {
+    let mut last_answer = Instant::now();
+    loop {
+        std::thread::sleep(PING_INTERVAL);
+        if let Ok(Some(status)) = child.try_wait() {
+            return if status.success() { ExitKind::Clean } else { ExitKind::Crash };
+        }
+        if ping::window_responds(bar_window::CLASS_NAME, PING_TIMEOUT_MS) {
+            last_answer = Instant::now();
+        } else if last_answer.elapsed() >= HANG_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return ExitKind::Hang;
+        }
+    }
+}
+
+struct Log(PathBuf);
+
+impl Log {
+    fn write(&self, line: &str) {
+        let _ = std::fs::create_dir_all(self.0.parent().unwrap_or(Path::new(".")));
+        let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&self.0) {
+            let _ = writeln!(file, "{secs} {line}");
+        }
+    }
+}
