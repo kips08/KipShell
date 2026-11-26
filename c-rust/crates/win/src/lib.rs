@@ -4,3 +4,4 @@ pub mod bar_window;
 pub mod ping;
 pub mod single_instance;
 pub mod taskbar;
+pub mod tray_host;

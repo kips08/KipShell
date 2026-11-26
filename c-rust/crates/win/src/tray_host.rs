@@ -1,0 +1,232 @@
+//! Our own `Shell_TrayWnd`: kept above Explorer's so `Shell_NotifyIcon` reaches it
+//! first. Every message is passed on to Explorer unchanged, so its tray keeps working.
+
+use island_core::tray_protocol::{parse_copydata, TrayCommand, TrayIconData, TrayStore};
+use std::cell::RefCell;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
+    FindWindowExW, GetCursorPos, GetMessageW, IsWindow, PostMessageW, RegisterClassW, RegisterWindowMessageW,
+    SendMessageTimeoutW, SetTimer, SetWindowPos, TranslateMessage, ASFW_ANY, HWND_BROADCAST, HWND_TOPMOST, MSG,
+    MSGFLT_ALLOW, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_CONTEXTMENU, WM_COPYDATA,
+    WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+
+const REASSERT_TIMER: usize = 1;
+const REASSERT_INTERVAL_MS: u32 = 5000;
+const FORWARD_TIMEOUT_MS: u32 = 1000;
+
+struct State {
+    store: TrayStore,
+    on_change: Box<dyn FnMut(&TrayStore)>,
+    taskbar_created_msg: u32,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+pub struct TrayHost {
+    hwnd: HWND,
+}
+
+impl TrayHost {
+    /// Brings our window back above Explorer's (run on TaskbarCreated and every 5 s).
+    pub fn reassert(&self) {
+        reassert(self.hwnd);
+    }
+}
+
+fn reassert(hwnd: HWND) {
+    // SAFETY: changes only the z-order of our own window.
+    let _ = unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+}
+
+/// Explorer's taskbar window: the first `Shell_TrayWnd` that isn't ours.
+fn explorer_tray(ours: HWND) -> Option<HWND> {
+    let mut after = HWND::default();
+    loop {
+        // SAFETY: walks top-level windows by class name; `after` is null or a handle from the last call.
+        let hwnd = unsafe { FindWindowExW(HWND::default(), after, w!("Shell_TrayWnd"), PCWSTR::null()) }.ok()?;
+        if hwnd.is_invalid() {
+            return None;
+        }
+        if hwnd != ours {
+            return Some(hwnd);
+        }
+        after = hwnd;
+    }
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_COPYDATA => on_copydata(hwnd, wparam, lparam),
+        WM_TIMER if wparam.0 == REASSERT_TIMER => {
+            reassert(hwnd);
+            // Icons whose window closed without NIM_DELETE (an app crashed).
+            // Guid-only icons carry no window (hwnd 0) and are kept.
+            update_store(|store| {
+                // SAFETY: IsWindow only checks whether a handle still names a window.
+                store.retain(|icon| icon.hwnd == 0 || unsafe { IsWindow(HWND(icon.hwnd as usize as *mut _)) }.as_bool())
+            });
+            LRESULT(0)
+        }
+        _ => {
+            let taskbar_created = STATE.with(|s| s.borrow().as_ref().map_or(0, |s| s.taskbar_created_msg));
+            if msg == taskbar_created && taskbar_created != 0 {
+                reassert(hwnd);
+                // Explorer restarted: every app adds its icons again, some with new windows.
+                update_store(|store| {
+                    let had_icons = !store.icons().is_empty();
+                    store.clear();
+                    had_icons
+                });
+            }
+            // SAFETY: default handling with the arguments we were given.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+    }
+}
+
+/// Runs `change` on the icons; tells `on_change` when it returns true.
+fn update_store(change: impl FnOnce(&mut TrayStore) -> bool) {
+    STATE.with(|s| {
+        if let Some(state) = s.borrow_mut().as_mut() {
+            if change(&mut state.store) {
+                (state.on_change)(&state.store);
+            }
+        }
+    });
+}
+
+fn on_copydata(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: for WM_COPYDATA the system guarantees lParam points to a COPYDATASTRUCT
+    // whose lpData holds cbData readable bytes, valid until we return.
+    let (dw_data, bytes) = unsafe {
+        let cds = &*(lparam.0 as *const COPYDATASTRUCT);
+        let bytes = if cds.lpData.is_null() || cds.cbData == 0 {
+            &[][..]
+        } else {
+            std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize)
+        };
+        (cds.dwData, bytes)
+    };
+    let parsed = parse_copydata(dw_data, bytes);
+    if let Ok(message) = &parsed {
+        update_store(|store| {
+            store.apply(message);
+            true
+        });
+    }
+
+    // Always passed on: Explorer keeps its own tray, flyouts and anchors working.
+    let mut result = 0usize;
+    let answered = explorer_tray(hwnd).is_some_and(|explorer| {
+        // SAFETY: re-sends the same WM_COPYDATA; lParam stays valid until we return, and
+        // the system copies the data again for Explorer's process.
+        unsafe {
+            SendMessageTimeoutW(
+                explorer,
+                WM_COPYDATA,
+                wparam,
+                lparam,
+                SMTO_ABORTIFHUNG,
+                FORWARD_TIMEOUT_MS,
+                Some(&mut result),
+            )
+        }
+        .0 != 0
+    });
+    if answered {
+        return LRESULT(result as isize);
+    }
+    // Explorer gone or hung: say yes to adds and changes so apps don't retry in a loop.
+    let accepted = matches!(&parsed, Ok(m) if matches!(m.command, TrayCommand::Add | TrayCommand::Modify));
+    LRESULT(accepted as isize)
+}
+
+/// Creates the tray window on this thread. `on_change` runs after each change to the icons.
+pub fn start(on_change: impl FnMut(&TrayStore) + 'static) -> windows::core::Result<TrayHost> {
+    // SAFETY: registration and creation on this thread with static strings; the wndproc
+    // lives for the whole program.
+    unsafe {
+        let instance = GetModuleHandleW(PCWSTR::null())?;
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance.into(),
+            lpszClassName: w!("Shell_TrayWnd"),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let hwnd = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            w!("Shell_TrayWnd"),
+            w!(""),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            HWND::default(),
+            None,
+            instance,
+            None,
+        )?;
+        let taskbar_created_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
+        // Apps at a lower integrity level must still reach us if we run elevated.
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
+        let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_created_msg, MSGFLT_ALLOW, None);
+        STATE.with(|s| {
+            *s.borrow_mut() = Some(State {
+                store: TrayStore::default(),
+                on_change: Box::new(on_change),
+                taskbar_created_msg,
+            })
+        });
+        reassert(hwnd);
+        SetTimer(hwnd, REASSERT_TIMER, REASSERT_INTERVAL_MS, None);
+        // Running apps add their icons again on this, now to us.
+        let _ = PostMessageW(HWND_BROADCAST, taskbar_created_msg, WPARAM(0), LPARAM(0));
+        Ok(TrayHost { hwnd })
+    }
+}
+
+/// Runs this thread's message loop until WM_QUIT.
+pub fn message_loop() {
+    let mut msg = MSG::default();
+    // SAFETY: standard message loop on the thread that owns the window.
+    unsafe {
+        while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn make_long(low: u32, high: u32) -> isize {
+    ((high & 0xFFFF) << 16 | (low & 0xFFFF)) as i32 as isize
+}
+
+/// Sends an icon's app the click the taskbar would send (left, or right for its menu).
+pub fn send_click(icon: &TrayIconData, right: bool) {
+    let mut cursor = POINT::default();
+    // SAFETY: reads the cursor position into a local; lets the icon's app take the foreground.
+    unsafe {
+        let _ = GetCursorPos(&mut cursor);
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    let target = HWND(icon.hwnd as usize as *mut core::ffi::c_void);
+    let events: &[u32] = if right { &[WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU] } else { &[WM_LBUTTONUP] };
+    for &event in events {
+        let (wparam, lparam) = if icon.version >= 4 {
+            (make_long(cursor.x as u32, cursor.y as u32) as usize, make_long(event, icon.uid))
+        } else {
+            (icon.uid as usize, event as isize)
+        };
+        // SAFETY: posts the app's own callback message to the window it registered.
+        let _ = unsafe { PostMessageW(target, icon.callback_message, WPARAM(wparam), LPARAM(lparam)) };
+    }
+}
