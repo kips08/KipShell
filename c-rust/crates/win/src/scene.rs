@@ -175,6 +175,11 @@ fn fullscreen(monitor: RECT) -> bool {
     }
 }
 
+/// A fullscreen app (video, game, presentation) is in front on the primary monitor.
+pub fn fullscreen_now() -> bool {
+    fullscreen(primary_monitor().1)
+}
+
 /// What is on the primary monitor now. `bar_height` is the bar's height in physical pixels.
 pub fn read(bar_height: i32) -> Scene {
     let (monitor, rect) = primary_monitor();

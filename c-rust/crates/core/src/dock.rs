@@ -74,6 +74,34 @@ pub fn bounce(t: f32, groups: u32) -> Option<f32> {
     Some((1.0 - 0.18 * hop) * 4.0 * p * (1.0 - p))
 }
 
+/// The icon under `x`, given the centres and scales from `layout`/`magnify` (gaps count as no icon).
+pub fn hit(centers: &[f32], scales: &[f32], icon: f32, x: f32) -> Option<usize> {
+    centers.iter().zip(scales).position(|(c, s)| (x - c).abs() <= icon * s / 2.0)
+}
+
+/// Show: an underdamped spring (damping 0.78) over u = 0..1 of the show duration.
+pub fn spring_out(u: f32) -> f32 {
+    if u <= 0.0 {
+        return 0.0;
+    }
+    if u >= 1.0 {
+        return 1.0;
+    }
+    let (zeta, omega) = (0.78f32, 10.0f32);
+    let wd = omega * (1.0 - zeta * zeta).sqrt();
+    1.0 - (-zeta * omega * u).exp() * ((wd * u).cos() + zeta * omega / wd * (wd * u).sin())
+}
+
+/// Hide: cubic ease-in-out over u = 0..1 of the hide duration.
+pub fn ease_in_out_cubic(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    if u < 0.5 {
+        4.0 * u * u * u
+    } else {
+        1.0 - (-2.0 * u + 2.0).powi(3) / 2.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,6 +149,26 @@ mod tests {
         assert!(near(out[0], 10.0 - 11.2, 1e-3), "{out:?}");
         assert!(near(out[1], 50.0, 1e-3), "{out:?}");
         assert!(near(out[2], 90.0 + 11.2, 1e-3), "{out:?}");
+    }
+
+    #[test]
+    fn hit_finds_the_icon_under_x_and_not_the_gap() {
+        let c = [16.0, 56.0];
+        assert_eq!(hit(&c, &[1.0, 1.0], 32.0, 1.0), Some(0));
+        assert_eq!(hit(&c, &[1.0, 1.0], 32.0, 36.0), None);
+        assert_eq!(hit(&c, &[1.0, 1.7], 32.0, 36.0), Some(1));
+    }
+
+    #[test]
+    fn easings_start_at_zero_and_end_at_one() {
+        for f in [spring_out, ease_in_out_cubic] {
+            assert_eq!(f(0.0), 0.0);
+            assert_eq!(f(1.0), 1.0);
+            assert_eq!(f(2.0), 1.0);
+        }
+        assert!(near(ease_in_out_cubic(0.5), 0.5, 1e-6));
+        // The spring overshoots a little before settling.
+        assert!((0..100).map(|i| spring_out(i as f32 / 100.0)).fold(0.0, f32::max) > 1.0);
     }
 
     #[test]

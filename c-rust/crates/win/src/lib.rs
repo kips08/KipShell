@@ -12,3 +12,4 @@ pub mod clock;
 pub mod power;
 pub mod apps;
 pub mod icons;
+pub mod dock_window;

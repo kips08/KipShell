@@ -6,12 +6,13 @@
 //! messages (appbar calls are cross-process sends, menus and message boxes are modal).
 
 use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
-use crate::{appbar, clock, power, scene};
+use crate::{appbar, clock, dock_window, power, scene};
 use island_core::bar::{app_label, look, text_color, Fill, Look, Rgb, Spring};
 use island_core::settings::Settings;
 use std::cell::{Cell, RefCell};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI};
@@ -347,6 +348,8 @@ pub fn run(on_end_session: impl FnMut() + 'static) -> i32 {
     END_SESSION.with(|s| *s.borrow_mut() = Some(Box::new(on_end_session)));
     TASKBAR_CREATED_MSG.with(|m| m.set(taskbar_created_msg));
     let Ok(canvas) = Canvas::new() else { return 1 };
+    // SAFETY: the shell objects the dock uses (shortcuts, icons, recent files) need COM on this thread.
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
 
     // SAFETY: class registration and window creation on this thread with static strings and a
     // wndproc that lives for the whole program.
@@ -404,6 +407,10 @@ pub fn run(on_end_session: impl FnMut() + 'static) -> i32 {
     let _ = scene::watch_foreground(hwnd, MSG_FOREGROUND);
     tick_clock(hwnd);
     check(hwnd);
+    // Unit tests must not read or write the user's dock.json.
+    let state_dir = if cfg!(test) { std::env::temp_dir().join(format!("island-dock-test-{}", std::process::id())) } else { island_core::paths::data_dir() };
+    let _ = std::fs::create_dir_all(&state_dir);
+    let dock = dock_window::create(&state_dir).ok();
 
     // SAFETY: timers on our own window, then the standard message loop on its thread.
     let code = unsafe {
@@ -419,6 +426,9 @@ pub fn run(on_end_session: impl FnMut() + 'static) -> i32 {
         }
         msg.wParam.0 as i32
     };
+    if let Some(dock) = dock {
+        dock_window::destroy(dock);
+    }
     // Dropped here, not by the thread-local destructor at exit (that turns the exit code into garbage).
     BAR.with(|b| b.borrow_mut().take());
     END_SESSION.with(|s| s.borrow_mut().take());
