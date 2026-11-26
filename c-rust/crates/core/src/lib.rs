@@ -10,3 +10,4 @@ pub mod bar;
 pub mod settings;
 pub mod dock;
 pub mod dock_model;
+pub mod tray_pins;

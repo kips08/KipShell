@@ -7,7 +7,9 @@
 
 use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
 use crate::icons::Icons;
-use crate::{appbar, clock, dock_window, power, scene, taskbar, tray_host};
+use crate::{appbar, clock, dock_window, power, scene, taskbar, tray_host, tray_overflow};
+use island_core::tray_pins::{decode_mod_list, is_pinned, tray_key, TrayPins};
+use std::collections::HashMap;
 use island_core::tray_protocol::TrayIconData;
 use std::path::PathBuf;
 use island_core::bar::{app_label, look, text_color, Fill, Look, Rgb, Spring};
@@ -62,6 +64,8 @@ const TRAY_ICON: f32 = 16.0;
 /// Segoe Fluent Icons "Settings": opens Quick Settings (Win+A).
 const QUICK_SETTINGS_GLYPH: &str = "\u{E713}";
 const NIS_HIDDEN: u32 = 0x1;
+/// Segoe Fluent Icons chevron-down: opens the grid of every tray icon.
+const CHEVRON_GLYPH: &str = "\u{E70D}";
 
 type Callback = RefCell<Option<Box<dyn FnMut()>>>;
 
@@ -84,6 +88,13 @@ struct Bar {
     // shortcut: read once at start; edit settings.json and restart the island to apply.
     hide_when_maximized: bool,
     tray: Vec<TrayIconData>,
+    /// Each tray icon's key (see `tray_pins`), parallel to `tray`.
+    tray_keys: Vec<String>,
+    /// Program path by icon window, so frequent icon updates don't reopen processes.
+    tray_exes: HashMap<u32, String>,
+    tray_pins: TrayPins,
+    tray_pins_path: PathBuf,
+    chevron: (f32, f32),
     icons: Icons,
     /// Click areas from the last frame: tray icons (x from, x to, index into `tray`) and Quick Settings.
     tray_hits: Vec<(f32, f32, usize)>,
@@ -98,6 +109,7 @@ thread_local! {
     static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) };
     /// Tray icons handed over by the tray host, picked up on MSG_TRAY.
     static PENDING_TRAY: RefCell<Option<Vec<TrayIconData>>> = const { RefCell::new(None) };
+    static BAR_HWND: Cell<HWND> = Cell::new(HWND(std::ptr::null_mut()));
 }
 
 /// Runs a callback with no borrow held: a message re-entering wndproc while it runs
@@ -154,11 +166,21 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     let qs_x = clock_x - 2.0 * SPACING * s - qs_w;
     c.text(QUICK_SETTINGS_GLYPH, Font::Icon, qs_x, qs_w + 1.0, fg, 0.95);
     bar.quick_settings = (qs_x - SPACING * s, qs_x + qs_w + SPACING * s);
-    // Tray icons, in the order the apps added them, ending left of Quick Settings.
-    let visible: Vec<usize> =
-        (0..bar.tray.len()).filter(|&i| bar.tray[i].hicon != 0 && bar.tray[i].state & NIS_HIDDEN == 0).collect();
+    // Pinned tray icons, in the order the apps added them, ending left of Quick Settings;
+    // the arrow before them opens the rest.
+    let shown: Vec<usize> = (0..bar.tray.len()).filter(|&i| shows(&bar.tray[i])).collect();
+    let visible: Vec<usize> = shown.iter().copied().filter(|&i| is_pinned(&bar.tray_pins.pinned, &bar.tray_keys[i])).collect();
     let (slot, icon) = (TRAY_SLOT * s, (TRAY_ICON * s).round());
-    let tray_x = qs_x - SPACING * s - visible.len() as f32 * slot;
+    let mut tray_x = qs_x - SPACING * s - visible.len() as f32 * slot;
+    bar.chevron = (0.0, 0.0);
+    if !shown.is_empty() {
+        let c = &mut bar.canvas;
+        let cw = c.measure(CHEVRON_GLYPH, Font::Icon);
+        let cx = tray_x - SPACING * s - cw;
+        c.text(CHEVRON_GLYPH, Font::Icon, cx, cw + 1.0, fg, 0.85);
+        bar.chevron = (cx - SPACING * s, tray_x);
+        tray_x = cx;
+    }
     bar.tray_hits.clear();
     for (n, &i) in visible.iter().enumerate() {
         let x0 = tray_x + n as f32 * slot;
@@ -170,10 +192,43 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     }
     let c = &mut bar.canvas;
     let limit = if bar.label.contains(" · ") { LABEL_MAX } else { LABEL_MAX_NAME_ONLY };
-    let room = tray_x - PADDING * s - x;
+    let room = tray_x - 2.0 * SPACING * s - x;
     c.text(&bar.label, Font::Text, x, (limit * s).min(room), fg, 0.95);
     let (px, py) = if bar.opacity.value <= 0.0 { (OFFSCREEN, OFFSCREEN) } else { (bar.monitor.left, bar.top) };
     let _ = c.present(hwnd, px, py, bar.opacity.value);
+}
+
+fn shows(icon: &TrayIconData) -> bool {
+    icon.hicon != 0 && icon.state & NIS_HIDDEN == 0
+}
+
+/// The grid's entries: every shown tray icon, pinned ones marked.
+fn overflow_entries(bar: &Bar) -> Vec<tray_overflow::Entry> {
+    (0..bar.tray.len())
+        .filter(|&i| shows(&bar.tray[i]))
+        .map(|i| tray_overflow::Entry {
+            icon: bar.tray[i].clone(),
+            key: bar.tray_keys[i].clone(),
+            pinned: is_pinned(&bar.tray_pins.pinned, &bar.tray_keys[i]),
+        })
+        .collect()
+}
+
+/// Pins or unpins a tray icon from the grid (called with no borrow held).
+fn toggle_tray_pin(key: &str) {
+    let done = with_bar(|bar| {
+        // A GUID icon whose program is unknown may be pinned under its full key: unpin that one.
+        let existing = bar.tray_pins.pinned.iter().find(|p| p.eq_ignore_ascii_case(key) || (key.starts_with("|{") && p.to_lowercase().ends_with(&key.to_lowercase()))).cloned();
+        bar.tray_pins.toggle(existing.as_deref().unwrap_or(key));
+        if let Err(e) = bar.tray_pins.save(&bar.tray_pins_path) {
+            eprintln!("bar: saving tray pins failed: {e}");
+        }
+        overflow_entries(bar)
+    });
+    if let Some(entries) = done {
+        tray_overflow::update(entries);
+    }
+    BAR_HWND.with(|h| redraw(h.get()));
 }
 
 fn redraw(hwnd: HWND) {
@@ -333,11 +388,30 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         MSG_TRAY => {
             if let Some(tray) = PENDING_TRAY.with(|p| p.borrow_mut().take()) {
-                with_bar(|bar| {
+                let entries = with_bar(|bar| {
                     let keep: Vec<String> = tray.iter().map(|t| format!("hicon:{}", t.hicon)).collect();
                     bar.icons.retain(|k| keep.iter().any(|h| h == k));
+                    bar.tray_exes.retain(|w, _| tray.iter().any(|t| t.hwnd == *w));
+                    bar.tray_keys = tray
+                        .iter()
+                        .map(|t| {
+                            let exe = match t.hwnd {
+                                0 => String::new(),
+                                w => bar
+                                    .tray_exes
+                                    .entry(w)
+                                    .or_insert_with(|| scene::process_path(scene::window_pid(HWND(w as usize as *mut _))).unwrap_or_default())
+                                    .clone(),
+                            };
+                            tray_key(&exe, t.uid, t.guid)
+                        })
+                        .collect();
                     bar.tray = tray;
+                    overflow_entries(bar)
                 });
+                if let Some(entries) = entries {
+                    tray_overflow::update(entries);
+                }
                 redraw(hwnd);
             }
             LRESULT(0)
@@ -356,6 +430,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let right = msg == WM_RBUTTONUP;
             enum Target {
                 Logo,
+                Chevron((i32, i32), f32, Vec<tray_overflow::Entry>),
                 QuickSettings,
                 Tray(TrayIconData),
                 Nothing,
@@ -367,6 +442,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 if x >= bar.quick_settings.0 && x < bar.quick_settings.1 {
                     return Target::QuickSettings;
                 }
+                if x >= bar.chevron.0 && x < bar.chevron.1 {
+                    let anchor = (bar.monitor.left + bar.chevron.1.round() as i32, bar.top + bar.height + (4.0 * bar.scale) as i32);
+                    return Target::Chevron(anchor, bar.scale, overflow_entries(bar));
+                }
                 match bar.tray_hits.iter().find(|(a, b, _)| x >= *a && x < *b) {
                     Some(&(_, _, i)) => Target::Tray(bar.tray[i].clone()),
                     None => Target::Nothing,
@@ -377,6 +456,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 Some(Target::Logo) if right => power::open_start(),
                 Some(Target::Logo) => power::show_menu(hwnd),
                 Some(Target::QuickSettings) => power::open_quick_settings(),
+                Some(Target::Chevron(anchor, scale, entries)) => tray_overflow::toggle(anchor, scale, entries, toggle_tray_pin),
                 Some(Target::Tray(icon)) => tray_host::send_click(&icon, right),
                 _ => {}
             }
@@ -466,6 +546,17 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     };
 
     let (scale, height, monitor) = metrics();
+    BAR_HWND.with(|h| h.set(hwnd));
+    // Unit tests must not read or write the user's files.
+    let state_dir = if cfg!(test) { std::env::temp_dir().join(format!("island-dock-test-{}", std::process::id())) } else { island_core::paths::data_dir() };
+    let _ = std::fs::create_dir_all(&state_dir);
+    let tray_pins_path = TrayPins::file(&state_dir);
+    let tray_pins = TrayPins::load(&tray_pins_path).unwrap_or_else(|| {
+        // First start: the same icons on the bar as the mod had.
+        let pins = TrayPins { pinned: if cfg!(test) { Vec::new() } else { decode_mod_list(&tray_overflow::mod_pins()) } };
+        let _ = pins.save(&tray_pins_path);
+        pins
+    });
     BAR.with(|b| {
         *b.borrow_mut() = Some(Bar {
             canvas,
@@ -483,6 +574,11 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             animating: false,
             hide_when_maximized: Settings::load(&Settings::file(&island_core::paths::data_dir())).hide_when_maximized,
             tray: Vec::new(),
+            tray_keys: Vec::new(),
+            tray_exes: HashMap::new(),
+            tray_pins,
+            tray_pins_path,
+            chevron: (0.0, 0.0),
             icons: Icons::default(),
             tray_hits: Vec::new(),
             quick_settings: (0.0, 0.0),
@@ -493,9 +589,6 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     let _ = scene::watch_foreground(hwnd, MSG_FOREGROUND);
     tick_clock(hwnd);
     check(hwnd);
-    // Unit tests must not read or write the user's dock.json.
-    let state_dir = if cfg!(test) { std::env::temp_dir().join(format!("island-dock-test-{}", std::process::id())) } else { island_core::paths::data_dir() };
-    let _ = std::fs::create_dir_all(&state_dir);
     let dock = dock_window::create(&state_dir).ok();
     // Unit tests must not take over the user's tray (apps would re-add every icon).
     let tray = if cfg!(test) {
