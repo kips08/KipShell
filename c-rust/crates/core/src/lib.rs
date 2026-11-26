@@ -9,3 +9,4 @@ pub use taskbar_state::TaskbarState;
 pub mod bar;
 pub mod settings;
 pub mod dock;
+pub mod dock_model;
