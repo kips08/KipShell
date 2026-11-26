@@ -8,10 +8,11 @@ fn main() {
         return; // another copy is running: leave everything alone
     };
     let state_file = TaskbarState::file(&paths::data_dir());
-    // Stage 1A leaves the taskbar alone; this only undoes a hide an older build left behind.
+    // Undo a hide a crash left behind, so the saved auto-hide setting is the user's own.
     taskbar::recover_if_needed(&state_file);
     let end = state_file.clone();
-    let code = std::panic::catch_unwind(|| bar_window::run(move || taskbar::recover_if_needed(&end)))
+    let hide = Some(state_file.clone());
+    let code = std::panic::catch_unwind(|| bar_window::run(hide, move || taskbar::recover_if_needed(&end)))
         .unwrap_or(bar_window::PANIC_EXIT_CODE);
     taskbar::recover_if_needed(&state_file);
     std::process::exit(code);

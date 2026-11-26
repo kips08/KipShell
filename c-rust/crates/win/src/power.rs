@@ -12,7 +12,7 @@ use windows::Win32::System::Shutdown::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_LWIN,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_LWIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MessageBoxW, PostMessageW, SetForegroundWindow,
@@ -116,11 +116,25 @@ fn run(action: Action) {
 
 /// Opens Start, as pressing the Windows key does.
 pub fn open_start() {
-    let key = |flags| INPUT {
+    win_shortcut(None);
+}
+
+/// Win+A: Wi-Fi, volume, brightness and battery until the island has its own (Stage 2).
+pub fn open_quick_settings() {
+    win_shortcut(Some(VK_A));
+}
+
+/// Presses Win, or Win plus `key`.
+fn win_shortcut(key: Option<VIRTUAL_KEY>) {
+    let event = |vk, flags| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_LWIN, dwFlags: flags, ..Default::default() } },
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() } },
     };
-    let inputs = [key(Default::default()), key(KEYEVENTF_KEYUP)];
-    // SAFETY: two keyboard events from a local array of correctly sized INPUTs.
+    let mut inputs = vec![event(VK_LWIN, Default::default())];
+    if let Some(k) = key {
+        inputs.extend([event(k, Default::default()), event(k, KEYEVENTF_KEYUP)]);
+    }
+    inputs.push(event(VK_LWIN, KEYEVENTF_KEYUP));
+    // SAFETY: keyboard events from a local array of correctly sized INPUTs.
     unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
 }

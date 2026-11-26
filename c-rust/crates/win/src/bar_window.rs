@@ -6,7 +6,10 @@
 //! messages (appbar calls are cross-process sends, menus and message boxes are modal).
 
 use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
-use crate::{appbar, clock, dock_window, power, scene};
+use crate::icons::Icons;
+use crate::{appbar, clock, dock_window, power, scene, taskbar, tray_host};
+use island_core::tray_protocol::TrayIconData;
+use std::path::PathBuf;
 use island_core::bar::{app_label, look, text_color, Fill, Look, Rgb, Spring};
 use island_core::settings::Settings;
 use std::cell::{Cell, RefCell};
@@ -50,6 +53,15 @@ const MSG_RESCALE: u32 = WM_APP + 3;
 /// Explorer's appbar notification: another appbar or the taskbar moved.
 const ABN_POSCHANGED: usize = 1;
 const OFFSCREEN: i32 = -32000;
+const TASKBAR_TIMER: usize = 4;
+/// Explorer restarts or another program can show the taskbar again; hide it within a second.
+const TASKBAR_MS: u32 = 1000;
+const MSG_TRAY: u32 = WM_APP + 4;
+const TRAY_SLOT: f32 = 26.0;
+const TRAY_ICON: f32 = 16.0;
+/// Segoe Fluent Icons "Settings": opens Quick Settings (Win+A).
+const QUICK_SETTINGS_GLYPH: &str = "\u{E713}";
+const NIS_HIDDEN: u32 = 0x1;
 
 type Callback = RefCell<Option<Box<dyn FnMut()>>>;
 
@@ -71,12 +83,21 @@ struct Bar {
     animating: bool,
     // shortcut: read once at start; edit settings.json and restart the island to apply.
     hide_when_maximized: bool,
+    tray: Vec<TrayIconData>,
+    icons: Icons,
+    /// Click areas from the last frame: tray icons (x from, x to, index into `tray`) and Quick Settings.
+    tray_hits: Vec<(f32, f32, usize)>,
+    quick_settings: (f32, f32),
+    /// Where the taskbar state is saved while we keep it hidden (None: leave the taskbar alone).
+    taskbar_file: Option<PathBuf>,
 }
 
 thread_local! {
     static END_SESSION: Callback = const { RefCell::new(None) };
     static TASKBAR_CREATED_MSG: Cell<u32> = const { Cell::new(0) };
     static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) };
+    /// Tray icons handed over by the tray host, picked up on MSG_TRAY.
+    static PENDING_TRAY: RefCell<Option<Vec<TrayIconData>>> = const { RefCell::new(None) };
 }
 
 /// Runs a callback with no borrow held: a message re-entering wndproc while it runs
@@ -129,8 +150,27 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     let clock_w = c.measure(&bar.clock, Font::Text);
     let clock_x = w - PADDING * s - clock_w;
     c.text(&bar.clock, Font::Text, clock_x, clock_w + 1.0, fg, 0.95);
+    let qs_w = c.measure(QUICK_SETTINGS_GLYPH, Font::Icon);
+    let qs_x = clock_x - 2.0 * SPACING * s - qs_w;
+    c.text(QUICK_SETTINGS_GLYPH, Font::Icon, qs_x, qs_w + 1.0, fg, 0.95);
+    bar.quick_settings = (qs_x - SPACING * s, qs_x + qs_w + SPACING * s);
+    // Tray icons, in the order the apps added them, ending left of Quick Settings.
+    let visible: Vec<usize> =
+        (0..bar.tray.len()).filter(|&i| bar.tray[i].hicon != 0 && bar.tray[i].state & NIS_HIDDEN == 0).collect();
+    let (slot, icon) = (TRAY_SLOT * s, (TRAY_ICON * s).round());
+    let tray_x = qs_x - SPACING * s - visible.len() as f32 * slot;
+    bar.tray_hits.clear();
+    for (n, &i) in visible.iter().enumerate() {
+        let x0 = tray_x + n as f32 * slot;
+        bar.tray_hits.push((x0, x0 + slot, i));
+        if let Some(bitmap) = bar.icons.for_hicon(&bar.canvas, bar.tray[i].hicon as isize).cloned() {
+            let (ix, iy) = ((x0 + (slot - icon) / 2.0).round(), ((h - icon) / 2.0).round());
+            bar.canvas.image(&bitmap, (ix, iy, ix + icon, iy + icon), 1.0);
+        }
+    }
+    let c = &mut bar.canvas;
     let limit = if bar.label.contains(" · ") { LABEL_MAX } else { LABEL_MAX_NAME_ONLY };
-    let room = clock_x - PADDING * s - x;
+    let room = tray_x - PADDING * s - x;
     c.text(&bar.label, Font::Text, x, (limit * s).min(room), fg, 0.95);
     let (px, py) = if bar.opacity.value <= 0.0 { (OFFSCREEN, OFFSCREEN) } else { (bar.monitor.left, bar.top) };
     let _ = c.present(hwnd, px, py, bar.opacity.value);
@@ -291,15 +331,54 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             rescale(hwnd);
             LRESULT(0)
         }
+        MSG_TRAY => {
+            if let Some(tray) = PENDING_TRAY.with(|p| p.borrow_mut().take()) {
+                with_bar(|bar| {
+                    let keep: Vec<String> = tray.iter().map(|t| format!("hicon:{}", t.hicon)).collect();
+                    bar.icons.retain(|k| keep.iter().any(|h| h == k));
+                    bar.tray = tray;
+                });
+                redraw(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TASKBAR_TIMER => {
+            if let Some(file) = with_bar(|bar| bar.taskbar_file.clone()).flatten() {
+                if taskbar::is_any_visible() {
+                    let _ = taskbar::hide(&file);
+                }
+            }
+            LRESULT(0)
+        }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
-            if with_bar(|bar| x < bar.logo_end) == Some(true) {
-                if msg == WM_LBUTTONUP {
-                    power::show_menu(hwnd);
-                } else {
-                    power::open_start();
+            let right = msg == WM_RBUTTONUP;
+            enum Target {
+                Logo,
+                QuickSettings,
+                Tray(TrayIconData),
+                Nothing,
+            }
+            let target = with_bar(|bar| {
+                if x < bar.logo_end {
+                    return Target::Logo;
                 }
+                if x >= bar.quick_settings.0 && x < bar.quick_settings.1 {
+                    return Target::QuickSettings;
+                }
+                match bar.tray_hits.iter().find(|(a, b, _)| x >= *a && x < *b) {
+                    Some(&(_, _, i)) => Target::Tray(bar.tray[i].clone()),
+                    None => Target::Nothing,
+                }
+            });
+            // Acted on with no borrow held: menus and the apps' answers can pump messages.
+            match target {
+                Some(Target::Logo) if right => power::open_start(),
+                Some(Target::Logo) => power::show_menu(hwnd),
+                Some(Target::QuickSettings) => power::open_quick_settings(),
+                Some(Target::Tray(icon)) => tray_host::send_click(&icon, right),
+                _ => {}
             }
             LRESULT(0)
         }
@@ -315,6 +394,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             unsafe {
                 let _ = KillTimer(hwnd, CHECK_TIMER);
                 let _ = KillTimer(hwnd, CLOCK_TIMER);
+                let _ = KillTimer(hwnd, TASKBAR_TIMER);
             }
             TASKBAR_CREATED_MSG.with(|m| m.set(0));
             appbar::unregister(hwnd);
@@ -337,9 +417,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     }
 }
 
-/// Creates the bar and runs the message loop until it closes; returns the exit code.
+/// Creates the bar, the dock and the tray, and runs the message loop until it closes; returns the exit code.
+/// With `taskbar_file`, the Windows taskbar is hidden (and kept hidden); the caller restores it.
 /// `on_end_session` runs on logoff or shutdown.
-pub fn run(on_end_session: impl FnMut() + 'static) -> i32 {
+pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static) -> i32 {
     // SAFETY: process DPI setup before any window, then registering a message name.
     let taskbar_created_msg = unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -401,6 +482,11 @@ pub fn run(on_end_session: impl FnMut() + 'static) -> i32 {
             logo_end: 0.0,
             animating: false,
             hide_when_maximized: Settings::load(&Settings::file(&island_core::paths::data_dir())).hide_when_maximized,
+            tray: Vec::new(),
+            icons: Icons::default(),
+            tray_hits: Vec::new(),
+            quick_settings: (0.0, 0.0),
+            taskbar_file: taskbar_file.clone(),
         })
     });
     appbar::register(hwnd, MSG_APPBAR);
@@ -411,6 +497,22 @@ pub fn run(on_end_session: impl FnMut() + 'static) -> i32 {
     let state_dir = if cfg!(test) { std::env::temp_dir().join(format!("island-dock-test-{}", std::process::id())) } else { island_core::paths::data_dir() };
     let _ = std::fs::create_dir_all(&state_dir);
     let dock = dock_window::create(&state_dir).ok();
+    // Unit tests must not take over the user's tray (apps would re-add every icon).
+    let _tray = if cfg!(test) {
+        None
+    } else {
+        tray_host::start(move |store| {
+            PENDING_TRAY.with(|p| *p.borrow_mut() = Some(store.icons().to_vec()));
+            // SAFETY: posts a plain message to our own bar; drawing happens there, not in the tray's callback.
+            let _ = unsafe { PostMessageW(hwnd, MSG_TRAY, WPARAM(0), LPARAM(0)) };
+        })
+        .ok()
+    };
+    if let Some(file) = &taskbar_file {
+        let _ = taskbar::hide(file);
+        // SAFETY: a timer on our own window.
+        unsafe { SetTimer(hwnd, TASKBAR_TIMER, TASKBAR_MS, None) };
+    }
 
     // SAFETY: timers on our own window, then the standard message loop on its thread.
     let code = unsafe {
@@ -479,7 +581,7 @@ mod tests {
     #[test]
     fn message_sent_during_a_callback_does_not_abort() {
         end_session_soon();
-        let code = run(|| {
+        let code = run(None, || {
             // SAFETY: reads this thread's id.
             let own = bar_of(unsafe { GetCurrentThreadId() });
             // Like Explorer answering an appbar call: a message re-enters wndproc mid-callback.
@@ -519,14 +621,14 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         });
-        run(|| {});
+        run(None, || {});
         assert_eq!(during.load(std::sync::atomic::Ordering::SeqCst), before);
     }
 
     #[test]
     fn panic_in_a_callback_ends_the_loop_with_the_panic_code() {
         end_session_soon();
-        let code = run(|| panic!("boom"));
+        let code = run(None, || panic!("boom"));
         assert_eq!(code, PANIC_EXIT_CODE);
     }
 }

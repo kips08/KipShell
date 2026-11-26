@@ -5,16 +5,33 @@ use island_core::TaskbarState;
 use std::path::Path;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, IsWindowVisible, ShowWindow, SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNA,
+    FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, ShowWindow, SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNA,
 };
 
 const ABS_AUTOHIDE: u32 = 0x1;
 
+/// Explorer's taskbar: the first `Shell_TrayWnd` not owned by this process (our tray host has that class too).
 fn main_taskbar() -> Option<HWND> {
-    // SAFETY: FindWindowW only reads the static class name.
-    unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.ok()
+    // SAFETY: reads our own process id.
+    let own = unsafe { GetCurrentProcessId() };
+    let mut after = HWND::default();
+    loop {
+        // SAFETY: walks top-level windows by class; `after` is null or a handle from the previous call.
+        let hwnd = unsafe { FindWindowExW(HWND::default(), after, w!("Shell_TrayWnd"), PCWSTR::null()) }.ok()?;
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut pid = 0;
+        // SAFETY: reads the owning process id of a window handle into a local.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != own {
+            return Some(hwnd);
+        }
+        after = hwnd;
+    }
 }
 
 /// The main taskbar and every secondary-monitor taskbar.
