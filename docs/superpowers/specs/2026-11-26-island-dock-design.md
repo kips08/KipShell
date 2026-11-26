@@ -33,7 +33,7 @@ Dock adalah **jendela baru buatan aplikasi ini** (lihat bagian 5), jadi tampilan
 ### Bar atas
 - **Warna mengikuti jendela yang di-maximize**, yaitu warna aplikasi di depan, seperti opsi mod "The island takes the color of the app in front".
 - **Transparan saat di desktop** (seperti `islandBarClearDesktop`).
-- Saat ada jendela yang di-maximize, bar **sembunyi**, dan muncul lagi saat mouse ke tepi atas, saat ada panel terbuka, atau saat ada banner notifikasi. Ini meniru modifikasi pengguna (`islandHideWhen == 1`).
+- Saat ada jendela yang di-maximize, bar **tetap tampil** dengan warna jendela itu dan menyisakan stripnya, supaya tombol minimize/maximize/close jendela tidak tertutup (keputusan pengguna 26 Nov 2026 setelah mencoba Tahap 1A). Perilaku mod (`islandHideWhen == 1`: sembunyi, muncul lagi saat mouse ke tepi atas, saat ada panel terbuka, atau saat ada banner notifikasi) tersedia sebagai opsi `bar.hideWhenMaximized` di `settings.json`.
 - Paling kiri ada logo Windows. Klik kiri membuka menu sistem, klik kanan membuka Start Menu, seperti modifikasi pengguna.
 - Ada judul aplikasi yang sedang aktif.
 - Isi bar:

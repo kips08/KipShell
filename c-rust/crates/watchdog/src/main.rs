@@ -45,7 +45,8 @@ fn main() {
         };
         log.write(&format!("started island pid {}", child.id()));
         let kind = watch(&mut child);
-        let _ = taskbar::restore(&state_file);
+        // Only undoes a hide the island made; never touches a taskbar it left alone.
+        taskbar::recover_if_needed(&state_file);
         let decision = policy.on_exit(Instant::now(), kind);
         log.write(&format!("island stopped: {kind:?} -> {decision:?}"));
         match decision {

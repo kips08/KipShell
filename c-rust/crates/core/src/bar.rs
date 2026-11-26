@@ -30,13 +30,18 @@ pub struct Look {
     pub fill: Fill,
 }
 
-pub fn look(scene: &Scene) -> Look {
+/// `hide_when_maximized` is the setting `bar.hideWhenMaximized` (off by default: a bar that
+/// appears over a maximized window on hover covers its caption buttons).
+pub fn look(scene: &Scene, hide_when_maximized: bool) -> Look {
     let hidden = Look { shown: false, reserve: false, fill: Fill::Clear };
     if scene.fullscreen {
         return hidden;
     }
     match scene.maximized {
         None => Look { shown: true, reserve: true, fill: Fill::Clear },
+        Some(color) if !hide_when_maximized => {
+            Look { shown: true, reserve: true, fill: Fill::Solid(color.unwrap_or(FALLBACK_FILL)) }
+        }
         // Floats over the window on hover: reserving would resize it on every reveal.
         Some(color) if scene.cursor_at_top => {
             Look { shown: true, reserve: false, fill: Fill::Solid(color.unwrap_or(FALLBACK_FILL)) }
@@ -103,32 +108,45 @@ mod tests {
 
     #[test]
     fn nothing_maximized_is_clear_and_reserved() {
-        let l = look(&Scene::default());
+        let l = look(&Scene::default(), true);
         assert_eq!(l, Look { shown: true, reserve: true, fill: Fill::Clear });
     }
 
     #[test]
     fn maximized_hides_and_releases_the_strip() {
-        let l = look(&Scene { maximized: Some(Some(BLUE)), ..Scene::default() });
+        let l = look(&Scene { maximized: Some(Some(BLUE)), ..Scene::default() }, true);
         assert!(!l.shown);
         assert!(!l.reserve);
     }
 
     #[test]
     fn cursor_at_top_over_maximized_shows_its_color_without_reserving() {
-        let l = look(&Scene { maximized: Some(Some(BLUE)), cursor_at_top: true, ..Scene::default() });
+        let l = look(&Scene { maximized: Some(Some(BLUE)), cursor_at_top: true, ..Scene::default() }, true);
         assert_eq!(l, Look { shown: true, reserve: false, fill: Fill::Solid(BLUE) });
     }
 
     #[test]
     fn maximized_without_color_uses_fallback() {
-        let l = look(&Scene { maximized: Some(None), cursor_at_top: true, ..Scene::default() });
+        let l = look(&Scene { maximized: Some(None), cursor_at_top: true, ..Scene::default() }, true);
         assert_eq!(l.fill, Fill::Solid(FALLBACK_FILL));
     }
 
     #[test]
+    fn maximized_keeps_the_bar_in_its_color_when_hiding_is_off() {
+        // Default: the bar stays, reserved, so it never covers the window's caption buttons.
+        let l = look(&Scene { maximized: Some(Some(BLUE)), ..Scene::default() }, false);
+        assert_eq!(l, Look { shown: true, reserve: true, fill: Fill::Solid(BLUE) });
+    }
+
+    #[test]
+    fn fullscreen_hides_even_when_hiding_is_off() {
+        let l = look(&Scene { fullscreen: true, maximized: Some(None), ..Scene::default() }, false);
+        assert!(!l.shown);
+    }
+
+    #[test]
     fn fullscreen_hides_even_with_cursor_at_top() {
-        let l = look(&Scene { fullscreen: true, cursor_at_top: true, ..Scene::default() });
+        let l = look(&Scene { fullscreen: true, cursor_at_top: true, ..Scene::default() }, true);
         assert!(!l.shown);
         assert!(!l.reserve);
     }
