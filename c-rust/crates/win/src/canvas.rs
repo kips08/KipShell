@@ -1,0 +1,255 @@
+//! Draws with Direct2D into a 32-bit premultiplied DIB and puts it on a layered
+//! window with UpdateLayeredWindow, the way the mod's bar does (no DirectComposition).
+
+use island_core::bar::Rgb;
+use windows::core::{w, Result, HSTRING};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
+    BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
+};
+use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
+
+#[derive(Clone, Copy)]
+pub enum Font {
+    /// Segoe UI Variable Text SemiBold 13 px × scale (the mod's item and clock font).
+    Text,
+    /// Segoe Fluent Icons 15 px × scale.
+    Icon,
+}
+
+/// The fill for a see-through bar: invisible, but alpha 1/255 keeps it clickable.
+pub const CLEAR_ALPHA: f32 = 1.0 / 255.0;
+
+pub struct Canvas {
+    d2d: ID2D1Factory,
+    dwrite: IDWriteFactory,
+    target: ID2D1DCRenderTarget,
+    dc: HDC,
+    bitmap: HBITMAP,
+    width: i32,
+    height: i32,
+    scale: f32,
+    text: Option<IDWriteTextFormat>,
+    icon: Option<IDWriteTextFormat>,
+    /// Draws a soft dark shadow under text: on a see-through bar it keeps text readable on light wallpaper.
+    pub text_shadow: bool,
+}
+
+fn color(rgb: Rgb, alpha: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r: rgb.0 as f32 / 255.0, g: rgb.1 as f32 / 255.0, b: rgb.2 as f32 / 255.0, a: alpha }
+}
+
+impl Canvas {
+    pub fn new() -> Result<Canvas> {
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            ..Default::default()
+        };
+        // SAFETY: plain factory and render-target creation; `props` outlives the call.
+        unsafe {
+            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let target = d2d.CreateDCRenderTarget(&props)?;
+            // ClearType needs an opaque background; a layered window has none.
+            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let dc = CreateCompatibleDC(None);
+            Ok(Canvas {
+                d2d,
+                dwrite,
+                target,
+                dc,
+                bitmap: HBITMAP::default(),
+                width: 0,
+                height: 0,
+                scale: 0.0,
+                text: None,
+                icon: None,
+                text_shadow: false,
+            })
+        }
+    }
+
+    fn format(&self, family: &str, weight: DWRITE_FONT_WEIGHT, size: f32) -> Result<IDWriteTextFormat> {
+        // SAFETY: creates a text format from owned strings; the trimming sign is created from it.
+        unsafe {
+            let f = self.dwrite.CreateTextFormat(
+                &HSTRING::from(family),
+                None,
+                weight,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                size,
+                w!("id-id"),
+            )?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+            f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            let sign = self.dwrite.CreateEllipsisTrimmingSign(&f)?;
+            let trimming = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
+            f.SetTrimming(&trimming, &sign)?;
+            Ok(f)
+        }
+    }
+
+    /// Starts a frame of `width`×`height` pixels, cleared to transparent.
+    pub fn begin(&mut self, width: i32, height: i32, scale: f32) -> Result<()> {
+        if scale != self.scale {
+            self.text = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0 * scale)?);
+            self.icon = Some(self.format("Segoe Fluent Icons", DWRITE_FONT_WEIGHT_NORMAL, 15.0 * scale)?);
+            self.scale = scale;
+        }
+        if (width, height) != (self.width, self.height) {
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height, // top-down rows
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            // SAFETY: a new DIB is selected into our own DC; the old one is deleted after it is deselected.
+            unsafe {
+                let bitmap = CreateDIBSection(self.dc, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
+                SelectObject(self.dc, bitmap);
+                if !self.bitmap.is_invalid() {
+                    let _ = DeleteObject(self.bitmap);
+                }
+                self.bitmap = bitmap;
+            }
+            self.width = width;
+            self.height = height;
+        }
+        let rect = RECT { left: 0, top: 0, right: width, bottom: height };
+        // SAFETY: binds the render target to our DC and its selected DIB for this frame.
+        unsafe {
+            self.target.BindDC(self.dc, &rect)?;
+            self.target.BeginDraw();
+            self.target.Clear(Some(&D2D1_COLOR_F::default()));
+        }
+        Ok(())
+    }
+
+    pub fn fill(&mut self, rect: (f32, f32, f32, f32), rgb: Rgb, alpha: f32) {
+        let r = D2D_RECT_F { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 };
+        // SAFETY: draws inside an open BeginDraw; the brush lives for the call.
+        unsafe {
+            if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
+                self.target.FillRectangle(&r, &brush);
+            }
+        }
+    }
+
+    /// The Windows 11 logo (four squares), `size` px wide, vertically centred at `x`. Returns `size`.
+    /// Drawn, not a glyph: Segoe Fluent Icons has no Windows logo (the mod's U+E782 is missing).
+    pub fn windows_logo(&mut self, x: f32, size: f32, rgb: Rgb, alpha: f32) -> f32 {
+        let gap = (size / 13.0).max(1.0);
+        let cell = (size - gap) / 2.0;
+        let top = ((self.height as f32 - size) / 2.0).round();
+        for (dx, dy) in [(0.0, 0.0), (cell + gap, 0.0), (0.0, cell + gap), (cell + gap, cell + gap)] {
+            self.fill((x + dx, top + dy, x + dx + cell, top + dy + cell), rgb, alpha);
+        }
+        size
+    }
+
+    fn layout_format(&self, font: Font) -> Option<&IDWriteTextFormat> {
+        match font {
+            Font::Text => self.text.as_ref(),
+            Font::Icon => self.icon.as_ref(),
+        }
+    }
+
+    /// Width of `s` in pixels on one line.
+    pub fn measure(&mut self, s: &str, font: Font) -> f32 {
+        let Some(format) = self.layout_format(font) else { return 0.0 };
+        let text: Vec<u16> = s.encode_utf16().collect();
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: lays out an owned UTF-16 buffer and reads its metrics.
+        unsafe {
+            match self.dwrite.CreateTextLayout(&text, format, f32::MAX, self.height as f32) {
+                Ok(layout) if layout.GetMetrics(&mut metrics).is_ok() => metrics.width,
+                _ => 0.0,
+            }
+        }
+    }
+
+    /// Draws `s` at `x`, vertically centred, cut with an ellipsis at `max_width`. Returns the width used.
+    pub fn text(&mut self, s: &str, font: Font, x: f32, max_width: f32, rgb: Rgb, alpha: f32) -> f32 {
+        let Some(format) = self.layout_format(font) else { return 0.0 };
+        let text: Vec<u16> = s.encode_utf16().collect();
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: lays out an owned buffer and draws it inside an open BeginDraw; brushes live for the call.
+        unsafe {
+            let Ok(layout) = self.dwrite.CreateTextLayout(&text, format, max_width.max(1.0), self.height as f32) else {
+                return 0.0;
+            };
+            if self.text_shadow {
+                if let Ok(shadow) = self.target.CreateSolidColorBrush(&color(Rgb(0, 0, 0), 0.35 * alpha), None) {
+                    self.target.DrawTextLayout(D2D_POINT_2F { x: x + 1.0, y: 1.0 }, &layout, &shadow, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+            }
+            if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
+                self.target.DrawTextLayout(D2D_POINT_2F { x, y: 0.0 }, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            let _ = layout.GetMetrics(&mut metrics);
+        }
+        metrics.width.min(max_width)
+    }
+
+    /// Ends the frame and shows it on `hwnd` at (`x`, `y`) with `opacity` 0..1.
+    pub fn present(&mut self, hwnd: HWND, x: i32, y: i32, opacity: f32) -> Result<()> {
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: (opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let size = SIZE { cx: self.width, cy: self.height };
+        // SAFETY: ends the open frame, then copies our DIB to our own layered window.
+        unsafe {
+            self.target.EndDraw(None, None)?;
+            UpdateLayeredWindow(
+                hwnd,
+                None,
+                Some(&POINT { x, y }),
+                Some(&size),
+                self.dc,
+                Some(&POINT::default()),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            )
+        }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        // SAFETY: frees the GDI objects this canvas created.
+        unsafe {
+            if !self.bitmap.is_invalid() {
+                let _ = DeleteObject(self.bitmap);
+            }
+            let _ = DeleteDC(self.dc);
+        }
+        let _ = &self.d2d;
+    }
+}
