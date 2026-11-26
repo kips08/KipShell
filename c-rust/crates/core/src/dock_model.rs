@@ -59,6 +59,20 @@ pub fn items(pins: &[Pin], windows: &[Window]) -> Vec<Item> {
     out
 }
 
+/// Keeps unpinned apps where they first appeared: the window list comes in z-order, which
+/// changes on every minimize or focus. `order` remembers the app ids seen (pruned to those present).
+pub fn keep_order(order: &mut Vec<String>, list: Vec<Item>) -> Vec<Item> {
+    let (pinned, mut running): (Vec<Item>, Vec<Item>) = list.into_iter().partition(|i| i.pin.is_some());
+    order.retain(|id| running.iter().any(|i| &i.app_id == id));
+    for item in &running {
+        if !order.contains(&item.app_id) {
+            order.push(item.app_id.clone());
+        }
+    }
+    running.sort_by_key(|i| order.iter().position(|id| *id == i.app_id));
+    pinned.into_iter().chain(running).collect()
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ClickAction {
     Launch,
@@ -146,6 +160,22 @@ mod tests {
         // A window with its own AppUserModelID (a second Chrome profile) stays a separate icon, as on the taskbar.
         let chrome = Pin { target: "c:/chrome.exe".into(), ..pin("Chrome", "Chrome.lnk") };
         assert_eq!(items(&[chrome], &[win(2, "Chrome.Profile3", "c:/chrome.exe")]).len(), 2);
+    }
+
+    #[test]
+    fn unpinned_apps_keep_their_place_when_the_z_order_changes() {
+        let pins = [pin("chrome", "c.lnk")];
+        let mut order = Vec::new();
+        let first = keep_order(&mut order, items(&pins, &[win(1, "a", "a.exe"), win(2, "b", "b.exe")]));
+        let ids = |l: &[Item]| l.iter().map(|i| i.app_id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&first), ["chrome", "a", "b"]);
+        // "a" minimized: "b" is now first in z-order, but the dock keeps a, b.
+        let second = keep_order(&mut order, items(&pins, &[win(2, "b", "b.exe"), win(1, "a", "a.exe")]));
+        assert_eq!(ids(&second), ["chrome", "a", "b"]);
+        // A new app goes last; a closed one leaves no gap and is forgotten.
+        let third = keep_order(&mut order, items(&pins, &[win(3, "c", "c.exe"), win(2, "b", "b.exe")]));
+        assert_eq!(ids(&third), ["chrome", "b", "c"]);
+        assert_eq!(order, ["b", "c"]);
     }
 
     #[test]

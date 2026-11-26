@@ -163,13 +163,18 @@ impl Canvas {
     /// The Windows 11 logo (four squares), `size` px wide, vertically centred at `x`. Returns `size`.
     /// Drawn, not a glyph: Segoe Fluent Icons has no Windows logo (the mod's U+E782 is missing).
     pub fn windows_logo(&mut self, x: f32, size: f32, rgb: Rgb, alpha: f32) -> f32 {
+        let top = ((self.height as f32 - size) / 2.0).round();
+        self.windows_logo_at(x, top, size, rgb, alpha);
+        size
+    }
+
+    /// The Windows logo with its top-left corner at (`x`, `top`).
+    pub fn windows_logo_at(&mut self, x: f32, top: f32, size: f32, rgb: Rgb, alpha: f32) {
         let gap = (size / 13.0).max(1.0);
         let cell = (size - gap) / 2.0;
-        let top = ((self.height as f32 - size) / 2.0).round();
         for (dx, dy) in [(0.0, 0.0), (cell + gap, 0.0), (0.0, cell + gap), (cell + gap, cell + gap)] {
             self.fill((x + dx, top + dy, x + dx + cell, top + dy + cell), rgb, alpha);
         }
-        size
     }
 
     fn layout_format(&self, font: Font) -> Option<&IDWriteTextFormat> {

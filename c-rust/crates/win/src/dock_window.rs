@@ -2,13 +2,13 @@
 //! the cursor, bouncing while an app starts, hidden until the cursor touches the bottom edge.
 //! Same rules as the bar: no borrow is held across anything that can pump messages.
 
-use crate::apps;
+use crate::{apps, power};
 use crate::canvas::{Canvas, Font};
 use crate::icons::Icons;
 use crate::scene;
 use island_core::bar::Rgb;
 use island_core::dock::{self, bounce, ease_in_out_cubic, follow, hit, layout, magnify, metrics, spring_out, DockMetrics};
-use island_core::dock_model::{items, on_click, ClickAction, Item, Pin, Pins, Window};
+use island_core::dock_model::{items, keep_order, on_click, ClickAction, Item, Pin, Pins, Window};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -31,6 +31,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const CLASS_NAME: &str = "IslandDockDock";
+/// The Start button: always the first icon, not an app.
+const START_ID: &str = "::start";
+const START_BLUE: Rgb = Rgb(0, 120, 212);
 
 // The user's dock settings (mod defaults), in DIP; durations already at animation speed 125%.
 const ICON: f32 = 32.0;
@@ -88,6 +91,8 @@ struct Dock {
     pins: Vec<Pin>,
     windows: Vec<Window>,
     items: Vec<Item>,
+    /// Unpinned apps in the order they first appeared (see `keep_order`).
+    order: Vec<String>,
     scales: Vec<f32>,
     /// 0 hidden … 1 shown, and the slide in progress: (from, to, started).
     shown: f32,
@@ -192,6 +197,12 @@ fn render(hwnd: HWND, d: &mut Dock) {
         let lift = d.bounces.get(&item.app_id).and_then(|b| bounce((now - b.start).as_secs_f32(), b.groups)).unwrap_or(0.0);
         let bottom = f.icon_bottom - lift * ICON * BOUNCE_ROOM;
         let rect = (f.centers[i] - size / 2.0, bottom - size, f.centers[i] + size / 2.0, bottom);
+        if item.app_id == START_ID {
+            let logo = size * 0.62;
+            let (x, y) = ((f.centers[i] - logo / 2.0) * s, (bottom - size / 2.0 - logo / 2.0) * s);
+            d.canvas.windows_logo_at(x.round(), y.round(), (logo * s).round(), START_BLUE, 1.0);
+            continue;
+        }
         let exe = exe_of(item, &d.windows);
         let sources = apps::icon_sources(item, exe.as_deref());
         match d.icons.for_app(&d.canvas, &item.app_id, &sources, icon_px).cloned() {
@@ -331,7 +342,8 @@ fn tick(hwnd: HWND) {
 fn refresh_items(hwnd: HWND) {
     let windows = apps::windows();
     with_dock(|d| {
-        let list = items(&d.pins, &windows);
+        let mut list = keep_order(&mut d.order, items(&d.pins, &windows));
+        list.insert(0, Item { app_id: START_ID.into(), pin: None, windows: Vec::new() });
         if list != d.items || windows != d.windows {
             let keep: Vec<String> = list.iter().map(|i| i.app_id.clone()).collect();
             d.icons.retain(|k| keep.iter().any(|id| id == k));
@@ -359,6 +371,14 @@ fn click(hwnd: HWND, x_px: i32, button: u32) {
         hit(&f.centers, &d.scales, ICON, x).map(|i| d.items[i].clone())
     });
     let Some(Some(item)) = picked else { return };
+    if item.app_id == START_ID {
+        match button {
+            WM_LBUTTONUP => power::open_start(),
+            WM_RBUTTONUP => power::open_quick_link(),
+            _ => {}
+        }
+        return;
+    }
     match button {
         WM_LBUTTONUP => {
             // SAFETY: reads the foreground window handle.
@@ -566,6 +586,7 @@ pub fn create(state_dir: &std::path::Path) -> windows::core::Result<HWND> {
             pins,
             windows: Vec::new(),
             items: Vec::new(),
+            order: Vec::new(),
             scales: Vec::new(),
             shown: 0.0,
             slide: None,

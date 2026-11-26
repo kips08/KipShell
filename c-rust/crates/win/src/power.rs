@@ -12,7 +12,7 @@ use windows::Win32::System::Shutdown::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_LWIN,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_LWIN, VK_X,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MessageBoxW, PostMessageW, SetForegroundWindow,
@@ -122,6 +122,11 @@ pub fn open_start() {
 /// Win+A: Wi-Fi, volume, brightness and battery until the island has its own (Stage 2).
 pub fn open_quick_settings() {
     win_shortcut(Some(VK_A));
+}
+
+/// Win+X: the Start button's right-click menu.
+pub fn open_quick_link() {
+    win_shortcut(Some(VK_X));
 }
 
 /// Presses Win, or Win plus `key`.
