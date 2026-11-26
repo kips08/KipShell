@@ -28,6 +28,12 @@ impl TaskbarState {
         }
     }
 
+    /// The state to save after a restore, given the auto-hide setting Explorer reports now.
+    /// Stays marked while the user's setting isn't back, so the next start tries again.
+    pub fn after_restore(self, autohide_now: bool) -> TaskbarState {
+        TaskbarState { hidden_by_us: self.hidden_by_us && autohide_now != self.was_autohide, ..self }
+    }
+
     /// Missing or unreadable file: nothing was changed.
     pub fn load(path: &Path) -> TaskbarState {
         std::fs::read_to_string(path)
@@ -91,6 +97,19 @@ mod tests {
         // Explorer restarted: auto-hide is on now only because we turned it on.
         let first = TaskbarState::default().before_hide(false);
         assert_eq!(first.before_hide(true), first);
+    }
+
+    #[test]
+    fn after_restore_clears_the_mark_when_the_setting_is_back() {
+        let s = TaskbarState { was_autohide: false, hidden_by_us: true };
+        assert_eq!(s.after_restore(false), TaskbarState { was_autohide: false, hidden_by_us: false });
+    }
+
+    #[test]
+    fn after_restore_keeps_the_mark_when_explorer_did_not_take_it() {
+        // Logoff: Explorer already gone, auto-hide is still on from our hide.
+        let s = TaskbarState { was_autohide: false, hidden_by_us: true };
+        assert_eq!(s.after_restore(true), s);
     }
 
     #[test]

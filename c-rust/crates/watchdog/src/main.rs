@@ -22,6 +22,14 @@ fn main() {
     let dir = paths::data_dir();
     let state_file = TaskbarState::file(&dir);
     let log = Log(dir.join("logs").join("watchdog.log"));
+    // Restarted while an island still runs: its hide is live, not a crash leftover.
+    // Wait for it instead of showing the taskbar under it, then supervise as usual.
+    if ping::window_responds(bar_window::CLASS_NAME, PING_TIMEOUT_MS) {
+        log.write("island already running; waiting for it to stop");
+        while ping::window_responds(bar_window::CLASS_NAME, PING_TIMEOUT_MS) {
+            std::thread::sleep(PING_INTERVAL);
+        }
+    }
     taskbar::recover_if_needed(&state_file);
 
     let exe = island_exe();
@@ -41,6 +49,12 @@ fn main() {
         let decision = policy.on_exit(Instant::now(), kind);
         log.write(&format!("island stopped: {kind:?} -> {decision:?}"));
         match decision {
+            // Logoff kills the island after WM_ENDSESSION; a new one would hide the
+            // taskbar again and never get WM_ENDSESSION itself.
+            Decision::Restart if ping::session_ending() => {
+                log.write("session ending; not restarting");
+                return;
+            }
             Decision::Restart => continue,
             Decision::Stop => return,
             Decision::GiveUp => {

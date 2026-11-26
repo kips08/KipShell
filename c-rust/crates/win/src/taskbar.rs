@@ -77,6 +77,8 @@ pub fn is_any_visible() -> bool {
 
 /// Hides every taskbar. Safe to call again after Explorer restarts.
 pub fn hide(state_file: &Path) -> windows::core::Result<()> {
+    // No taskbar yet (Explorer still starting): its auto-hide reading would be wrong.
+    main_taskbar().ok_or_else(not_ready)?;
     // Saved before anything changes: a crash right after still leaves a way back.
     save(TaskbarState::load(state_file).before_hide(autohide_is_on()), state_file)?;
     set_autohide(true);
@@ -89,7 +91,17 @@ pub fn restore(state_file: &Path) -> windows::core::Result<()> {
     let state = TaskbarState::load(state_file);
     show_all(SW_SHOWNA);
     set_autohide(state.was_autohide);
-    save(TaskbarState { hidden_by_us: false, ..state }, state_file)
+    // Explorer gone or hung (logoff, crash): keep the mark so the next start restores.
+    let after = match main_taskbar() {
+        Some(_) => state.after_restore(autohide_is_on()),
+        None => state,
+    };
+    save(after, state_file)?;
+    if after.hidden_by_us { Err(not_ready()) } else { Ok(()) }
+}
+
+fn not_ready() -> windows::core::Error {
+    windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "Explorer's taskbar is not available")
 }
 
 /// Run first by the island and the watchdog: undoes a hide that a crash left behind.

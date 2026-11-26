@@ -9,7 +9,7 @@ use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-    FindWindowExW, GetCursorPos, GetMessageW, IsWindow, PostMessageW, RegisterClassW, RegisterWindowMessageW,
+    FindWindowExW, GetCursorPos, GetMessageW, IsWindow, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     SendMessageTimeoutW, SetTimer, SetWindowPos, TranslateMessage, ASFW_ANY, HWND_BROADCAST, HWND_TOPMOST, MSG,
     MSGFLT_ALLOW, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_CONTEXTMENU, WM_COPYDATA,
     WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -21,12 +21,14 @@ const FORWARD_TIMEOUT_MS: u32 = 1000;
 
 struct State {
     store: TrayStore,
-    on_change: Box<dyn FnMut(&TrayStore)>,
     taskbar_created_msg: u32,
 }
 
+type OnChange = Box<dyn FnMut(&TrayStore)>;
+
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    static ON_CHANGE: RefCell<Option<OnChange>> = const { RefCell::new(None) };
 }
 
 pub struct TrayHost {
@@ -62,6 +64,15 @@ fn explorer_tray(ours: HWND) -> Option<HWND> {
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // A panic must not cross into Windows (that aborts): end the loop instead.
+    std::panic::catch_unwind(|| handle(hwnd, msg, wparam, lparam)).unwrap_or_else(|_| {
+        // SAFETY: ends this thread's message loop.
+        unsafe { PostQuitMessage(101) };
+        LRESULT(0)
+    })
+}
+
+fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_COPYDATA => on_copydata(hwnd, wparam, lparam),
         WM_TIMER if wparam.0 == REASSERT_TIMER => {
@@ -91,15 +102,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     }
 }
 
-/// Runs `change` on the icons; tells `on_change` when it returns true.
+/// Runs `change` on the icons; tells `on_change` when it returns true. `on_change` gets a
+/// copy and runs with no borrow held, so it may pump messages that re-enter wndproc.
 fn update_store(change: impl FnOnce(&mut TrayStore) -> bool) {
-    STATE.with(|s| {
-        if let Some(state) = s.borrow_mut().as_mut() {
-            if change(&mut state.store) {
-                (state.on_change)(&state.store);
-            }
-        }
+    let changed = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let state = s.as_mut()?;
+        change(&mut state.store).then(|| state.store.clone())
     });
+    let Some(store) = changed else { return };
+    let Some(mut f) = ON_CHANGE.with(|c| c.borrow_mut().take()) else { return };
+    f(&store);
+    ON_CHANGE.with(|c| *c.borrow_mut() = Some(f));
 }
 
 fn on_copydata(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -180,12 +194,9 @@ pub fn start(on_change: impl FnMut(&TrayStore) + 'static) -> windows::core::Resu
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
         let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_created_msg, MSGFLT_ALLOW, None);
         STATE.with(|s| {
-            *s.borrow_mut() = Some(State {
-                store: TrayStore::default(),
-                on_change: Box::new(on_change),
-                taskbar_created_msg,
-            })
+            *s.borrow_mut() = Some(State { store: TrayStore::default(), taskbar_created_msg })
         });
+        ON_CHANGE.with(|c| *c.borrow_mut() = Some(Box::new(on_change)));
         reassert(hwnd);
         SetTimer(hwnd, REASSERT_TIMER, REASSERT_INTERVAL_MS, None);
         // Running apps add their icons again on this, now to us.

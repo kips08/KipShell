@@ -1,7 +1,7 @@
 //! Stage 0 placeholder bar: a dark strip along the top of the main monitor.
 //! Its window class is what the watchdog pings to tell "alive" from "hung".
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -17,51 +17,57 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const CLASS_NAME: &str = "IslandDockBar";
+/// `run` returns this when a callback panicked (the taskbar must still be restored).
+pub const PANIC_EXIT_CODE: i32 = 101;
 const BAR_HEIGHT: i32 = 32;
 // Explorer (and anything restyling it) may show the taskbar again seconds after
 // announcing itself, so the bar keeps checking instead of acting once.
 const KEEP_HIDDEN_TIMER: usize = 1;
 const KEEP_HIDDEN_INTERVAL_MS: u32 = 1000;
 
-struct Handlers {
-    keep_taskbar_hidden: Box<dyn FnMut()>,
-    on_end_session: Box<dyn FnMut()>,
-    taskbar_created_msg: u32,
-}
+type Callback = RefCell<Option<Box<dyn FnMut()>>>;
 
 thread_local! {
-    static HANDLERS: RefCell<Option<Handlers>> = const { RefCell::new(None) };
+    static KEEP_HIDDEN: Callback = const { RefCell::new(None) };
+    static END_SESSION: Callback = const { RefCell::new(None) };
+    static TASKBAR_CREATED_MSG: Cell<u32> = const { Cell::new(0) };
 }
 
-fn with_handlers(f: impl FnOnce(&mut Handlers)) {
-    HANDLERS.with(|h| {
-        if let Some(handlers) = h.borrow_mut().as_mut() {
-            f(handlers);
-        }
-    });
+/// Runs a callback with no borrow held: a message re-entering wndproc while it runs
+/// (any cross-process send can dispatch one) finds the slot empty and skips it.
+fn call(slot: &'static std::thread::LocalKey<Callback>) {
+    let Some(mut f) = slot.with(|s| s.borrow_mut().take()) else { return };
+    f();
+    slot.with(|s| *s.borrow_mut() = Some(f));
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let taskbar_created = HANDLERS.with(|h| h.borrow().as_ref().map_or(0, |x| x.taskbar_created_msg));
+    // A panic must not cross into Windows (that aborts): end the loop so the caller restores.
+    std::panic::catch_unwind(|| handle(hwnd, msg, wparam, lparam)).unwrap_or_else(|_| {
+        // SAFETY: ends this thread's message loop with the panic code.
+        unsafe { PostQuitMessage(PANIC_EXIT_CODE) };
+        LRESULT(0)
+    })
+}
+
+fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let taskbar_created = TASKBAR_CREATED_MSG.with(Cell::get);
     match msg {
         _ if msg == taskbar_created && taskbar_created != 0 => {
-            with_handlers(|h| (h.keep_taskbar_hidden)());
+            call(&KEEP_HIDDEN);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == KEEP_HIDDEN_TIMER => {
-            with_handlers(|h| (h.keep_taskbar_hidden)());
+            call(&KEEP_HIDDEN);
             LRESULT(0)
         }
         WM_ENDSESSION if wparam.0 != 0 => {
             // The session is ending: stop hiding, or the next tick would undo the restore.
             // SAFETY: stops a timer on our own window.
             let _ = unsafe { KillTimer(hwnd, KEEP_HIDDEN_TIMER) };
-            HANDLERS.with(|h| {
-                if let Some(x) = h.borrow_mut().as_mut() {
-                    x.taskbar_created_msg = 0;
-                }
-            });
-            with_handlers(|h| (h.on_end_session)());
+            TASKBAR_CREATED_MSG.with(|m| m.set(0));
+            KEEP_HIDDEN.with(|s| s.borrow_mut().take());
+            call(&END_SESSION);
             LRESULT(0)
         }
         WM_PAINT => {
@@ -107,13 +113,9 @@ fn paint(hwnd: HWND) {
 pub fn run(keep_taskbar_hidden: impl FnMut() + 'static, on_end_session: impl FnMut() + 'static) -> i32 {
     // SAFETY: registers a window message by a static name.
     let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
-    HANDLERS.with(|h| {
-        *h.borrow_mut() = Some(Handlers {
-            keep_taskbar_hidden: Box::new(keep_taskbar_hidden),
-            on_end_session: Box::new(on_end_session),
-            taskbar_created_msg,
-        })
-    });
+    KEEP_HIDDEN.with(|s| *s.borrow_mut() = Some(Box::new(keep_taskbar_hidden)));
+    END_SESSION.with(|s| *s.borrow_mut() = Some(Box::new(on_end_session)));
+    TASKBAR_CREATED_MSG.with(|m| m.set(taskbar_created_msg));
 
     // SAFETY: class registration, window creation and the message loop all run on this
     // thread with valid static strings and a wndproc that lives for the whole program.
@@ -150,5 +152,59 @@ pub fn run(keep_taskbar_hidden: impl FnMut() + 'static, on_end_session: impl FnM
             DispatchMessageW(&msg);
         }
         msg.wParam.0 as i32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetWindowThreadProcessId, PostMessageW, SendMessageW, WM_NULL,
+    };
+
+    /// The bar this test thread created (tests run in parallel, each with its own bar).
+    fn own_bar() -> HWND {
+        let mut after = HWND::default();
+        loop {
+            // SAFETY: walks top-level windows by class; reads a window's thread id.
+            unsafe {
+                let hwnd = FindWindowExW(HWND::default(), after, w!("IslandDockBar"), PCWSTR::null()).unwrap_or_default();
+                if hwnd.is_invalid() || GetWindowThreadProcessId(hwnd, None) == GetCurrentThreadId() {
+                    return hwnd;
+                }
+                after = hwnd;
+            }
+        }
+    }
+
+    fn close_own_bar() {
+        // SAFETY: posts WM_CLOSE to this thread's own bar.
+        let _ = unsafe { PostMessageW(own_bar(), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+
+    #[test]
+    fn message_sent_during_a_callback_does_not_abort() {
+        let calls = Rc::new(Cell::new(0));
+        let seen = calls.clone();
+        let code = run(
+            move || {
+                seen.set(seen.get() + 1);
+                // Like Explorer answering ABM_SETSTATE: a message re-enters wndproc mid-callback.
+                // SAFETY: synchronous send to our own window on this thread.
+                unsafe { SendMessageW(own_bar(), WM_NULL, WPARAM(0), LPARAM(0)) };
+                close_own_bar();
+            },
+            || {},
+        );
+        assert_eq!(code, 0);
+        assert!(calls.get() >= 1);
+    }
+
+    #[test]
+    fn panic_in_a_callback_ends_the_loop_with_the_panic_code() {
+        let code = run(|| panic!("boom"), || {});
+        assert_eq!(code, PANIC_EXIT_CODE);
     }
 }

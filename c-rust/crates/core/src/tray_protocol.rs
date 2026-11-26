@@ -126,7 +126,7 @@ pub fn parse_copydata(dw_data: usize, bytes: &[u8]) -> Result<TrayMessage, Parse
 }
 
 /// The tray icons as the apps describe them, in the order they were added.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TrayStore {
     icons: Vec<TrayIconData>,
 }

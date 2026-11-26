@@ -3,8 +3,8 @@
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, MessageBoxW, SendMessageTimeoutW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, SMTO_ABORTIFHUNG,
-    WM_NULL,
+    FindWindowW, GetSystemMetrics, MessageBoxW, SendMessageTimeoutW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, SMTO_ABORTIFHUNG,
+    SM_SHUTTINGDOWN, WM_NULL,
 };
 
 /// False when no window of `class` exists or its thread doesn't answer within `timeout_ms`.
@@ -34,4 +34,10 @@ pub fn message_box(title: &str, text: &str) {
             MB_OK | MB_ICONWARNING | MB_SETFOREGROUND,
         )
     };
+}
+
+/// True while Windows is logging off or shutting down.
+pub fn session_ending() -> bool {
+    // SAFETY: reads a system flag.
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
