@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos,
     GetForegroundWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
     TrackPopupMenu, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, HMENU,
-    MA_NOACTIVATE, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, OBJID_WINDOW, TPM_BOTTOMALIGN, TPM_NONOTIFY,
+    MA_NOACTIVATE, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, OBJID_WINDOW, TPM_BOTTOMALIGN, TPM_CENTERALIGN, TPM_NONOTIFY,
     TPM_RETURNCMD, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
@@ -368,9 +368,18 @@ fn click(hwnd: HWND, x_px: i32, button: u32) {
     let picked = with_dock(|d| {
         let f = frame(d);
         let x = x_px as f32 / d.scale;
-        hit(&f.centers, &d.scales, ICON, x).map(|i| d.items[i].clone())
+        // The icon's top centre on screen: where the window list hangs from.
+        hit(&f.centers, &d.scales, ICON, x).map(|i| {
+            let height = window_dip(&d.m);
+            let top = f.icon_bottom - ICON * d.scales[i];
+            let at = POINT {
+                x: d.monitor.left + (f.centers[i] * d.scale).round() as i32,
+                y: d.monitor.bottom - ((height - top + 6.0) * d.scale).round() as i32,
+            };
+            (d.items[i].clone(), at)
+        })
     });
-    let Some(Some(item)) = picked else { return };
+    let Some(Some((item, at))) = picked else { return };
     if item.app_id == START_ID {
         match button {
             WM_LBUTTONUP => power::open_start(),
@@ -383,6 +392,11 @@ fn click(hwnd: HWND, x_px: i32, button: u32) {
         WM_LBUTTONUP => {
             // SAFETY: reads the foreground window handle.
             let front = unsafe { GetForegroundWindow() }.0 as isize;
+            if item.windows.len() > 1 {
+                // Several windows: let the user pick one, as the taskbar does.
+                pick_window(hwnd, &item, at, front);
+                return;
+            }
             match on_click(&item, front, None) {
                 ClickAction::Launch => start_launch(&item),
                 ClickAction::Focus(h) => apps::focus(h),
@@ -391,6 +405,40 @@ fn click(hwnd: HWND, x_px: i32, button: u32) {
         }
         WM_MBUTTONUP => start_launch(&item),
         _ => show_menu(hwnd, &item),
+    }
+}
+
+/// The app's windows in a list above its icon; the one in front is checked. Modal: no borrow held.
+fn pick_window(hwnd: HWND, item: &Item, at: POINT, front: isize) {
+    let Some(titles) = with_dock(|d| {
+        d.menu_open = true;
+        item.windows
+            .iter()
+            .map(|h| d.windows.iter().find(|w| w.hwnd == *h).map(|w| w.title.clone()).unwrap_or_default())
+            .collect::<Vec<String>>()
+    }) else {
+        return;
+    };
+    // SAFETY: a menu we create, show modally on our own window, and destroy.
+    let cmd = unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        for (i, title) in titles.iter().enumerate() {
+            let short: String = title.chars().take(70).collect();
+            let flags = if item.windows[i] == front { MF_STRING | MF_CHECKED } else { MF_STRING };
+            let _ = AppendMenuW(menu, flags, CMD_WINDOW + i, &HSTRING::from(short));
+        }
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_CENTERALIGN, at.x, at.y, 0, hwnd, None).0 as usize;
+        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+        cmd
+    };
+    with_dock(|d| {
+        d.menu_open = false;
+        d.left_at = None;
+    });
+    if (CMD_WINDOW..CMD_WINDOW + item.windows.len()).contains(&cmd) {
+        apps::focus(item.windows[cmd - CMD_WINDOW]);
     }
 }
 

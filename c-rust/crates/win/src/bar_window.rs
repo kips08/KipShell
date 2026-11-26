@@ -171,7 +171,8 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     let shown: Vec<usize> = (0..bar.tray.len()).filter(|&i| shows(&bar.tray[i])).collect();
     let visible: Vec<usize> = shown.iter().copied().filter(|&i| is_pinned(&bar.tray_pins.pinned, &bar.tray_keys[i])).collect();
     let (slot, icon) = (TRAY_SLOT * s, (TRAY_ICON * s).round());
-    let mut tray_x = qs_x - SPACING * s - visible.len() as f32 * slot;
+    let icons_x = qs_x - SPACING * s - visible.len() as f32 * slot;
+    let mut tray_x = icons_x;
     bar.chevron = (0.0, 0.0);
     if !shown.is_empty() {
         let c = &mut bar.canvas;
@@ -183,7 +184,7 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     }
     bar.tray_hits.clear();
     for (n, &i) in visible.iter().enumerate() {
-        let x0 = tray_x + n as f32 * slot;
+        let x0 = icons_x + n as f32 * slot;
         bar.tray_hits.push((x0, x0 + slot, i));
         if let Some(bitmap) = bar.icons.for_hicon(&bar.canvas, bar.tray[i].hicon as isize).cloned() {
             let (ix, iy) = ((x0 + (slot - icon) / 2.0).round(), ((h - icon) / 2.0).round());
