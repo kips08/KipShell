@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
+    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FindWindowExW, GetCursorPos, GetMessageW, IsWindow, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     SendMessageTimeoutW, SetTimer, SetWindowPos, TranslateMessage, ASFW_ANY, HWND_BROADCAST, HWND_TOPMOST, MSG,
     MSGFLT_ALLOW, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_CONTEXTMENU, WM_COPYDATA,
@@ -22,6 +22,10 @@ const FORWARD_TIMEOUT_MS: u32 = 1000;
 struct State {
     store: TrayStore,
     taskbar_created_msg: u32,
+    /// Explorer's taskbar window when the icons were collected. TaskbarCreated also arrives
+    /// without a restart (our own broadcast, some shell changes); only a new window means
+    /// the apps are re-adding everything.
+    explorer: isize,
 }
 
 type OnChange = Box<dyn FnMut(&TrayStore)>;
@@ -39,6 +43,15 @@ impl TrayHost {
     /// Brings our window back above Explorer's (run on TaskbarCreated and every 5 s).
     pub fn reassert(&self) {
         reassert(self.hwnd);
+    }
+
+    /// Destroys the tray window before the message loop is gone: apps (and our own
+    /// SHAppBarMessage calls) would otherwise keep sending to a window nobody serves.
+    pub fn close(self) {
+        // SAFETY: destroys our own window on the thread that created it.
+        let _ = unsafe { DestroyWindow(self.hwnd) };
+        STATE.with(|s| s.borrow_mut().take());
+        ON_CHANGE.with(|c| c.borrow_mut().take());
     }
 }
 
@@ -89,12 +102,20 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let taskbar_created = STATE.with(|s| s.borrow().as_ref().map_or(0, |s| s.taskbar_created_msg));
             if msg == taskbar_created && taskbar_created != 0 {
                 reassert(hwnd);
-                // Explorer restarted: every app adds its icons again, some with new windows.
-                update_store(|store| {
-                    let had_icons = !store.icons().is_empty();
-                    store.clear();
-                    had_icons
+                let now = explorer_tray(hwnd).map_or(0, |h| h.0 as isize);
+                let restarted = STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    let state = s.as_mut()?;
+                    Some(std::mem::replace(&mut state.explorer, now) != now)
                 });
+                if restarted == Some(true) {
+                    // Explorer restarted: every app adds its icons again, some with new windows.
+                    update_store(|store| {
+                        let had_icons = !store.icons().is_empty();
+                        store.clear();
+                        had_icons
+                    });
+                }
             }
             // SAFETY: default handling with the arguments we were given.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -194,7 +215,8 @@ pub fn start(on_change: impl FnMut(&TrayStore) + 'static) -> windows::core::Resu
         let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
         let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_created_msg, MSGFLT_ALLOW, None);
         STATE.with(|s| {
-            *s.borrow_mut() = Some(State { store: TrayStore::default(), taskbar_created_msg })
+            let explorer = explorer_tray(hwnd).map_or(0, |h| h.0 as isize);
+            *s.borrow_mut() = Some(State { store: TrayStore::default(), taskbar_created_msg, explorer })
         });
         ON_CHANGE.with(|c| *c.borrow_mut() = Some(Box::new(on_change)));
         reassert(hwnd);

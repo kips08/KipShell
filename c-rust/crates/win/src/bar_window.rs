@@ -498,7 +498,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     let _ = std::fs::create_dir_all(&state_dir);
     let dock = dock_window::create(&state_dir).ok();
     // Unit tests must not take over the user's tray (apps would re-add every icon).
-    let _tray = if cfg!(test) {
+    let tray = if cfg!(test) {
         None
     } else {
         tray_host::start(move |store| {
@@ -528,6 +528,9 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         }
         msg.wParam.0 as i32
     };
+    if let Some(tray) = tray {
+        tray.close();
+    }
     if let Some(dock) = dock {
         dock_window::destroy(dock);
     }
