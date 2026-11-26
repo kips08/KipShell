@@ -30,7 +30,7 @@ const RADIUS: f32 = 10.0;
 const DOT: f32 = 4.0;
 const PANEL: Rgb = Rgb(32, 32, 38);
 const ACCENT: Rgb = Rgb(76, 160, 255);
-const HINT: &str = "Titik biru: tampil di bar. Klik titiknya untuk pin/lepas.";
+const HINT: &str = "Klik titik untuk pin ke bar";
 
 /// One icon in the grid: its data, its key and whether it is pinned.
 #[derive(Clone)]
@@ -85,7 +85,7 @@ fn render(o: &mut Overflow) {
     if o.canvas.begin(w, h, s).is_err() {
         return;
     }
-    o.canvas.rounded((0.0, 0.0, w as f32, h as f32), RADIUS * s, PANEL, 0.97, Some((Rgb(255, 255, 255), 0.13)));
+    o.canvas.rounded((0.0, 0.0, w as f32, h as f32), RADIUS * s, PANEL, 1.0, Some((Rgb(255, 255, 255), 0.13)));
     for i in 0..o.entries.len() {
         let c = cell(i);
         if o.hover == Some(i) {

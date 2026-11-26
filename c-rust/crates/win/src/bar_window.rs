@@ -236,7 +236,7 @@ fn redraw(hwnd: HWND) {
 }
 
 fn refresh_label() -> bool {
-    let f = scene::focused();
+    let Some(f) = scene::focused() else { return false };
     let label = if f.is_desktop || f.name.is_empty() { f.name } else { app_label(&f.name, &f.title) };
     with_bar(|bar| std::mem::replace(&mut bar.label, label.clone()) != label).unwrap_or(false)
 }

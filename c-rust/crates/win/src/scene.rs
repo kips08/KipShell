@@ -269,8 +269,18 @@ pub(crate) fn window_text(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-/// The app in front: its display name and window title.
-pub fn focused() -> Focused {
+/// The app in front: its display name and window title. None when it is one of ours
+/// (the tray grid, a dock menu): the bar keeps showing the app the user was in.
+pub fn focused() -> Option<Focused> {
+    // SAFETY: plain queries.
+    let (front, own) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
+    if !front.is_invalid() && window_pid(front) == own {
+        return None;
+    }
+    Some(focused_window())
+}
+
+fn focused_window() -> Focused {
     // SAFETY: plain query.
     let front = unsafe { GetForegroundWindow() };
     if front.is_invalid() {
