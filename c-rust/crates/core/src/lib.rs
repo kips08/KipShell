@@ -6,3 +6,4 @@ pub mod taskbar_state;
 pub mod tray_protocol;
 
 pub use taskbar_state::TaskbarState;
+pub mod bar;

@@ -1,0 +1,165 @@
+//! What the top bar should look like, decided from what is on screen. No Win32 here.
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+/// The mod's "Black" theme, used when a maximized window's color can't be read.
+pub const FALLBACK_FILL: Rgb = Rgb(0, 0, 0);
+const WHITE: Rgb = Rgb(255, 255, 255);
+const DARK_TEXT: Rgb = Rgb(5, 5, 8);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Scene {
+    /// None: no maximized window. Some(color): one is, with its color when readable.
+    pub maximized: Option<Option<Rgb>>,
+    pub fullscreen: bool,
+    pub cursor_at_top: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fill {
+    Clear,
+    Solid(Rgb),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Look {
+    pub shown: bool,
+    /// Keep a strip of the work area so maximized windows start below the bar.
+    pub reserve: bool,
+    pub fill: Fill,
+}
+
+pub fn look(scene: &Scene) -> Look {
+    let hidden = Look { shown: false, reserve: false, fill: Fill::Clear };
+    if scene.fullscreen {
+        return hidden;
+    }
+    match scene.maximized {
+        None => Look { shown: true, reserve: true, fill: Fill::Clear },
+        // Floats over the window on hover: reserving would resize it on every reveal.
+        Some(color) if scene.cursor_at_top => {
+            Look { shown: true, reserve: false, fill: Fill::Solid(color.unwrap_or(FALLBACK_FILL)) }
+        }
+        Some(_) => hidden,
+    }
+}
+
+/// 0..1, the mod's weights (L2768).
+pub fn luminance(c: Rgb) -> f32 {
+    (0.299 * c.0 as f32 + 0.587 * c.1 as f32 + 0.114 * c.2 as f32) / 255.0
+}
+
+pub fn text_color(fill: Fill) -> Rgb {
+    match fill {
+        Fill::Solid(c) if luminance(c) > 0.6 => DARK_TEXT,
+        _ => WHITE,
+    }
+}
+
+/// "Name · Title", without the " - Name" that most apps append to their titles.
+pub fn app_label(name: &str, title: &str) -> String {
+    let mut title = title.trim();
+    for dash in [" - ", " — ", " – "] {
+        if let Some(rest) = title.strip_suffix(name).and_then(|t| t.strip_suffix(dash)) {
+            title = rest.trim();
+            break;
+        }
+    }
+    if title.is_empty() || title == name {
+        name.to_string()
+    } else {
+        format!("{name} · {title}")
+    }
+}
+
+/// Damped spring for fades (the mod's appear/disappear, omega = 8 / seconds).
+pub struct Spring {
+    pub value: f32,
+    pub velocity: f32,
+}
+
+impl Spring {
+    /// Advances by `dt` seconds; returns false once settled (value is then exactly `target`).
+    pub fn step(&mut self, target: f32, seconds: f32, damping: f32, dt: f32) -> bool {
+        let omega = 8.0 / seconds;
+        let accel = omega * omega * (target - self.value) - 2.0 * damping * omega * self.velocity;
+        self.velocity += accel * dt;
+        self.value += self.velocity * dt;
+        if (target - self.value).abs() < 0.001 && self.velocity.abs() < 0.001 {
+            self.value = target;
+            self.velocity = 0.0;
+            return false;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLUE: Rgb = Rgb(32, 96, 200);
+
+    #[test]
+    fn nothing_maximized_is_clear_and_reserved() {
+        let l = look(&Scene::default());
+        assert_eq!(l, Look { shown: true, reserve: true, fill: Fill::Clear });
+    }
+
+    #[test]
+    fn maximized_hides_and_releases_the_strip() {
+        let l = look(&Scene { maximized: Some(Some(BLUE)), ..Scene::default() });
+        assert!(!l.shown);
+        assert!(!l.reserve);
+    }
+
+    #[test]
+    fn cursor_at_top_over_maximized_shows_its_color_without_reserving() {
+        let l = look(&Scene { maximized: Some(Some(BLUE)), cursor_at_top: true, ..Scene::default() });
+        assert_eq!(l, Look { shown: true, reserve: false, fill: Fill::Solid(BLUE) });
+    }
+
+    #[test]
+    fn maximized_without_color_uses_fallback() {
+        let l = look(&Scene { maximized: Some(None), cursor_at_top: true, ..Scene::default() });
+        assert_eq!(l.fill, Fill::Solid(FALLBACK_FILL));
+    }
+
+    #[test]
+    fn fullscreen_hides_even_with_cursor_at_top() {
+        let l = look(&Scene { fullscreen: true, cursor_at_top: true, ..Scene::default() });
+        assert!(!l.shown);
+        assert!(!l.reserve);
+    }
+
+    #[test]
+    fn text_is_dark_on_light_fill_and_white_otherwise() {
+        assert_eq!(text_color(Fill::Solid(Rgb(240, 240, 240))), Rgb(5, 5, 8));
+        assert_eq!(text_color(Fill::Clear), Rgb(255, 255, 255));
+        assert_eq!(text_color(Fill::Solid(Rgb(30, 30, 30))), Rgb(255, 255, 255));
+    }
+
+    #[test]
+    fn app_label_strips_the_app_suffix() {
+        assert_eq!(app_label("Google Chrome", "YouTube - Google Chrome"), "Google Chrome · YouTube");
+        assert_eq!(app_label("Notepad", "a.txt — Notepad"), "Notepad · a.txt");
+    }
+
+    #[test]
+    fn app_label_drops_a_title_equal_to_the_name() {
+        assert_eq!(app_label("Notepad", "Notepad"), "Notepad");
+        assert_eq!(app_label("Notepad", ""), "Notepad");
+    }
+
+    #[test]
+    fn spring_reaches_its_target_and_stops() {
+        let mut s = Spring { value: 0.0, velocity: 0.0 };
+        let mut moving = true;
+        for _ in 0..200 {
+            moving = s.step(1.0, 1.25, 0.62, 1.0 / 60.0);
+        }
+        assert_eq!(s.value, 1.0);
+        assert!(!moving);
+    }
+}
