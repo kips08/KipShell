@@ -169,3 +169,32 @@ impl<K: Copy + Eq + Hash> Hovers<K> {
         *self = Hovers::default();
     }
 }
+
+/// The clipboard's text, newlines removed; None when it holds no text.
+pub fn clipboard_text(owner: windows::Win32::Foundation::HWND) -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    // SAFETY: opens the clipboard for our window, locks its text handle, copies at most the
+    // locked size up to the first NUL, then unlocks and closes it.
+    unsafe {
+        OpenClipboard(owner).ok()?;
+        let text = (|| {
+            let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+            let global = HGLOBAL(handle.0);
+            let ptr = GlobalLock(global) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let max = GlobalSize(global) / 2;
+            let slice = std::slice::from_raw_parts(ptr, max);
+            let len = slice.iter().position(|&c| c == 0).unwrap_or(max);
+            let s = String::from_utf16_lossy(&slice[..len]);
+            let _ = GlobalUnlock(global);
+            Some(s)
+        })();
+        let _ = CloseClipboard();
+        text.map(|t| t.chars().filter(|c| *c != '\r' && *c != '\n').collect())
+    }
+}

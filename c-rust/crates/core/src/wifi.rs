@@ -48,12 +48,44 @@ pub fn merge(raw: Vec<Network>) -> Vec<Network> {
     out
 }
 
+/// WPA2/WPA3-Personal passphrases are at most 63 bytes.
+const MAX_PASSWORD: usize = 63;
+
 /// A Wi-Fi password: never printed, zeroed when dropped.
 pub struct Secret(Vec<u8>);
 
 impl Secret {
     pub fn new(s: String) -> Secret {
         Secret(s.into_bytes())
+    }
+
+    /// An empty password with room for the longest passphrase, so typing never reallocates
+    /// (a reallocation would leave an unzeroed copy behind).
+    pub fn empty() -> Secret {
+        Secret(Vec::with_capacity(MAX_PASSWORD + 4))
+    }
+
+    /// Adds a character; false when it would go past 63 bytes.
+    pub fn push(&mut self, c: char) -> bool {
+        let mut buf = [0u8; 4];
+        let bytes = c.encode_utf8(&mut buf).as_bytes();
+        if self.0.len() + bytes.len() > MAX_PASSWORD {
+            return false;
+        }
+        self.0.extend_from_slice(bytes);
+        buf.fill(0);
+        true
+    }
+
+    /// Removes the last character, zeroing its bytes.
+    pub fn pop(&mut self) {
+        let keep = self.as_str().char_indices().last().map_or(0, |(i, _)| i);
+        self.0[keep..].fill(0);
+        self.0.truncate(keep);
+    }
+
+    pub fn chars(&self) -> usize {
+        self.as_str().chars().count()
     }
 
     pub fn as_str(&self) -> &str {
@@ -150,6 +182,26 @@ mod tests {
         let s = Secret::new("hunter22".to_string());
         assert_eq!(format!("{s:?}"), "Secret(***)");
         assert_eq!(s.as_str(), "hunter22");
+    }
+
+    #[test]
+    fn secret_typing_caps_at_63_bytes_and_pops_whole_chars() {
+        let mut s = Secret::empty();
+        for c in "pass".chars() {
+            assert!(s.push(c));
+        }
+        assert!(s.push('é'));
+        assert_eq!(s.as_str(), "passé");
+        s.pop();
+        assert_eq!(s.as_str(), "pass");
+        assert_eq!(s.chars(), 4);
+        let mut long = Secret::empty();
+        let pushed = (0..100).filter(|_| long.push('a')).count();
+        assert_eq!(pushed, 63);
+        assert!(!long.push('a'));
+        let mut multi = Secret::empty();
+        while multi.push('é') {}
+        assert_eq!(multi.as_str().len(), 62);
     }
 
     #[test]

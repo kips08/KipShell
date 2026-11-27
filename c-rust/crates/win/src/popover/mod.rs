@@ -9,6 +9,7 @@ mod media;
 mod sound;
 mod usage;
 mod weather;
+mod wifi;
 pub mod ui;
 
 pub use media::View as MediaView;
@@ -51,6 +52,7 @@ pub enum PageId {
     Battery,
     Usage,
     Weather,
+    Wifi,
     Control,
     Media(MediaView),
 }
@@ -113,6 +115,7 @@ fn make(id: PageId, send: fn(Command)) -> Box<dyn Page> {
         PageId::Battery => Box::new(battery::Battery::default()),
         PageId::Usage => Box::new(usage::Usage::default()),
         PageId::Weather => Box::new(weather::WeatherPage),
+        PageId::Wifi => Box::new(wifi::Wifi::new(send)),
         PageId::Control => Box::new(control::Control::new(send)),
         PageId::Media(view) => Box::new(media::MediaPage::new(send, view, LYRICS.with(Cell::get))),
     }

@@ -140,6 +140,35 @@ pub fn column(width: f32, heights: &[f32], gap: f32) -> (Vec<Rect>, f32) {
     (rows, y + PAD)
 }
 
+pub const WIFI_ROW: f32 = 32.0;
+/// The password field and its buttons under an expanded network row.
+pub const WIFI_FIELD: f32 = 74.0;
+const WIFI_VISIBLE: usize = 8;
+
+/// The Wi-Fi page's network list starting at `top`: each row (scrolled by `scroll`), the
+/// password area under row `expanded`, the visible height (up to 8 rows plus the field) and the
+/// full content height.
+pub fn wifi_list(rows: usize, expanded: Option<usize>, scroll: f32, top: f32) -> (Vec<Rect>, Option<Rect>, f32, f32) {
+    let width = WIFI_WIDTH;
+    let mut y = top - scroll;
+    let mut field = None;
+    let mut out = Vec::with_capacity(rows);
+    for i in 0..rows {
+        out.push((PAD, y, width - PAD, y + WIFI_ROW));
+        y += WIFI_ROW;
+        if expanded == Some(i) {
+            field = Some((PAD, y, width - PAD, y + WIFI_FIELD));
+            y += WIFI_FIELD;
+        }
+    }
+    let extra = if field.is_some() { WIFI_FIELD } else { 0.0 };
+    let content = rows as f32 * WIFI_ROW + extra;
+    let view = rows.min(WIFI_VISIBLE) as f32 * WIFI_ROW + extra;
+    (out, field, view, content)
+}
+
+pub const WIFI_WIDTH: f32 = 300.0;
+
 /// `a` moved towards `b` by `u` (0..1), each edge on its own.
 pub fn lerp_rect(a: Rect, b: Rect, u: f32) -> Rect {
     morph(a, b, u, u)
@@ -164,6 +193,34 @@ mod tests {
         let (_, taller) = column(300.0, &[20.0, 26.0, 32.0, 32.0], 8.0);
         assert!(taller > h);
         assert_eq!(column(300.0, &[], 8.0).1, 2.0 * PAD);
+    }
+
+    #[test]
+    fn wifi_rows_scroll_and_expand() {
+        let (rows, field, view, content) = wifi_list(12, None, 0.0, 100.0);
+        assert_eq!(rows.len(), 12);
+        assert_eq!(field, None);
+        assert_eq!(view, 8.0 * WIFI_ROW);
+        assert_eq!(content, 12.0 * WIFI_ROW);
+        assert_eq!(rows[0].1, 100.0);
+        let (rows2, field2, view2, content2) = wifi_list(12, Some(1), 0.0, 100.0);
+        let f = field2.unwrap();
+        assert_eq!(f.1, rows2[1].3);
+        assert_eq!(rows2[2].1, f.3);
+        assert_eq!(view2, view + WIFI_FIELD);
+        assert_eq!(content2, content + WIFI_FIELD);
+        let (scrolled, ..) = wifi_list(12, None, 40.0, 100.0);
+        assert_eq!(scrolled[0].1, 60.0);
+        let (_, _, few, _) = wifi_list(2, None, 0.0, 0.0);
+        assert_eq!(few, 2.0 * WIFI_ROW);
+    }
+
+    #[test]
+    fn location_row_when_denied() {
+        // A single message row (denied, searching) is one row in the list area.
+        let (rows, _, view, _) = wifi_list(1, None, 0.0, 0.0);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(view, WIFI_ROW);
     }
 
     #[test]
