@@ -79,17 +79,13 @@ pub fn hit(centers: &[f32], scales: &[f32], icon: f32, x: f32) -> Option<usize> 
     centers.iter().zip(scales).position(|(c, s)| (x - c).abs() <= icon * s / 2.0)
 }
 
-/// Show: an underdamped spring (damping 0.78) over u = 0..1 of the show duration.
-pub fn spring_out(u: f32) -> f32 {
-    if u <= 0.0 {
-        return 0.0;
-    }
-    if u >= 1.0 {
-        return 1.0;
-    }
-    let (zeta, omega) = (0.78f32, 10.0f32);
-    let wd = omega * (1.0 - zeta * zeta).sqrt();
-    1.0 - (-zeta * omega * u).exp() * ((wd * u).cos() + zeta * omega / wd * (wd * u).sin())
+/// The hover name label: `h` tall, `gap` above the icon's top, `pad` around the text,
+/// centred on the icon and slid inside `0..win_w`. (left, top, right, bottom)
+pub fn label_box(icon_center: f32, icon_top: f32, text_w: f32, win_w: f32, pad: f32, h: f32, gap: f32) -> (f32, f32, f32, f32) {
+    let w = (text_w + 2.0 * pad).min(win_w);
+    let left = (icon_center - w / 2.0).clamp(0.0, win_w - w);
+    let bottom = icon_top - gap;
+    (left, bottom - h, left + w, bottom)
 }
 
 /// Hide: cubic ease-in-out over u = 0..1 of the hide duration.
@@ -160,15 +156,20 @@ mod tests {
     }
 
     #[test]
+    fn label_box_centres_and_clamps() {
+        // Centred above the icon: text 60 + pad 10 each side, 22 tall, 6 above the icon top.
+        assert_eq!(label_box(500.0, 100.0, 60.0, 1000.0, 10.0, 22.0, 6.0), (460.0, 72.0, 540.0, 94.0));
+        // Near the left and right edges it slides inside the window.
+        assert_eq!(label_box(10.0, 100.0, 60.0, 1000.0, 10.0, 22.0, 6.0).0, 0.0);
+        assert_eq!(label_box(995.0, 100.0, 60.0, 1000.0, 10.0, 22.0, 6.0).2, 1000.0);
+    }
+
+    #[test]
     fn easings_start_at_zero_and_end_at_one() {
-        for f in [spring_out, ease_in_out_cubic] {
-            assert_eq!(f(0.0), 0.0);
-            assert_eq!(f(1.0), 1.0);
-            assert_eq!(f(2.0), 1.0);
-        }
+        assert_eq!(ease_in_out_cubic(0.0), 0.0);
+        assert_eq!(ease_in_out_cubic(1.0), 1.0);
+        assert_eq!(ease_in_out_cubic(2.0), 1.0);
         assert!(near(ease_in_out_cubic(0.5), 0.5, 1e-6));
-        // The spring overshoots a little before settling.
-        assert!((0..100).map(|i| spring_out(i as f32 / 100.0)).fold(0.0, f32::max) > 1.0);
     }
 
     #[test]

@@ -7,7 +7,8 @@ use crate::canvas::{Canvas, Font};
 use crate::icons::Icons;
 use crate::scene;
 use island_core::bar::Rgb;
-use island_core::dock::{self, bounce, ease_in_out_cubic, follow, hit, layout, magnify, metrics, spring_out, DockMetrics};
+use island_core::dock::{self, bounce, follow, hit, label_box, layout, magnify, metrics, DockMetrics};
+use island_core::motion::{ease_out_cubic, linear, Tween, HOVER_FADE};
 use island_core::dock_model::{items, keep_order, on_click, ClickAction, Item, Pin, Pins, Window};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -50,9 +51,13 @@ const DOT: f32 = 4.0;
 const DOT_GAP: f32 = 3.0;
 const TRIGGER: f32 = 2.0;
 const TRIGGER_SIDE: f32 = 34.0;
-const SHOW_MS: f32 = 208.0;
+const SHOW_MS: f32 = 250.0;
 const HIDE_DELAY: Duration = Duration::from_millis(400);
-const HIDE_MS: f32 = 176.0;
+const HIDE_MS: f32 = 200.0;
+// The hover name label above the icons (DIP).
+const LABEL_H: f32 = 22.0;
+const LABEL_GAP: f32 = 6.0;
+const LABEL_PAD: f32 = 10.0;
 const LAUNCH_GROUPS: u32 = 4;
 const LAUNCH_WAIT: Duration = Duration::from_secs(6);
 const KEEP_OPEN_ON_LAUNCH: Duration = Duration::from_millis(1500);
@@ -103,6 +108,11 @@ struct Dock {
     launching: Option<(String, Instant)>,
     keep_until: Option<Instant>,
     menu_open: bool,
+    /// The hovered icon's name label: which icon, and its fade.
+    label_item: Option<usize>,
+    label: Tween,
+    /// Clicked or menu opened: no label until the cursor leaves the dock.
+    label_off: bool,
     last_tick: Instant,
     interval: u32,
     /// Something changed since the last frame.
@@ -129,9 +139,9 @@ fn primary_scale() -> f32 {
     dpi.max(96) as f32 / 96.0
 }
 
-/// Window height in DIP: room for the shelf plus a fully magnified, bouncing icon.
+/// Window height in DIP: room for the shelf, a fully magnified, bouncing icon and the name label.
 fn window_dip(m: &DockMetrics) -> f32 {
-    (BOTTOM_GAP + m.pad_bottom + m.dot_room + ICON * (MAX_SCALE + BOUNCE_ROOM) + 4.0).ceil()
+    (BOTTOM_GAP + m.pad_bottom + m.dot_room + ICON * (MAX_SCALE + BOUNCE_ROOM) + 4.0 + LABEL_H + LABEL_GAP).ceil()
 }
 
 /// Geometry of one frame, in DIP within the window.
@@ -220,6 +230,16 @@ fn render(hwnd: HWND, d: &mut Dock) {
             d.canvas.circle(center, DOT / 2.0 * s, Rgb(255, 255, 255), alpha);
         }
     }
+    // The hovered icon's name, above it (follows the magnified icon).
+    let alpha = d.label.value(now);
+    if let (Some(i), true) = (d.label_item.filter(|&i| i < d.items.len()), alpha > 0.001) {
+        let name = item_name(&d.items[i], &d.windows);
+        let text_w = d.canvas.measure(&name, Font::Text) / s;
+        let top = f.icon_bottom - ICON * d.scales[i];
+        let r = label_box(f.centers[i], top, text_w, width as f32 / s, LABEL_PAD, LABEL_H, LABEL_GAP);
+        d.canvas.rounded(px(r), 6.0 * s, SHELF, 0.85 * alpha, Some((Rgb(255, 255, 255), BORDER_ALPHA * alpha)));
+        d.canvas.centered(&name, Font::Text, px(r), Rgb(255, 255, 255), 0.95 * alpha);
+    }
     // Slide: fully shown sits at the bottom; hidden is one window-height lower.
     let y = d.monitor.bottom - height + ((1.0 - d.shown) * height as f32).round() as i32;
     if d.canvas.present(hwnd, d.monitor.left, y, 1.0).is_err() {
@@ -302,13 +322,8 @@ fn tick(hwnd: HWND) {
         }
         if let Some((from, to, start)) = d.slide {
             let ms = (now - start).as_secs_f32() * 1000.0;
-            let (u, eased) = if to > from {
-                let u = ms / SHOW_MS;
-                (u, spring_out(u))
-            } else {
-                let u = ms / HIDE_MS;
-                (u, ease_in_out_cubic(u))
-            };
+            let u = ms / if to > from { SHOW_MS } else { HIDE_MS };
+            let eased = ease_out_cubic(u);
             d.shown = from + (to - from) * eased;
             if u >= 1.0 {
                 d.shown = to;
@@ -324,6 +339,20 @@ fn tick(hwnd: HWND) {
                 *s = next;
                 d.dirty = true;
             }
+        }
+        // Name label: fades in on the hovered icon, swaps at once between icons, fades out when
+        // the cursor leaves, after a click and while the menu is open.
+        if over.is_none() {
+            d.label_off = false;
+        }
+        let hovered = over.and_then(|o| hit(&f.centers, &d.scales, ICON, o.0)).filter(|_| !d.label_off && !d.menu_open);
+        let before = d.label_item;
+        if hovered.is_some() {
+            d.label_item = hovered;
+        }
+        d.label.to(if hovered.is_some() { 1.0 } else { 0.0 }, HOVER_FADE, linear, now);
+        if d.label_item != before || !d.label.done(now) {
+            d.dirty = true;
         }
         d.bounces.retain(|_, b| bounce((now - b.start).as_secs_f32(), b.groups).is_some());
         if !d.bounces.is_empty() {
@@ -366,6 +395,7 @@ fn save_pins(d: &Dock) {
 
 fn click(hwnd: HWND, x_px: i32, button: u32) {
     let picked = with_dock(|d| {
+        d.label_off = true;
         let f = frame(d);
         let x = x_px as f32 / d.scale;
         // The icon's top centre on screen: where the window list hangs from.
@@ -630,6 +660,9 @@ pub fn create(state_dir: &std::path::Path) -> windows::core::Result<HWND> {
             launching: None,
             keep_until: None,
             menu_open: false,
+            label_item: None,
+            label: Tween::rest(0.0),
+            label_off: false,
             last_tick: Instant::now(),
             interval: 0,
             dirty: true,
