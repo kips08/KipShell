@@ -1,39 +1,38 @@
-//! Spike: what GSMTC reports for the current media session.
-//! `cargo run -p island-win --example media_probe`
+//! Prints what the media and lyrics workers report while something plays.
+//! `cargo run -p island-win --example media_probe [seconds] [commands]`; with `commands` it seeks
+//! to 100 s after 4 s and toggles play/pause after 8 s.
 
-use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Manager;
-use windows::Storage::Streams::{DataReader, InputStreamOptions};
+use island_win::system::{Command, Config, LyricsState, System};
+use std::time::Duration;
+use windows::Win32::Foundation::HWND;
 
-fn main() -> windows::core::Result<()> {
-    let manager = Manager::RequestAsync()?.get()?;
-    for s in manager.GetSessions()? {
-        println!("session: {}", s.SourceAppUserModelId()?);
+fn main() {
+    let secs: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(20);
+    let sys = System::start(HWND::default(), 0, Config { weather: false, city: None, lyrics: true });
+    let commands = std::env::args().nth(2).is_some();
+    for i in 0..secs {
+        std::thread::sleep(Duration::from_secs(1));
+        match (commands, i) {
+            (true, 4) => sys.send(Command::MediaSeek(100.0)),
+            (true, 8) => sys.send(Command::MediaToggle),
+            _ => {}
+        }
+        let s = sys.latest();
+        match &s.media {
+            None => println!("no media"),
+            Some(m) => {
+                let lyrics = match &s.lyrics {
+                    (k, LyricsState::Found(f)) if *k == m.key => format!("found {} lines, synced={}", f.lines.len(), f.synced),
+                    (k, st) if *k == m.key => format!("{st:?}"),
+                    _ => "(not yet)".into(),
+                };
+                println!(
+                    "{} | {} - {} | playing={} {:.1}/{:.1}s | prev={} toggle={} next={} seek={} video={} | cover={} | lyrics: {}",
+                    m.app, m.title, m.artist, m.playing, m.position, m.duration, m.can_prev, m.can_toggle, m.can_next, m.can_seek, m.video,
+                    m.cover.as_ref().map_or(0, |c| c.len()), lyrics
+                );
+            }
+        }
     }
-    let Ok(session) = manager.GetCurrentSession() else {
-        println!("no current session");
-        return Ok(());
-    };
-    println!("current: {}", session.SourceAppUserModelId()?);
-    let props = session.TryGetMediaPropertiesAsync()?.get()?;
-    println!("title={:?} artist={:?} album={:?}", props.Title()?, props.Artist()?, props.AlbumTitle()?);
-    let info = session.GetPlaybackInfo()?;
-    println!("status={:?} rate={:?}", info.PlaybackStatus()?, info.PlaybackRate().ok().and_then(|r| r.Value().ok()));
-    let c = info.Controls()?;
-    println!("can prev={} play={} pause={} next={} seek={}", c.IsPreviousEnabled()?, c.IsPlayEnabled()?, c.IsPauseEnabled()?, c.IsNextEnabled()?, c.IsPlaybackPositionEnabled()?);
-    let t = session.GetTimelineProperties()?;
-    println!(
-        "position={:.1}s end={:.1}s updated={}",
-        t.Position()?.Duration as f64 / 1e7,
-        t.EndTime()?.Duration as f64 / 1e7,
-        t.LastUpdatedTime()?.UniversalTime
-    );
-    if let Ok(thumb) = props.Thumbnail() {
-        let stream = thumb.OpenReadAsync()?.get()?;
-        let size = stream.Size()? as u32;
-        let reader = DataReader::CreateDataReader(&stream)?;
-        reader.SetInputStreamOptions(InputStreamOptions::ReadAhead)?;
-        let n = reader.LoadAsync(size)?.get()?;
-        println!("thumbnail: {} bytes, type {:?}", n, stream.ContentType()?);
-    }
-    Ok(())
+    sys.stop();
 }

@@ -805,7 +805,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     // shortcut: read once at start; edit settings.json and restart the island to apply.
     let settings = Settings::load(&Settings::file(&island_core::paths::data_dir()));
     // Unit tests skip the workers (no network, no radio prompts).
-    let system = (!cfg!(test)).then(|| System::start(hwnd, MSG_SYSTEM, system::Config { weather: settings.weather, city: settings.city.clone() }));
+    let system = (!cfg!(test)).then(|| System::start(hwnd, MSG_SYSTEM, system::Config { weather: settings.weather, city: settings.city.clone(), lyrics: settings.lyrics }));
     BAR.with(|b| {
         *b.borrow_mut() = Some(Bar {
             canvas,

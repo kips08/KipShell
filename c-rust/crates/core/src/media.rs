@@ -24,9 +24,28 @@ pub fn bar_title(title: &str, artist: &str, short: bool) -> String {
     if short && !artist.is_empty() { format!("{title} · {artist}") } else { title.to_owned() }
 }
 
+/// A readable app name from a session's app id, for when Windows has no display name:
+/// `Spotify.exe` → `Spotify`, `Microsoft.ZuneMusic_8w…!Microsoft.ZuneMusic` → `ZuneMusic`.
+pub fn app_name(aumid: &str) -> String {
+    let s = aumid.rsplit(['!', '\\', '/']).next().unwrap_or("");
+    let s = if s.len() > 4 && s[s.len() - 4..].eq_ignore_ascii_case(".exe") { &s[..s.len() - 4] } else { s };
+    let s = s.rsplit('.').next().unwrap_or("");
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_name_reads_a_name_from_the_app_id() {
+        assert_eq!(app_name("Spotify.exe"), "Spotify");
+        assert_eq!(app_name("chrome.EXE"), "Chrome");
+        assert_eq!(app_name("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"), "ZuneMusic");
+        assert_eq!(app_name(r"C:\Program Files\VLC\vlc.exe"), "Vlc");
+        assert_eq!(app_name(""), "");
+    }
 
     #[test]
     fn position_runs_on_only_while_playing_and_stays_on_the_track() {

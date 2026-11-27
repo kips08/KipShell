@@ -2,22 +2,29 @@
 //! - `fast`: battery, CPU/RAM, volume and outputs; volume commands land here so sliders stay live.
 //! - `slow`: Wi-Fi, radios and brightness (WlanAPI, WinRT, WMI can stall for seconds).
 //! - `weather`: Open-Meteo every 30 minutes.
+//! - `media`: the media session (GSMTC), replaced by a watchdog if a WinRT call hangs.
+//! - `lyrics`: lrclib.net for the song the media worker reports.
 //!
 //! Each thread writes its part of one shared `Snapshot` and posts `msg` to the bar when something
 //! changed; the bar copies it with `latest()`. A panicking thread is started again.
 
 mod audio;
 mod brightness;
+mod http;
+mod lyrics;
+mod media;
 mod radios;
 mod weather;
 mod wifi;
 
 pub use audio::Output;
+pub use media::Media;
 pub use wifi::Wifi;
 
 use island_core::usage::{cpu_percent, CpuTimes, History};
 use island_core::weather::Weather;
-use std::sync::atomic::{AtomicBool, Ordering};
+use island_core::lyrics::Found;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,6 +45,21 @@ pub enum WeatherState {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub enum LyricsState {
+    /// Lyrics are turned off, or nothing asked yet.
+    #[default]
+    Off,
+    Searching,
+    Found(Arc<Found>),
+    NotFound,
+    Instrumental,
+    /// No network: tried again in a minute.
+    Offline,
+    /// Not a song worth a lookup (a video, missing tags, too short or long).
+    Skipped,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     /// Percent and charging; None without a battery.
     pub battery: Option<(u8, bool)>,
@@ -52,6 +74,9 @@ pub struct Snapshot {
     pub bluetooth: Option<bool>,
     pub brightness: Option<u8>,
     pub weather: WeatherState,
+    pub media: Option<Media>,
+    /// The song key the state belongs to (compare with `media.key`) and the state.
+    pub lyrics: (String, LyricsState),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,11 +89,17 @@ pub enum Command {
     SetBluetooth(bool),
     /// The control panel opened or closed: read the slow values now and more often while open.
     PanelOpen(bool),
+    MediaToggle,
+    MediaNext,
+    MediaPrev,
+    /// Seconds into the track.
+    MediaSeek(f64),
 }
 
 pub struct Config {
     pub weather: bool,
     pub city: Option<String>,
+    pub lyrics: bool,
 }
 
 pub struct System {
@@ -76,6 +107,16 @@ pub struct System {
     slow: Sender<Command>,
     state: Arc<Mutex<Snapshot>>,
     stop: Arc<AtomicBool>,
+    media: Arc<MediaSlot>,
+}
+
+/// The current media thread: replaced (new generation, new channel) when its heartbeat stops.
+#[derive(Default)]
+struct MediaSlot {
+    generation: AtomicU64,
+    /// Milliseconds since `Shared::epoch` at the thread's last sign of life.
+    beat: AtomicU64,
+    tx: Mutex<Option<Sender<media::Msg>>>,
 }
 
 #[derive(Clone)]
@@ -84,6 +125,8 @@ struct Shared {
     stop: Arc<AtomicBool>,
     notify: isize,
     msg: u32,
+    media: Arc<MediaSlot>,
+    epoch: Instant,
 }
 
 impl Shared {
@@ -103,6 +146,48 @@ impl Shared {
 
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
+    }
+
+    fn millis(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+}
+
+/// Waits for a WinRT operation at most `secs`; None on failure or timeout (then it is cancelled).
+fn wait_async<T: windows::core::RuntimeType>(op: windows::Foundation::IAsyncOperation<T>, secs: u64) -> Option<T> {
+    use windows::Foundation::AsyncStatus;
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while op.Status().ok()? == AsyncStatus::Started {
+        if Instant::now() > deadline {
+            let _ = op.Cancel();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    op.GetResults().ok()
+}
+
+/// A media thread that has not beaten for this long is replaced.
+const MEDIA_STALL_MS: u64 = 10_000;
+
+/// Starts a media thread of a new generation with its own channel; an older one quits when it wakes.
+fn start_media(shared: &Shared, lyrics: Sender<media::Ask>) {
+    let generation = shared.media.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let (tx, rx) = channel();
+    if let Ok(mut slot) = shared.media.tx.lock() {
+        *slot = Some(tx.clone());
+    }
+    shared.media.beat.store(shared.millis(), Ordering::SeqCst);
+    spawn("system-media", shared.clone(), move |s| media::run(s, &rx, &tx, generation, &lyrics));
+}
+
+fn media_watchdog(shared: &Shared, lyrics: &Sender<media::Ask>) {
+    while !shared.stopped() {
+        std::thread::sleep(Duration::from_secs(2));
+        if shared.millis().saturating_sub(shared.media.beat.load(Ordering::SeqCst)) > MEDIA_STALL_MS {
+            eprintln!("system: media thread stalled, starting a new one");
+            start_media(shared, lyrics.clone());
+        }
     }
 }
 
@@ -332,19 +417,33 @@ impl System {
             ..Default::default()
         }));
         let stop = Arc::new(AtomicBool::new(false));
-        let shared = Shared { state: state.clone(), stop: stop.clone(), notify: notify.0 as isize, msg };
+        let media = Arc::new(MediaSlot::default());
+        let shared = Shared { state: state.clone(), stop: stop.clone(), notify: notify.0 as isize, msg, media: media.clone(), epoch: Instant::now() };
         let (fast, fast_rx) = channel();
         let (slow, slow_rx) = channel();
         spawn("system-fast", shared.clone(), move |s| fast_loop(s, &fast_rx));
         spawn("system-slow", shared.clone(), move |s| slow_loop(s, &slow_rx));
         if config.weather {
-            let city = config.city;
-            spawn("system-weather", shared, move |s| weather_loop(s, city.as_deref()));
+            let city = config.city.clone();
+            spawn("system-weather", shared.clone(), move |s| weather_loop(s, city.as_deref()));
         }
-        System { fast, slow, state, stop }
+        // Without lyrics the receiver is dropped and the media worker's asks go nowhere.
+        let (lyrics, lyrics_rx) = channel();
+        if config.lyrics {
+            spawn("system-lyrics", shared.clone(), move |s| lyrics::run(s, &lyrics_rx));
+        }
+        start_media(&shared, lyrics.clone());
+        spawn("system-media-watch", shared, move |s| media_watchdog(s, &lyrics));
+        System { fast, slow, state, stop, media }
     }
 
     pub fn send(&self, cmd: Command) {
+        if matches!(cmd, Command::MediaToggle | Command::MediaNext | Command::MediaPrev | Command::MediaSeek(_)) {
+            if let Some(tx) = self.media.tx.lock().ok().and_then(|t| t.clone()) {
+                let _ = tx.send(media::Msg::Command(cmd));
+            }
+            return;
+        }
         let fast = matches!(cmd, Command::SetVolume(_) | Command::ToggleMute | Command::SetOutput(_));
         if matches!(cmd, Command::PanelOpen(_)) {
             let _ = self.fast.send(cmd.clone());
