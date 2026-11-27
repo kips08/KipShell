@@ -8,6 +8,13 @@ pub struct Weather {
     pub code: u8,
     pub is_day: bool,
     pub place: String,
+    pub feels_c: Option<f32>,
+    pub humidity: Option<u8>,
+    pub wind_kmh: Option<f32>,
+    pub high_c: Option<f32>,
+    pub low_c: Option<f32>,
+    /// Local "HH.MM" of the reading.
+    pub updated: String,
 }
 
 pub fn geocode_url(city: &str) -> String {
@@ -15,7 +22,7 @@ pub fn geocode_url(city: &str) -> String {
 }
 
 pub fn forecast_url(lat: f64, lon: f64) -> String {
-    format!("https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day&timezone=auto")
+    format!("https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,weather_code,is_day,apparent_temperature,relative_humidity_2m,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto")
 }
 
 pub(crate) fn encode(s: &str) -> String {
@@ -44,7 +51,18 @@ pub fn parse_forecast(json: &str, place: &str) -> Option<Weather> {
         code: c.get("weather_code")?.as_u64()?.min(255) as u8,
         is_day: c.get("is_day").and_then(Value::as_u64).unwrap_or(1) == 1,
         place: place.to_owned(),
+        feels_c: c.get("apparent_temperature").and_then(Value::as_f64).map(|v| v as f32),
+        humidity: c.get("relative_humidity_2m").and_then(Value::as_u64).map(|v| v.min(100) as u8),
+        wind_kmh: c.get("wind_speed_10m").and_then(Value::as_f64).map(|v| v as f32),
+        high_c: daily(&v, "temperature_2m_max"),
+        low_c: daily(&v, "temperature_2m_min"),
+        // "2026-11-28T09:45" -> "09.45"
+        updated: c.get("time").and_then(Value::as_str).and_then(|t| t.get(11..16)).map(|t| t.replace(':', ".")).unwrap_or_default(),
     })
+}
+
+fn daily(v: &Value, key: &str) -> Option<f32> {
+    v.get("daily")?.get(key)?.get(0)?.as_f64().map(|x| x as f32)
 }
 
 /// The mod's emoji per code (drawn with the colour emoji font).
@@ -98,8 +116,19 @@ mod tests {
     fn forecast_json_gives_current_weather() {
         let json = r#"{"latitude":-6.2,"current":{"time":"2026-11-27T17:00","temperature_2m":27.6,"weather_code":63,"is_day":0}}"#;
         let w = parse_forecast(json, "Jakarta").unwrap();
-        assert_eq!(w, Weather { temp_c: 27.6, code: 63, is_day: false, place: "Jakarta".into() });
+        assert_eq!((w.temp_c, w.code, w.is_day, w.place.as_str()), (27.6, 63, false, "Jakarta"));
+        assert_eq!((w.feels_c, w.humidity, w.wind_kmh, w.high_c, w.low_c), (None, None, None, None, None));
+        assert_eq!(w.updated, "17.00");
         assert_eq!(degrees(w.temp_c), "28°");
+    }
+
+    #[test]
+    fn parse_reads_details() {
+        let json = r#"{"current":{"time":"2026-11-28T09:45","temperature_2m":29.1,"apparent_temperature":33.4,"relative_humidity_2m":78,"wind_speed_10m":11.5,"weather_code":2,"is_day":1},"daily":{"time":["2026-11-28"],"temperature_2m_max":[31.8],"temperature_2m_min":[24.2]}}"#;
+        let w = parse_forecast(json, "Bogor").unwrap();
+        assert_eq!((w.feels_c, w.humidity, w.wind_kmh), (Some(33.4), Some(78), Some(11.5)));
+        assert_eq!((w.high_c, w.low_c), (Some(31.8), Some(24.2)));
+        assert_eq!(w.updated, "09.45");
     }
 
     #[test]
@@ -118,7 +147,10 @@ mod tests {
     #[test]
     fn city_names_are_percent_encoded() {
         assert!(geocode_url("Jakarta Selatan").ends_with("name=Jakarta%20Selatan"));
-        assert!(forecast_url(-6.2, 106.8166).contains("latitude=-6.2000&longitude=106.8166"));
+        let u = forecast_url(-6.2, 106.8166);
+        assert!(u.contains("latitude=-6.2000&longitude=106.8166"));
+        assert!(u.contains("apparent_temperature,relative_humidity_2m,wind_speed_10m"));
+        assert!(u.contains("&daily=temperature_2m_max,temperature_2m_min&forecast_days=1"));
     }
 
     #[test]
