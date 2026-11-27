@@ -3,11 +3,30 @@
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// Hide the bar while a window is maximized; it shows again with the cursor at the top edge.
-    #[serde(rename = "bar.hideWhenMaximized", default)]
+    #[serde(rename = "bar.hideWhenMaximized")]
     pub hide_when_maximized: bool,
+    /// Weather item on the bar (Open-Meteo).
+    #[serde(rename = "bar.weather")]
+    pub weather: bool,
+    /// CPU/RAM item on the bar.
+    #[serde(rename = "bar.usage")]
+    pub usage: bool,
+    /// Battery percent text beside the battery glyph.
+    #[serde(rename = "bar.batteryPercent")]
+    pub battery_percent: bool,
+    /// City for the weather; without one, Windows location is asked once.
+    #[serde(rename = "weather.city")]
+    pub city: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None }
+    }
 }
 
 impl Settings {
@@ -43,6 +62,21 @@ mod tests {
     fn hide_when_maximized_is_read_from_its_key() {
         let p = tmp("on", Some(r#"{"bar.hideWhenMaximized": true}"#));
         assert!(Settings::load(&p).hide_when_maximized);
+    }
+
+    #[test]
+    fn quick_items_are_on_and_no_city_by_default() {
+        let s = Settings::load(&tmp("quick-default", None));
+        assert!(s.weather && s.usage && s.battery_percent);
+        assert_eq!(s.city, None);
+    }
+
+    #[test]
+    fn quick_items_and_city_are_read_from_their_keys() {
+        let p = tmp("quick", Some(r#"{"bar.weather": false, "bar.usage": false, "bar.batteryPercent": false, "weather.city": "Bandung"}"#));
+        let s = Settings::load(&p);
+        assert!(!s.weather && !s.usage && !s.battery_percent);
+        assert_eq!(s.city.as_deref(), Some("Bandung"));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! window with UpdateLayeredWindow, the way the mod's bar does (no DirectComposition).
 
 use island_core::bar::Rgb;
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::core::{w, Result, HSTRING};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -9,7 +10,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_PROPERTIES, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_BITMAP_PROPERTIES, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, D2D1_DRAW_TEXT_OPTIONS, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -31,6 +33,21 @@ pub enum Font {
     Text,
     /// Segoe Fluent Icons 15 px × scale.
     Icon,
+    /// Segoe UI Variable Text SemiBold 7.5 px: the CPU/RAM caption.
+    Small,
+    /// Segoe UI Variable Text SemiBold 11 px: the CPU/RAM value.
+    Value,
+    /// Segoe UI Emoji 13 px, drawn in colour (weather).
+    Emoji,
+}
+
+impl Font {
+    fn options(self) -> D2D1_DRAW_TEXT_OPTIONS {
+        match self {
+            Font::Emoji => D2D1_DRAW_TEXT_OPTIONS(D2D1_DRAW_TEXT_OPTIONS_CLIP.0 | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT.0),
+            _ => D2D1_DRAW_TEXT_OPTIONS_CLIP,
+        }
+    }
 }
 
 /// The fill for a see-through bar: invisible, but alpha 1/255 keeps it clickable.
@@ -47,6 +64,9 @@ pub struct Canvas {
     scale: f32,
     text: Option<IDWriteTextFormat>,
     icon: Option<IDWriteTextFormat>,
+    small: Option<IDWriteTextFormat>,
+    value: Option<IDWriteTextFormat>,
+    emoji: Option<IDWriteTextFormat>,
     /// Draws a soft dark shadow under text: on a see-through bar it keeps text readable on light wallpaper.
     pub text_shadow: bool,
 }
@@ -82,6 +102,9 @@ impl Canvas {
                 scale: 0.0,
                 text: None,
                 icon: None,
+                small: None,
+                value: None,
+                emoji: None,
                 text_shadow: false,
             })
         }
@@ -113,6 +136,9 @@ impl Canvas {
         if scale != self.scale {
             self.text = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0 * scale)?);
             self.icon = Some(self.format("Segoe Fluent Icons", DWRITE_FONT_WEIGHT_NORMAL, 15.0 * scale)?);
+            self.small = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 7.5 * scale)?);
+            self.value = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0 * scale)?);
+            self.emoji = Some(self.format("Segoe UI Emoji", DWRITE_FONT_WEIGHT_NORMAL, 13.0 * scale)?);
             self.scale = scale;
         }
         if (width, height) != (self.width, self.height) {
@@ -181,6 +207,9 @@ impl Canvas {
         match font {
             Font::Text => self.text.as_ref(),
             Font::Icon => self.icon.as_ref(),
+            Font::Small => self.small.as_ref(),
+            Font::Value => self.value.as_ref(),
+            Font::Emoji => self.emoji.as_ref(),
         }
     }
 
@@ -214,7 +243,7 @@ impl Canvas {
                 }
             }
             if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
-                self.target.DrawTextLayout(D2D_POINT_2F { x, y: 0.0 }, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                self.target.DrawTextLayout(D2D_POINT_2F { x, y: 0.0 }, &layout, &brush, font.options());
             }
             let _ = layout.GetMetrics(&mut metrics);
         }
@@ -284,10 +313,22 @@ impl Canvas {
         unsafe {
             let Ok(layout) = self.dwrite.CreateTextLayout(&text, format, rect.2 - rect.0, rect.3 - rect.1) else { return };
             let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            if self.text_shadow {
+                if let Ok(shadow) = self.target.CreateSolidColorBrush(&color(Rgb(0, 0, 0), 0.35 * alpha), None) {
+                    self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0 + 1.0, y: rect.1 + 1.0 }, &layout, &shadow, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                }
+            }
             if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
-                self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0, y: rect.1 }, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0, y: rect.1 }, &layout, &brush, font.options());
             }
         }
+    }
+
+    /// Scales what is drawn next by `k` around `center` (the press squish); `k` = 1 resets.
+    pub fn scale_around(&mut self, center: (f32, f32), k: f32) {
+        let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: center.0 * (1.0 - k), M32: center.1 * (1.0 - k) };
+        // SAFETY: sets the transform of our render target inside an open BeginDraw.
+        unsafe { self.target.SetTransform(&m) };
     }
 
     /// Ends the frame and shows it on `hwnd` at (`x`, `y`) with `opacity` 0..1.

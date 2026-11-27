@@ -7,9 +7,14 @@
 
 use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
 use crate::icons::Icons;
+use crate::system::{self, Snapshot, System, WeatherState};
 use crate::{appbar, clock, dock_window, power, scene, taskbar, tray_host, tray_overflow};
+use island_core::motion::{press_amount, press_scale, settle, HOVER_SECONDS};
+use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
 use island_core::tray_pins::{decode_mod_list, is_pinned, tray_key, TrayPins};
 use std::collections::HashMap;
+use std::time::Instant;
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use island_core::tray_protocol::TrayIconData;
 use std::path::PathBuf;
 use island_core::bar::{app_label, look, text_color, Fill, Look, Rgb, Spring};
@@ -24,8 +29,8 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, SetProcessDpiAwarenessContext,
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, MSG,
-    MSGFLT_ALLOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    MSGFLT_ALLOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, MA_NOACTIVATE,
 };
 
@@ -61,13 +66,40 @@ const TASKBAR_MS: u32 = 1000;
 const MSG_TRAY: u32 = WM_APP + 4;
 const TRAY_SLOT: f32 = 26.0;
 const TRAY_ICON: f32 = 16.0;
-/// Segoe Fluent Icons "Settings": opens Quick Settings (Win+A).
-const QUICK_SETTINGS_GLYPH: &str = "\u{E713}";
 const NIS_HIDDEN: u32 = 0x1;
+/// The workers' "snapshot changed" note.
+const MSG_SYSTEM: u32 = WM_APP + 5;
+/// Not in the windows crate's WindowsAndMessaging module.
+const WM_MOUSELEAVE: u32 = 0x02A3;
+// Hover pill from the mod's menubar: 20 px tall, fully rounded, foreground at 16 %.
+const PILL_HEIGHT: f32 = 20.0;
+const PILL_ALPHA: f32 = 0.16;
+/// Room between an item's content and its pill edge.
+const PILL_PAD: f32 = 6.0;
+/// Gap between neighbouring pills so two lit pills never merge.
+const ITEM_GAP: f32 = 2.0;
+/// Each CPU/RAM column.
+const USAGE_SLOT: f32 = 34.0;
+/// Between the glyphs of the status group.
+const STATUS_GAP: f32 = 5.0;
 /// Segoe Fluent Icons chevron-down: opens the grid of every tray icon.
 const CHEVRON_GLYPH: &str = "\u{E70D}";
 
 type Callback = RefCell<Option<Box<dyn FnMut()>>>;
+
+/// Something on the bar that lights up under the cursor and reacts to a click.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Hit {
+    Logo,
+    Chevron,
+    /// A pinned tray icon, by its key (indexes shift when icons come and go).
+    Tray(String),
+    Weather,
+    Usage,
+    /// Wi-Fi, volume and battery: one pill.
+    Status,
+    Clock,
+}
 
 struct Bar {
     canvas: Canvas,
@@ -83,7 +115,6 @@ struct Bar {
     top: i32,
     label: String,
     clock: String,
-    logo_end: f32,
     animating: bool,
     // shortcut: read once at start; edit settings.json and restart the island to apply.
     hide_when_maximized: bool,
@@ -94,11 +125,20 @@ struct Bar {
     tray_exes: HashMap<u32, String>,
     tray_pins: TrayPins,
     tray_pins_path: PathBuf,
-    chevron: (f32, f32),
     icons: Icons,
-    /// Click areas from the last frame: tray icons (x from, x to, index into `tray`) and Quick Settings.
-    tray_hits: Vec<(f32, f32, usize)>,
-    quick_settings: (f32, f32),
+    /// Click and hover areas from the last frame: x from, x to.
+    items: Vec<(f32, f32, Hit)>,
+    hover: Option<Hit>,
+    /// TrackMouseEvent is armed (WM_MOUSELEAVE will come).
+    tracking: bool,
+    /// Each lit (or fading) pill's brightness 0..1.
+    pills: HashMap<Hit, Spring>,
+    /// The pressed item, when it went down and when it was let go.
+    press: Option<(Hit, Instant, Option<Instant>)>,
+    snap: Snapshot,
+    system: Option<System>,
+    show_usage: bool,
+    battery_percent: bool,
     /// Where the taskbar state is saved while we keep it hidden (None: leave the taskbar alone).
     taskbar_file: Option<PathBuf>,
 }
@@ -155,48 +195,138 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     }
     c.text_shadow = bar.fill == Fill::Clear;
     let fg = text_color(bar.fill);
-    let mut x = PADDING * s;
-    x += c.windows_logo(x, LOGO * s, fg, 0.95);
-    bar.logo_end = x + SPACING * s;
-    x += 10.0 * s;
-    let clock_w = c.measure(&bar.clock, Font::Text);
-    let clock_x = w - PADDING * s - clock_w;
-    c.text(&bar.clock, Font::Text, clock_x, clock_w + 1.0, fg, 0.95);
-    let qs_w = c.measure(QUICK_SETTINGS_GLYPH, Font::Icon);
-    let qs_x = clock_x - 2.0 * SPACING * s - qs_w;
-    c.text(QUICK_SETTINGS_GLYPH, Font::Icon, qs_x, qs_w + 1.0, fg, 0.95);
-    bar.quick_settings = (qs_x - SPACING * s, qs_x + qs_w + SPACING * s);
-    // Pinned tray icons, in the order the apps added them, ending left of Quick Settings;
-    // the arrow before them opens the rest.
+    let pad = PILL_PAD * s;
+    bar.items.clear();
+
+    let logo_x = PADDING * s;
+    let logo = (logo_x - pad, logo_x + LOGO * s + pad);
+    begin_item(bar, &Hit::Logo, logo, fg);
+    bar.canvas.windows_logo(logo_x, LOGO * s, fg, 0.95);
+    end_item(bar, (0.0, logo.1), Hit::Logo);
+    let x = logo_x + LOGO * s + 10.0 * s;
+
+    // Right side, right to left: clock, status, CPU/RAM, weather, pinned tray icons, arrow.
+    let mut right = w - PADDING * s + pad;
+    let clock_w = bar.canvas.measure(&bar.clock, Font::Text);
+    let r = (right - clock_w - 2.0 * pad, right);
+    begin_item(bar, &Hit::Clock, r, fg);
+    bar.canvas.text(&bar.clock, Font::Text, r.0 + pad, clock_w + 1.0, fg, 0.95);
+    end_item(bar, r, Hit::Clock);
+    right = r.0 - ITEM_GAP * s;
+
+    let status = status_parts(&bar.snap, bar.battery_percent);
+    if !status.is_empty() {
+        let widths: Vec<f32> = status.iter().map(|(t, f)| bar.canvas.measure(t, *f)).collect();
+        let content = widths.iter().sum::<f32>() + STATUS_GAP * s * (status.len() - 1) as f32;
+        let r = (right - content - 2.0 * pad, right);
+        begin_item(bar, &Hit::Status, r, fg);
+        let mut gx = r.0 + pad;
+        for ((t, f), wd) in status.iter().zip(&widths) {
+            bar.canvas.text(t, *f, gx, wd + 1.0, fg, 0.95);
+            gx += wd + STATUS_GAP * s;
+        }
+        end_item(bar, r, Hit::Status);
+        right = r.0 - ITEM_GAP * s;
+    }
+
+    if let (true, Some(cpu), Some(ram)) = (bar.show_usage, bar.snap.cpu, bar.snap.ram) {
+        let col = USAGE_SLOT * s;
+        let r = (right - 2.0 * col - 2.0 * pad, right);
+        begin_item(bar, &Hit::Usage, r, fg);
+        for (n, (caption, v)) in [("CPU", cpu), ("RAM", ram)].into_iter().enumerate() {
+            let x0 = r.0 + pad + n as f32 * col;
+            bar.canvas.centered(caption, Font::Small, (x0, 3.0 * s, x0 + col, 11.0 * s), fg, 0.7);
+            bar.canvas.centered(&percent_text(v), Font::Value, (x0, 10.0 * s, x0 + col, 25.0 * s), fg, 0.95);
+        }
+        end_item(bar, r, Hit::Usage);
+        right = r.0 - ITEM_GAP * s;
+    }
+
+    if let WeatherState::Ready(wx) = &bar.snap.weather {
+        let (icon, temp) = (island_core::weather::emoji(wx.code, wx.is_day), island_core::weather::degrees(wx.temp_c));
+        let (iw, tw) = (bar.canvas.measure(icon, Font::Emoji), bar.canvas.measure(&temp, Font::Text));
+        let r = (right - iw - 3.0 * s - tw - 2.0 * pad, right);
+        begin_item(bar, &Hit::Weather, r, fg);
+        bar.canvas.text(icon, Font::Emoji, r.0 + pad, iw + 1.0, fg, 1.0);
+        bar.canvas.text(&temp, Font::Text, r.0 + pad + iw + 3.0 * s, tw + 1.0, fg, 0.95);
+        end_item(bar, r, Hit::Weather);
+        right = r.0 - ITEM_GAP * s;
+    }
+
+    // Pinned tray icons, in the order the apps added them; the arrow before them opens the rest.
     let shown: Vec<usize> = (0..bar.tray.len()).filter(|&i| shows(&bar.tray[i])).collect();
     let visible: Vec<usize> = shown.iter().copied().filter(|&i| is_pinned(&bar.tray_pins.pinned, &bar.tray_keys[i])).collect();
     let (slot, icon) = (TRAY_SLOT * s, (TRAY_ICON * s).round());
-    let icons_x = qs_x - SPACING * s - visible.len() as f32 * slot;
-    let mut tray_x = icons_x;
-    bar.chevron = (0.0, 0.0);
-    if !shown.is_empty() {
-        let c = &mut bar.canvas;
-        let cw = c.measure(CHEVRON_GLYPH, Font::Icon);
-        let cx = tray_x - SPACING * s - cw;
-        c.text(CHEVRON_GLYPH, Font::Icon, cx, cw + 1.0, fg, 0.85);
-        bar.chevron = (cx - SPACING * s, tray_x);
-        tray_x = cx;
-    }
-    bar.tray_hits.clear();
+    let icons_x = right + ITEM_GAP * s - SPACING * s - visible.len() as f32 * slot;
     for (n, &i) in visible.iter().enumerate() {
         let x0 = icons_x + n as f32 * slot;
-        bar.tray_hits.push((x0, x0 + slot, i));
+        let hit = Hit::Tray(bar.tray_keys[i].clone());
+        begin_item(bar, &hit, (x0, x0 + slot), fg);
         if let Some(bitmap) = bar.icons.for_hicon(&bar.canvas, bar.tray[i].hicon as isize).cloned() {
             let (ix, iy) = ((x0 + (slot - icon) / 2.0).round(), ((h - icon) / 2.0).round());
             bar.canvas.image(&bitmap, (ix, iy, ix + icon, iy + icon), 1.0);
         }
+        end_item(bar, (x0, x0 + slot), hit);
+    }
+    let mut left_end = icons_x;
+    if !shown.is_empty() {
+        let cw = bar.canvas.measure(CHEVRON_GLYPH, Font::Icon);
+        let r = (icons_x - ITEM_GAP * s - cw - 2.0 * pad, icons_x - ITEM_GAP * s);
+        begin_item(bar, &Hit::Chevron, r, fg);
+        bar.canvas.text(CHEVRON_GLYPH, Font::Icon, r.0 + pad, cw + 1.0, fg, 0.85);
+        end_item(bar, r, Hit::Chevron);
+        left_end = r.0;
     }
     let c = &mut bar.canvas;
     let limit = if bar.label.contains(" · ") { LABEL_MAX } else { LABEL_MAX_NAME_ONLY };
-    let room = tray_x - 2.0 * SPACING * s - x;
+    let room = left_end - 2.0 * SPACING * s - x;
     c.text(&bar.label, Font::Text, x, (limit * s).min(room), fg, 0.95);
     let (px, py) = if bar.opacity.value <= 0.0 { (OFFSCREEN, OFFSCREEN) } else { (bar.monitor.left, bar.top) };
     let _ = c.present(hwnd, px, py, bar.opacity.value);
+}
+
+/// Draws `hit`'s pill over `r` (x from, x to) and squishes what follows while it is pressed.
+fn begin_item(bar: &mut Bar, hit: &Hit, r: (f32, f32), fg: Rgb) {
+    let (s, h) = (bar.scale, bar.height as f32);
+    let lit = bar.pills.get(hit).map_or(0.0, |p| p.value.clamp(0.0, 1.0));
+    if lit > 0.001 {
+        let ph = PILL_HEIGHT * s;
+        let top = ((h - ph) / 2.0).round();
+        bar.canvas.rounded((r.0, top, r.1, top + ph), ph / 2.0, fg, PILL_ALPHA * lit, None);
+    }
+    let k = match &bar.press {
+        Some((p, down, up)) if p == hit => press_scale(press_amount(down.elapsed().as_secs_f32(), up.map(|u| u.elapsed().as_secs_f32())).0),
+        _ => 1.0,
+    };
+    bar.canvas.scale_around(((r.0 + r.1) / 2.0, h / 2.0), k);
+}
+
+/// Ends an item: undoes the squish and records where it can be hovered and clicked.
+fn end_item(bar: &mut Bar, r: (f32, f32), hit: Hit) {
+    bar.canvas.scale_around((0.0, 0.0), 1.0);
+    bar.items.push((r.0, r.1, hit));
+}
+
+/// The status group's glyphs left to right: Wi-Fi, volume, battery, then the percent text.
+fn status_parts(snap: &Snapshot, battery_percent: bool) -> Vec<(String, Font)> {
+    let mut parts = Vec::new();
+    if let Some(w) = &snap.wifi {
+        parts.push((wifi_glyph(w.connected, w.signal).to_string(), Font::Icon));
+    }
+    if let Some((level, muted)) = snap.volume {
+        parts.push((volume_glyph(level, muted).to_string(), Font::Icon));
+    }
+    if let Some((percent, charging)) = snap.battery {
+        parts.push((battery_glyph(percent, charging).to_string(), Font::Icon));
+        if battery_percent {
+            parts.push((format!("{percent}%"), Font::Text));
+        }
+    }
+    parts
+}
+
+fn hit_at(bar: &Bar, x: f32) -> Option<Hit> {
+    bar.items.iter().find(|(a, b, _)| x >= *a && x < *b).map(|(_, _, h)| h.clone())
 }
 
 fn shows(icon: &TrayIconData) -> bool {
@@ -286,8 +416,27 @@ fn check(hwnd: HWND) {
 fn animate(hwnd: HWND) {
     let moving = with_bar(|bar| {
         let (target, seconds) = if bar.look.shown { (1.0, APPEAR_SECONDS) } else { (0.0, DISAPPEAR_SECONDS) };
-        let moving = bar.opacity.step(target, seconds, DAMPING, ANIM_MS as f32 / 1000.0);
+        let dt = ANIM_MS as f32 / 1000.0;
+        let mut moving = bar.opacity.step(target, seconds, DAMPING, dt);
         bar.opacity.value = bar.opacity.value.clamp(0.0, 1.0);
+        let hover = bar.hover.clone();
+        if let Some(h) = &hover {
+            bar.pills.entry(h.clone()).or_default();
+        }
+        bar.pills.retain(|k, p| {
+            let lit = hover.as_ref() == Some(k);
+            let m = settle(p, if lit { 1.0 } else { 0.0 }, HOVER_SECONDS, dt);
+            moving |= m;
+            m || lit
+        });
+        if let Some((_, down, up)) = &bar.press {
+            let (_, going) = press_amount(down.elapsed().as_secs_f32(), up.map(|u| u.elapsed().as_secs_f32()));
+            if going {
+                moving = true;
+            } else {
+                bar.press = None;
+            }
+        }
         render(hwnd, bar);
         bar.animating = moving;
         moving
@@ -425,38 +574,97 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             }
             LRESULT(0)
         }
+        MSG_SYSTEM => {
+            let changed = with_bar(|bar| {
+                let snap = bar.system.as_ref().map(System::latest).unwrap_or_default();
+                std::mem::replace(&mut bar.snap, snap.clone()) != snap
+            });
+            if changed == Some(true) {
+                redraw(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => {
+            let x = (lparam.0 & 0xFFFF) as i16 as f32;
+            let moved = with_bar(|bar| {
+                let hit = hit_at(bar, x);
+                let changed = bar.hover != hit;
+                bar.hover = hit;
+                (changed, !std::mem::replace(&mut bar.tracking, true))
+            });
+            if let Some((changed, arm)) = moved {
+                if arm {
+                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                    // SAFETY: asks for WM_MOUSELEAVE on our own window; `t` is a local.
+                    let _ = unsafe { TrackMouseEvent(&mut t) };
+                }
+                if changed {
+                    start_animation(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if with_bar(|bar| {
+                bar.tracking = false;
+                bar.hover.take().is_some()
+            }) == Some(true)
+            {
+                start_animation(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as f32;
+            if with_bar(|bar| {
+                bar.press = hit_at(bar, x).map(|h| (h, Instant::now(), None));
+                bar.press.is_some()
+            }) == Some(true)
+            {
+                start_animation(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let right = msg == WM_RBUTTONUP;
             enum Target {
                 Logo,
                 Chevron((i32, i32), f32, Vec<tray_overflow::Entry>),
-                QuickSettings,
+                Panel,
+                Clock,
                 Tray(TrayIconData),
                 Nothing,
             }
             let target = with_bar(|bar| {
-                if x < bar.logo_end {
-                    return Target::Logo;
+                if let Some((_, _, up)) = &mut bar.press {
+                    up.get_or_insert_with(Instant::now);
                 }
-                if x >= bar.quick_settings.0 && x < bar.quick_settings.1 {
-                    return Target::QuickSettings;
-                }
-                if x >= bar.chevron.0 && x < bar.chevron.1 {
-                    let anchor = (bar.monitor.left + bar.chevron.1.round() as i32, bar.top + bar.height + (4.0 * bar.scale) as i32);
-                    return Target::Chevron(anchor, bar.scale, overflow_entries(bar));
-                }
-                match bar.tray_hits.iter().find(|(a, b, _)| x >= *a && x < *b) {
-                    Some(&(_, _, i)) => Target::Tray(bar.tray[i].clone()),
+                let found = bar.items.iter().find(|(a, b, _)| x >= *a && x < *b).cloned();
+                match found {
+                    Some((_, _, Hit::Logo)) => Target::Logo,
+                    Some((_, end, Hit::Chevron)) => {
+                        let anchor = (bar.monitor.left + end.round() as i32, bar.top + bar.height + (4.0 * bar.scale) as i32);
+                        Target::Chevron(anchor, bar.scale, overflow_entries(bar))
+                    }
+                    Some((_, _, Hit::Tray(key))) => match (0..bar.tray.len()).find(|&i| bar.tray_keys[i] == key && shows(&bar.tray[i])) {
+                        Some(i) => Target::Tray(bar.tray[i].clone()),
+                        None => Target::Nothing,
+                    },
+                    Some((_, _, Hit::Weather | Hit::Usage | Hit::Status)) => Target::Panel,
+                    Some((_, _, Hit::Clock)) => Target::Clock,
                     None => Target::Nothing,
                 }
             });
+            start_animation(hwnd);
             // Acted on with no borrow held: menus and the apps' answers can pump messages.
             match target {
                 Some(Target::Logo) if right => power::open_start(),
                 Some(Target::Logo) => power::show_menu(hwnd),
-                Some(Target::QuickSettings) => power::open_quick_settings(),
+                // shortcut: Windows' Quick Settings until the island's own control panel lands (Task 4).
+                Some(Target::Panel) => power::open_quick_settings(),
+                Some(Target::Clock) => power::open_notifications(),
                 Some(Target::Chevron(anchor, scale, entries)) => tray_overflow::toggle(anchor, scale, entries, toggle_tray_pin),
                 Some(Target::Tray(icon)) => tray_host::send_click(&icon, right),
                 _ => {}
@@ -559,6 +767,10 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         let _ = pins.save(&tray_pins_path);
         pins
     });
+    // shortcut: read once at start; edit settings.json and restart the island to apply.
+    let settings = Settings::load(&Settings::file(&island_core::paths::data_dir()));
+    // Unit tests skip the workers (no network, no radio prompts).
+    let system = (!cfg!(test)).then(|| System::start(hwnd, MSG_SYSTEM, system::Config { weather: settings.weather, city: settings.city.clone() }));
     BAR.with(|b| {
         *b.borrow_mut() = Some(Bar {
             canvas,
@@ -572,18 +784,23 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             top: monitor.top,
             label: String::new(),
             clock: String::new(),
-            logo_end: 0.0,
             animating: false,
-            hide_when_maximized: Settings::load(&Settings::file(&island_core::paths::data_dir())).hide_when_maximized,
+            hide_when_maximized: settings.hide_when_maximized,
             tray: Vec::new(),
             tray_keys: Vec::new(),
             tray_exes: HashMap::new(),
             tray_pins,
             tray_pins_path,
-            chevron: (0.0, 0.0),
             icons: Icons::default(),
-            tray_hits: Vec::new(),
-            quick_settings: (0.0, 0.0),
+            items: Vec::new(),
+            hover: None,
+            tracking: false,
+            pills: HashMap::new(),
+            press: None,
+            snap: Snapshot::default(),
+            system,
+            show_usage: settings.usage,
+            battery_percent: settings.battery_percent,
             taskbar_file: taskbar_file.clone(),
         })
     });
@@ -631,6 +848,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     }
     crate::tray_overflow::destroy();
     crate::window_preview::destroy();
+    with_bar(|bar| bar.system.as_ref().map(System::stop));
     // Dropped here, not by the thread-local destructor at exit (that turns the exit code into garbage).
     BAR.with(|b| b.borrow_mut().take());
     END_SESSION.with(|s| s.borrow_mut().take());

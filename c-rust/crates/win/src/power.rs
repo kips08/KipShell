@@ -12,7 +12,7 @@ use windows::Win32::System::Shutdown::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_LWIN, VK_X,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_A, VK_LWIN, VK_N, VK_X,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MessageBoxW, PostMessageW, SetForegroundWindow,
@@ -119,9 +119,14 @@ pub fn open_start() {
     win_shortcut(None);
 }
 
-/// Win+A: Wi-Fi, volume, brightness and battery until the island has its own (Stage 2).
+/// Win+A: Windows' own Quick Settings (the control panel's footer link).
 pub fn open_quick_settings() {
     win_shortcut(Some(VK_A));
+}
+
+/// Win+N: calendar and notifications, as clicking the taskbar clock does.
+pub fn open_notifications() {
+    win_shortcut(Some(VK_N));
 }
 
 /// Win+X: the Start button's right-click menu.
