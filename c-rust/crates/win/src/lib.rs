@@ -17,5 +17,4 @@ pub mod tray_overflow;
 pub mod window_preview;
 pub mod system;
 pub mod cover;
-pub mod media_panel;
 pub mod popover;

@@ -8,7 +8,7 @@
 use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
 use crate::icons::Icons;
 use crate::system::{self, LyricsState, Media, Snapshot, System, WeatherState};
-use crate::{appbar, clock, cover, dock_window, media_panel, popover, power, scene, taskbar, tray_host, tray_overflow};
+use crate::{appbar, clock, cover, dock_window, popover, power, scene, taskbar, tray_host, tray_overflow};
 use island_core::motion::{press_amount, press_scale, settle, HOVER_SECONDS};
 use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
 use island_core::tray_pins::{decode_mod_list, is_pinned, tray_key, TrayPins};
@@ -184,8 +184,6 @@ struct Bar {
     /// The line leaving and when the change began.
     lyric_old: Option<String>,
     lyric_since: Option<Instant>,
-    /// `lyrics.enabled`, for the lyrics view's empty state.
-    lyrics_enabled: bool,
 }
 
 thread_local! {
@@ -810,7 +808,6 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 }
                 lyric_tick(hwnd);
                 redraw(hwnd);
-                media_panel::update(snap.clone());
                 popover::update(snap);
             }
             LRESULT(0)
@@ -881,7 +878,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 Logo,
                 Chevron((i32, i32), f32, Vec<tray_overflow::Entry>),
                 Panel(Hit, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot),
-                Media(Hit, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot, bool),
+                Media(Hit, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot),
                 Clock,
                 Tray(TrayIconData),
                 Nothing,
@@ -912,7 +909,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                     }
                     Some((a, b, hit @ (Hit::Media | Hit::Lyrics))) if !right => {
                         let screen = (bar.monitor.left as f32, bar.monitor.right as f32);
-                        Target::Media(hit, slot_of(bar, a, b), (bar.top + bar.height) as f32, screen, bar.scale, bar.snap.clone(), bar.lyrics_enabled)
+                        Target::Media(hit, slot_of(bar, a, b), (bar.top + bar.height) as f32, screen, bar.scale, bar.snap.clone())
                     }
                     Some((_, _, Hit::Media | Hit::MediaToggle | Hit::Lyrics)) => Target::Nothing,
                     None => Target::Nothing,
@@ -929,9 +926,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         start_animation(hwnd);
                     }
                 }
-                Some(Target::Media(hit, slot, bottom, screen, scale, snap, lyrics)) => {
-                    let view = if hit == Hit::Lyrics { media_panel::View::Lyrics } else { media_panel::View::Player };
-                    if media_panel::toggle(slot, bottom, screen, scale, snap, view, lyrics, send_command, media_closed) {
+                Some(Target::Media(hit, slot, bottom, screen, scale, snap)) => {
+                    let view = if hit == Hit::Lyrics { popover::MediaView::Lyrics } else { popover::MediaView::Player };
+                    if snap.media.is_some() && popover::toggle(popover::PageId::Media(view), slot, bottom, screen, scale, snap, send_command, media_closed) {
                         with_bar(|bar| bar.panel_origin = Some(hit));
                         start_animation(hwnd);
                     }
@@ -1041,6 +1038,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     });
     // shortcut: read once at start; edit settings.json and restart the island to apply.
     let settings = Settings::load(&Settings::file(&island_core::paths::data_dir()));
+    popover::set_lyrics_enabled(settings.lyrics);
     // Unit tests skip the workers (no network, no radio prompts).
     let system = (!cfg!(test)).then(|| System::start(hwnd, MSG_SYSTEM, system::Config { weather: settings.weather, city: settings.city.clone(), lyrics: settings.lyrics }));
     BAR.with(|b| {
@@ -1081,7 +1079,6 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             lyric: None,
             lyric_old: None,
             lyric_since: None,
-            lyrics_enabled: settings.lyrics,
         })
     });
     appbar::register(hwnd, MSG_APPBAR);
@@ -1129,7 +1126,6 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     crate::tray_overflow::destroy();
     crate::window_preview::destroy();
     popover::destroy();
-    media_panel::destroy();
     with_bar(|bar| bar.system.as_ref().map(System::stop));
     // Dropped here, not by the thread-local destructor at exit (that turns the exit code into garbage).
     BAR.with(|b| b.borrow_mut().take());

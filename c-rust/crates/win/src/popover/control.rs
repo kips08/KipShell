@@ -265,6 +265,10 @@ impl Control {
 }
 
 impl Page for Control {
+    fn id(&self) -> super::PageId {
+        super::PageId::Control
+    }
+
     fn width(&self) -> f32 {
         WIDTH
     }

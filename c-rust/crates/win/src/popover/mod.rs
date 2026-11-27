@@ -4,7 +4,10 @@
 //! Closes on focus loss, Esc, or a second click on its item.
 
 mod control;
+mod media;
 pub mod ui;
+
+pub use media::View as MediaView;
 
 use crate::canvas::Canvas;
 use crate::power;
@@ -12,7 +15,7 @@ use crate::system::{Command, Snapshot};
 use island_core::bar::Rgb;
 use island_core::control_layout::{lerp_rect, panel_left, Rect};
 use island_core::motion::{ease_out_cubic, linear, pop_close, pop_open, Tween, CLOSE, CROSSFADE, SWITCH};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 use ui::Ui;
 use windows::core::{w, HSTRING, PCWSTR};
@@ -30,8 +33,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Not exported by the windows crate without the UI_Controls feature.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER: usize = 1;
+/// A page's slow redraw while nothing animates (media progress, the next lyric line).
+const LIVE: usize = 2;
 const FRAME_MS: u32 = 16;
-const RADIUS: f32 = 16.0;
+pub const RADIUS: f32 = 16.0;
 const BELOW_BAR: f32 = 8.0;
 const SCREEN_EDGE: f32 = 8.0;
 const BG: Rgb = Rgb(28, 28, 32);
@@ -39,6 +44,7 @@ const BG: Rgb = Rgb(28, 28, 32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageId {
     Control,
+    Media(MediaView),
 }
 
 /// What a click asks the popover to do once no borrow is held (these can pump messages).
@@ -48,10 +54,17 @@ pub enum Action {
     Uri(&'static str),
     QuickSettings,
     Run(&'static str),
+    /// Bring the media app forward (by its app id).
+    Activate(String),
 }
 
 /// One popover page. Points and rects are page DIP; (0, 0) is the popover's top-left corner.
 pub trait Page {
+    fn id(&self) -> PageId;
+    /// Asked to show `id` while open; true when this page shows it itself (another view).
+    fn retarget(&mut self, _id: PageId, _now: Instant) -> bool {
+        false
+    }
     fn width(&self) -> f32;
     fn height(&self, v: &Snapshot) -> f32;
     fn draw(&mut self, ui: &mut Ui, v: &Snapshot);
@@ -75,12 +88,21 @@ pub trait Page {
     }
     /// Still animating at `now`.
     fn busy(&mut self, now: Instant) -> bool;
+    /// Milliseconds to the next slow redraw while open, if the page needs one.
+    fn live_ms(&self, _v: &Snapshot) -> Option<u32> {
+        None
+    }
+    /// New worker values; false when the page has nothing left to show (the popover closes).
+    fn snapshot(&mut self, _v: &Snapshot) -> bool {
+        true
+    }
     fn closed(&mut self) {}
 }
 
 fn make(id: PageId, send: fn(Command)) -> Box<dyn Page> {
     match id {
         PageId::Control => Box::new(control::Control::new(send)),
+        PageId::Media(view) => Box::new(media::MediaPage::new(send, view, LYRICS.with(Cell::get))),
     }
 }
 
@@ -88,7 +110,6 @@ struct Pop {
     hwnd: HWND,
     canvas: Canvas,
     scale: f32,
-    id: PageId,
     page: Box<dyn Page>,
     /// The page crossfading out after a switch, and when the switch began.
     old: Option<(Box<dyn Page>, Instant)>,
@@ -111,6 +132,13 @@ struct Pop {
 
 thread_local! {
     static POP: RefCell<Option<Pop>> = const { RefCell::new(None) };
+    /// `lyrics.enabled`, for the lyrics view's empty state.
+    static LYRICS: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Tells the media page whether lyrics lookups are on (read once at start).
+pub fn set_lyrics_enabled(on: bool) {
+    LYRICS.with(|l| l.set(on));
 }
 
 fn with<T>(f: impl FnOnce(&mut Pop) -> T) -> Option<T> {
@@ -189,6 +217,22 @@ fn ensure_timer(p: &mut Pop) {
     }
 }
 
+/// (Re)arms or stops the slow redraw.
+fn arm_live(p: &Pop) {
+    let ms = if p.open { p.page.live_ms(&p.snap) } else { None };
+    // SAFETY: a timer on our own window.
+    unsafe {
+        match ms {
+            Some(ms) => {
+                SetTimer(p.hwnd, LIVE, ms, None);
+            }
+            None => {
+                let _ = KillTimer(p.hwnd, LIVE);
+            }
+        }
+    }
+}
+
 fn close_pop(p: &mut Pop) {
     if !p.open {
         return;
@@ -199,6 +243,7 @@ fn close_pop(p: &mut Pop) {
     p.dragging = false;
     p.page.closed();
     ensure_timer(p);
+    arm_live(p);
     // Both only queue (a channel send, a posted message): fine with the borrow held.
     (p.send)(Command::PanelOpen(false));
     (p.on_close)();
@@ -257,6 +302,7 @@ fn act(action: Action) {
             close();
             power::open_quick_settings();
         }
+        Action::Activate(aumid) => media::activate(&aumid),
     }
 }
 
@@ -278,6 +324,14 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER if wparam.0 == TIMER => {
             with(tick);
+        }
+        WM_TIMER if wparam.0 == LIVE => {
+            with(|p| {
+                if !p.timer {
+                    render(p, Instant::now());
+                }
+                arm_live(p);
+            });
         }
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
             with(close_pop);
@@ -358,7 +412,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             }
         }
         WM_LBUTTONUP => {
-            let dragged = with(|p| std::mem::replace(&mut p.dragging, false)) == Some(true);
+            with(|p| p.dragging = false);
             // SAFETY: reads and ends the capture taken on button down; also when Esc or focus
             // loss already ended the drag, or the bar (same thread) would lose its mouse input.
             if unsafe { GetCapture() } == hwnd {
@@ -368,10 +422,11 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 let snap = p.snap.clone();
                 let now = Instant::now();
                 let action = match page_point(p, lparam) {
-                    Some(pt) if !dragged => p.page.up(pt, &snap, now),
-                    _ => Action::None,
+                    Some(pt) => p.page.up(pt, &snap, now),
+                    None => Action::None,
                 };
                 ensure_timer(p);
+                arm_live(p);
                 action
             });
             if let Some(a) = action {
@@ -421,7 +476,6 @@ fn create(send: fn(Command), on_close: fn()) -> windows::core::Result<()> {
             hwnd,
             canvas,
             scale: 1.0,
-            id: PageId::Control,
             page: make(PageId::Control, send),
             old: None,
             geo: ((0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0), Tween::rest(1.0)),
@@ -448,7 +502,13 @@ pub fn toggle(id: PageId, slot: Rect, bar_bottom: f32, screen: (f32, f32), scale
     if POP.with(|p| p.borrow().is_none()) && create(send, on_close).is_err() {
         return false;
     }
-    match with(|p| p.open.then_some(p.id)).flatten() {
+    // The caller whose item is lit hears about the close (the bar has one message per kind).
+    let open = with(|p| {
+        p.on_close = on_close;
+        p.open.then(|| p.page.id())
+    })
+    .flatten();
+    match open {
         Some(open) if open == id => {
             close();
             return false;
@@ -459,12 +519,13 @@ pub fn toggle(id: PageId, slot: Rect, bar_bottom: f32, screen: (f32, f32), scale
     let hwnd = with(|p| {
         let now = Instant::now();
         p.page.closed();
-        (p.id, p.page, p.old) = (id, make(id, send), None);
+        (p.page, p.old) = (make(id, send), None);
         (p.scale, p.snap, p.anchor) = (scale, snap, ((slot.0 + slot.2) / 2.0, bar_bottom, screen));
         follow_target(p, now, false);
         (p.opened, p.closing, p.open, p.shown) = (now, None, true, true);
         render(p, now);
         ensure_timer(p);
+        arm_live(p);
         p.hwnd
     });
     let Some(hwnd) = hwnd else { return false };
@@ -480,16 +541,18 @@ pub fn toggle(id: PageId, slot: Rect, bar_bottom: f32, screen: (f32, f32), scale
 /// Moves the open popover to page `id` under `slot`; false when closed or already there.
 pub fn switch(id: PageId, slot: Rect) -> bool {
     with(|p| {
-        if !p.open || p.id == id {
+        if !p.open || p.page.id() == id {
             return false;
         }
         let now = Instant::now();
-        let mut old = std::mem::replace(&mut p.page, make(id, p.send));
-        old.closed();
-        p.old = Some((old, now));
-        p.id = id;
         p.anchor.0 = (slot.0 + slot.2) / 2.0;
+        if !p.page.retarget(id, now) {
+            let mut old = std::mem::replace(&mut p.page, make(id, p.send));
+            old.closed();
+            p.old = Some((old, now));
+        }
         ensure_timer(p);
+        arm_live(p);
         true
     })
     .unwrap_or(false)
@@ -497,7 +560,7 @@ pub fn switch(id: PageId, slot: Rect) -> bool {
 
 /// The page that is open (not closing), if any.
 pub fn open_page() -> Option<PageId> {
-    with(|p| p.open.then_some(p.id)).flatten()
+    with(|p| p.open.then(|| p.page.id())).flatten()
 }
 
 pub fn close() {
@@ -507,7 +570,11 @@ pub fn close() {
 /// A new snapshot from the workers.
 pub fn update(snap: Snapshot) {
     with(|p| {
+        let keep = p.page.snapshot(&snap);
         p.snap = snap;
+        if !keep {
+            close_pop(p);
+        }
         if p.shown {
             // The page's height may follow the values (outputs, networks): slide to it.
             if target_rect(p) != p.geo.1 {
@@ -515,6 +582,7 @@ pub fn update(snap: Snapshot) {
             }
             redraw(p);
         }
+        arm_live(p);
     });
 }
 
