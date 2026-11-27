@@ -42,3 +42,21 @@ Naik sekali di menit ke-2 (47,5 → 52,9 MB, handle 514 → 565). Itu bertepatan
 ## Keputusan
 
 Tahap 1B selesai setelah review akhir seluruh branch.
+
+## Review akhir
+
+Reviewer terpisah: tidak ada temuan kritis. Dua temuan penting sudah diperbaiki (6dcd2b4):
+
+- Jendela grid tray dan panel preview sekarang ditutup sebelum island keluar. Sebelumnya kanvas Direct2D-nya dilepas di dalam ExitProcess; ini kemungkinan besar penyebab hang saat ditutup yang pernah terjadi sekali. Dicek: 4 kali keluar bersih setelah grid/preview dipakai.
+- `ShowWindowAsync` untuk jendela aplikasi lain dan taskbar Explorer, supaya aplikasi yang hang tidak membekukan bar dan dock.
+
+Gejala "klik pertama tidak memunculkan preview" ternyata karena skrip uji mengklik sedikit di luar ikon yang membesar.
+
+Minor yang ditunda:
+
+1. Klik ikon multi-jendela kedua saat preview terbuka membuat dock bisa tersembunyi di bawah panel; klik ikon yang sama membuka ulang, bukan menutup.
+2. `dock.json` / `tray.json` yang rusak diganti diam-diam dengan pin hasil impor.
+3. Borrow RefCell ditahan saat `ShowWindow(SW_HIDE)` grid/preview dan saat ekstraksi ikon shell di render dock (event bisa terlewat, tidak panic).
+4. Grid/preview hanya tertutup saat kehilangan fokus; bila `SetForegroundWindow` ditolak, keduanya tetap terbuka dan menahan dock.
+5. Hook NAMECHANGE ikut terpicu oleh kontrol anak dan menjalankan ulang pemindaian jendela; perlu filter `GA_ROOT`.
+6. Daftar di panel preview tidak diperbarui bila jendela ditutup; `icon_sources` mengalokasi per frame.
