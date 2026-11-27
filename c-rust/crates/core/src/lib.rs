@@ -11,3 +11,8 @@ pub mod settings;
 pub mod dock;
 pub mod dock_model;
 pub mod tray_pins;
+pub mod status;
+pub mod usage;
+pub mod weather;
+pub mod motion;
+pub mod control_layout;

@@ -93,6 +93,7 @@ pub fn app_label(name: &str, title: &str) -> String {
 }
 
 /// Damped spring for fades (the mod's appear/disappear, omega = 8 / seconds).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spring {
     pub value: f32,
     pub velocity: f32,

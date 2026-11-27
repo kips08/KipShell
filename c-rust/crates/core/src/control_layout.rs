@@ -1,0 +1,163 @@
+//! Where everything sits in the control panel (DIP, panel-relative), so drawing and hit
+//! testing agree. Sizes from the mod's ControlPanel::Layout.
+
+pub type Rect = (f32, f32, f32, f32);
+
+pub const WIDTH: f32 = 340.0;
+pub const PAD: f32 = 12.0;
+pub const GAP: f32 = 10.0;
+pub const TILE: f32 = 62.0;
+pub const DISPLAY: f32 = 72.0;
+pub const SOUND: f32 = 92.0;
+pub const BATTERY: f32 = 50.0;
+pub const USAGE: f32 = 100.0;
+pub const WEATHER: f32 = 64.0;
+pub const FOOTER: f32 = 30.0;
+pub const SLIDER: f32 = 26.0;
+pub const ROW: f32 = 40.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    pub wifi: Rect,
+    pub bluetooth: Rect,
+    pub display: Rect,
+    pub display_slider: Rect,
+    pub sound: Rect,
+    pub sound_slider: Rect,
+    pub device_row: Rect,
+    pub battery: Option<Rect>,
+    pub usage: Rect,
+    pub cpu_graph: Rect,
+    pub ram_graph: Rect,
+    pub weather: Rect,
+    pub footer: Rect,
+    pub height: f32,
+}
+
+fn slider_in(section: Rect) -> Rect {
+    (section.0 + PAD, section.1 + 34.0, section.2 - PAD, section.1 + 34.0 + SLIDER)
+}
+
+impl Layout {
+    pub fn new(has_battery: bool) -> Layout {
+        let (l, r) = (PAD, WIDTH - PAD);
+        let half = (r - l - GAP) / 2.0;
+        let mut y = PAD;
+        let mut take = |h: f32| {
+            let top = y;
+            y += h + GAP;
+            top
+        };
+        let t = take(TILE);
+        let (wifi, bluetooth) = ((l, t, l + half, t + TILE), (r - half, t, r, t + TILE));
+        let t = take(DISPLAY);
+        let display = (l, t, r, t + DISPLAY);
+        let t = take(SOUND);
+        let sound = (l, t, r, t + SOUND);
+        let battery = has_battery.then(|| {
+            let t = take(BATTERY);
+            (l, t, r, t + BATTERY)
+        });
+        let t = take(USAGE);
+        let usage = (l, t, r, t + USAGE);
+        let t = take(WEATHER);
+        let weather = (l, t, r, t + WEATHER);
+        let t = take(FOOTER);
+        let footer = (l, t, r, t + FOOTER);
+        let sound_slider = slider_in(sound);
+        let graph_top = usage.1 + 28.0;
+        Layout {
+            wifi,
+            bluetooth,
+            display,
+            display_slider: slider_in(display),
+            sound,
+            sound_slider,
+            device_row: (sound.0 + PAD, sound_slider.3 + 6.0, sound.2 - PAD, sound.3 - 6.0),
+            battery,
+            usage,
+            cpu_graph: (usage.0 + PAD, graph_top, usage.0 + (usage.2 - usage.0) / 2.0 - GAP / 2.0, usage.3 - PAD),
+            ram_graph: (usage.0 + (usage.2 - usage.0) / 2.0 + GAP / 2.0, graph_top, usage.2 - PAD, usage.3 - PAD),
+            weather,
+            footer,
+            height: footer.3 + PAD,
+        }
+    }
+}
+
+/// The device list that replaces the panel's contents: header row, one row per output.
+pub fn device_list(count: usize) -> (Rect, Vec<Rect>, f32) {
+    let header = (PAD, PAD, WIDTH - PAD, PAD + ROW);
+    let rows = (0..count).map(|i| {
+        let t = PAD + ROW + 4.0 + i as f32 * ROW;
+        (PAD, t, WIDTH - PAD, t + ROW)
+    });
+    let rows: Vec<Rect> = rows.collect();
+    let bottom = rows.last().map_or(header.3, |r| r.3);
+    (header, rows, bottom + PAD)
+}
+
+/// Slider level 0..1 under x: the knob's centre runs from left + h/2 to right - h/2.
+pub fn slider_value(r: Rect, x: f32) -> f32 {
+    let h = r.3 - r.1;
+    ((x - r.0 - h / 2.0) / (r.2 - r.0 - h)).clamp(0.0, 1.0)
+}
+
+pub fn contains(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.0 && x < r.2 && y >= r.1 && y < r.3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn overlaps(a: Rect, b: Rect) -> bool {
+        a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
+    }
+
+    #[test]
+    fn sections_stack_without_overlap_and_height_covers_them() {
+        for battery in [true, false] {
+            let l = Layout::new(battery);
+            let mut all = vec![l.wifi, l.bluetooth, l.display, l.sound, l.usage, l.weather, l.footer];
+            all.extend(l.battery);
+            for (i, a) in all.iter().enumerate() {
+                assert!(a.0 >= PAD && a.2 <= WIDTH - PAD);
+                for b in &all[i + 1..] {
+                    assert!(!overlaps(*a, *b), "{a:?} overlaps {b:?}");
+                }
+            }
+            assert_eq!(l.height, l.footer.3 + PAD);
+        }
+        assert_eq!(Layout::new(true).height - Layout::new(false).height, BATTERY + GAP);
+    }
+
+    #[test]
+    fn sliders_and_rows_sit_inside_their_sections() {
+        let l = Layout::new(true);
+        for (inner, outer) in [(l.display_slider, l.display), (l.sound_slider, l.sound), (l.device_row, l.sound), (l.cpu_graph, l.usage), (l.ram_graph, l.usage)] {
+            assert!(inner.0 >= outer.0 && inner.1 >= outer.1 && inner.2 <= outer.2 && inner.3 <= outer.3, "{inner:?} not in {outer:?}");
+        }
+        assert!(!overlaps(l.sound_slider, l.device_row));
+        assert!(!overlaps(l.cpu_graph, l.ram_graph));
+    }
+
+    #[test]
+    fn slider_value_follows_the_knob_centre_and_clamps() {
+        let r = (12.0, 0.0, 328.0, 26.0);
+        assert_eq!(slider_value(r, 25.0), 0.0);
+        assert_eq!(slider_value(r, 315.0), 1.0);
+        assert!((slider_value(r, 170.0) - 0.5).abs() < 1e-6);
+        assert_eq!(slider_value(r, -50.0), 0.0);
+        assert_eq!(slider_value(r, 999.0), 1.0);
+    }
+
+    #[test]
+    fn device_list_rows_follow_the_header() {
+        let (header, rows, height) = device_list(3);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].1 >= header.3);
+        assert_eq!(height, rows[2].3 + PAD);
+        assert_eq!(device_list(0).2, header.3 + PAD);
+    }
+}
