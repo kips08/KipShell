@@ -521,6 +521,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
             lpszClassName: w!("IslandDockBar"),
+            hCursor: scene::arrow_cursor(),
             ..Default::default()
         };
         RegisterClassW(&class);

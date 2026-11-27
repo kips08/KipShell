@@ -215,7 +215,7 @@ fn create(on_close: fn()) -> windows::core::Result<()> {
     // SAFETY: class registration and window creation on this thread with static strings.
     let hwnd = unsafe {
         let instance = GetModuleHandleW(PCWSTR::null())?;
-        let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("IslandDockWindowPreview"), ..Default::default() };
+        let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("IslandDockWindowPreview"), hCursor: crate::scene::arrow_cursor(), ..Default::default() };
         RegisterClassW(&class);
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,

@@ -591,7 +591,7 @@ pub fn create(state_dir: &std::path::Path) -> windows::core::Result<HWND> {
     // wndproc that lives for the whole program.
     let hwnd = unsafe {
         let instance = GetModuleHandleW(PCWSTR::null())?;
-        let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("IslandDockDock"), ..Default::default() };
+        let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("IslandDockDock"), hCursor: crate::scene::arrow_cursor(), ..Default::default() };
         RegisterClassW(&class);
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,

@@ -22,7 +22,7 @@ use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+    EnumWindows, LoadCursorW, HCURSOR, IDC_ARROW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
     InternalGetWindowText, IsIconic, IsWindowVisible, IsZoomed, PostMessageW, EVENT_SYSTEM_FOREGROUND,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
@@ -39,6 +39,13 @@ fn class_name(hwnd: HWND) -> String {
 
 fn is_shell(hwnd: HWND) -> bool {
     SHELL_CLASSES.contains(&class_name(hwnd).as_str())
+}
+
+/// The standard arrow, for our window classes: with no class cursor Windows never sets one over
+/// our windows and the last shape (often the busy cursor) stays.
+pub(crate) fn arrow_cursor() -> HCURSOR {
+    // SAFETY: loads a shared system cursor; nothing to free.
+    unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default()
 }
 
 pub(crate) fn window_pid(hwnd: HWND) -> u32 {
