@@ -2,11 +2,14 @@
 //! Windows location when no city is set.
 
 use island_core::weather::{forecast_url, geocode_url, parse_forecast, parse_geocode, Weather};
-use windows::core::{w, HSTRING};
+use std::time::{Duration, Instant};
+use windows::core::{w, RuntimeType, HSTRING};
+use windows::Foundation::{AsyncStatus, IAsyncOperation, TimeSpan};
 use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable, WinHttpReadData,
-    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT,
+    WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, INTERNET_DEFAULT_HTTPS_PORT,
+    WINHTTP_OPTION_IPV6_FAST_FALLBACK,
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
 };
 
@@ -36,6 +39,10 @@ fn get(url: &str) -> Option<String> {
             return None;
         }
         WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS).ok()?;
+        // Try IPv4 alongside IPv6: on networks whose IPv6 route is dead (seen on a phone
+        // hotspot's NAT64) every request otherwise times out. Ignored before Windows 10 2004.
+        let on: u32 = 1;
+        let _ = WinHttpSetOption(Some(session.0), WINHTTP_OPTION_IPV6_FAST_FALLBACK, Some(&on.to_ne_bytes()));
         let conn = Handle(WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0));
         if conn.0.is_null() {
             return None;
@@ -44,8 +51,10 @@ fn get(url: &str) -> Option<String> {
         if req.0.is_null() {
             return None;
         }
-        WinHttpSendRequest(req.0, None, None, 0, 0, 0).ok()?;
-        WinHttpReceiveResponse(req.0, std::ptr::null_mut()).ok()?;
+        if let Err(e) = WinHttpSendRequest(req.0, None, None, 0, 0, 0).and_then(|_| WinHttpReceiveResponse(req.0, std::ptr::null_mut())) {
+            eprintln!("weather: {host} failed: {e}");
+            return None;
+        }
         let mut body = Vec::new();
         loop {
             let mut avail = 0u32;
@@ -62,13 +71,30 @@ fn get(url: &str) -> Option<String> {
     }
 }
 
+/// Waits for a WinRT operation at most 10 s (the location service can sit on it at sign-in).
+fn wait<T: RuntimeType>(op: IAsyncOperation<T>) -> Option<T> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while op.Status().ok()? == AsyncStatus::Started {
+        if Instant::now() > deadline {
+            let _ = op.Cancel();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    op.GetResults().ok()
+}
+
+/// Windows' location, rounded to about a kilometre before it goes anywhere (as the mod did).
 fn windows_location() -> Option<(f64, f64)> {
-    if Geolocator::RequestAccessAsync().ok()?.get().ok()? != GeolocationAccessStatus::Allowed {
+    if wait(Geolocator::RequestAccessAsync().ok()?)? != GeolocationAccessStatus::Allowed {
         return None;
     }
-    let pos = Geolocator::new().ok()?.GetGeopositionAsync().ok()?.get().ok()?;
+    // A position up to 30 minutes old is fine; give up after 10 s.
+    let (max_age, timeout) = (TimeSpan { Duration: 30 * 60 * 10_000_000 }, TimeSpan { Duration: 10 * 10_000_000 });
+    let pos = wait(Geolocator::new().ok()?.GetGeopositionAsyncWithAgeAndTimeout(max_age, timeout).ok()?)?;
     let p = pos.Coordinate().ok()?.Point().ok()?.Position().ok()?;
-    Some((p.Latitude, p.Longitude))
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    Some((round(p.Latitude), round(p.Longitude)))
 }
 
 /// Where to ask for weather: (lat, lon, place), kept between refreshes.

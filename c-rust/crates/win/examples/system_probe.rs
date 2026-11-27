@@ -9,7 +9,7 @@ fn main() {
     let city = std::env::args().nth(1);
     let sys = System::start(HWND::default(), 0, Config { weather: true, city });
     sys.send(Command::PanelOpen(true));
-    for _ in 0..4 {
+    for _ in 0..7 {
         std::thread::sleep(Duration::from_secs(3));
         println!("{:#?}", sys.latest());
     }

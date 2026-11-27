@@ -8,7 +8,7 @@
 use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
 use crate::icons::Icons;
 use crate::system::{self, Snapshot, System, WeatherState};
-use crate::{appbar, clock, dock_window, power, scene, taskbar, tray_host, tray_overflow};
+use crate::{appbar, clock, control_panel, dock_window, power, scene, taskbar, tray_host, tray_overflow};
 use island_core::motion::{press_amount, press_scale, settle, HOVER_SECONDS};
 use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
 use island_core::tray_pins::{decode_mod_list, is_pinned, tray_key, TrayPins};
@@ -71,6 +71,8 @@ const NIS_HIDDEN: u32 = 0x1;
 const MSG_SYSTEM: u32 = WM_APP + 5;
 /// Not in the windows crate's WindowsAndMessaging module.
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// The control panel finished closing.
+const MSG_PANEL_CLOSED: u32 = WM_APP + 6;
 // Hover pill from the mod's menubar: 20 px tall, fully rounded, foreground at 16 %.
 const PILL_HEIGHT: f32 = 20.0;
 const PILL_ALPHA: f32 = 0.16;
@@ -139,6 +141,8 @@ struct Bar {
     system: Option<System>,
     show_usage: bool,
     battery_percent: bool,
+    /// The item whose control panel is open (kept lit).
+    panel_origin: Option<Hit>,
     /// Where the taskbar state is saved while we keep it hidden (None: leave the taskbar alone).
     taskbar_file: Option<PathBuf>,
 }
@@ -325,6 +329,16 @@ fn status_parts(snap: &Snapshot, battery_percent: bool) -> Vec<(String, Font)> {
     parts
 }
 
+/// The control panel's way to the workers (called from its window, no bar borrow held).
+fn send_command(cmd: system::Command) {
+    with_bar(|bar| bar.system.as_ref().map(|s| s.send(cmd)));
+}
+
+fn panel_closed() {
+    // SAFETY: posts a plain message to our own bar.
+    BAR_HWND.with(|h| unsafe { PostMessageW(h.get(), MSG_PANEL_CLOSED, WPARAM(0), LPARAM(0)) }).ok();
+}
+
 fn hit_at(bar: &Bar, x: f32) -> Option<Hit> {
     bar.items.iter().find(|(a, b, _)| x >= *a && x < *b).map(|(_, _, h)| h.clone())
 }
@@ -419,12 +433,13 @@ fn animate(hwnd: HWND) {
         let dt = ANIM_MS as f32 / 1000.0;
         let mut moving = bar.opacity.step(target, seconds, DAMPING, dt);
         bar.opacity.value = bar.opacity.value.clamp(0.0, 1.0);
-        let hover = bar.hover.clone();
-        if let Some(h) = &hover {
+        // The item whose control panel is open stays lit, like a pressed menu title.
+        let (hover, origin) = (bar.hover.clone(), bar.panel_origin.clone());
+        for h in hover.iter().chain(origin.iter()) {
             bar.pills.entry(h.clone()).or_default();
         }
         bar.pills.retain(|k, p| {
-            let lit = hover.as_ref() == Some(k);
+            let lit = hover.as_ref() == Some(k) || origin.as_ref() == Some(k);
             let m = settle(p, if lit { 1.0 } else { 0.0 }, HOVER_SECONDS, dt);
             moving |= m;
             m || lit
@@ -577,10 +592,17 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         MSG_SYSTEM => {
             let changed = with_bar(|bar| {
                 let snap = bar.system.as_ref().map(System::latest).unwrap_or_default();
-                std::mem::replace(&mut bar.snap, snap.clone()) != snap
+                (std::mem::replace(&mut bar.snap, snap.clone()) != snap).then_some(snap)
             });
-            if changed == Some(true) {
+            if let Some(Some(snap)) = changed {
                 redraw(hwnd);
+                control_panel::update(snap);
+            }
+            LRESULT(0)
+        }
+        MSG_PANEL_CLOSED => {
+            if with_bar(|bar| bar.panel_origin.take().is_some()) == Some(true) {
+                start_animation(hwnd);
             }
             LRESULT(0)
         }
@@ -632,7 +654,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             enum Target {
                 Logo,
                 Chevron((i32, i32), f32, Vec<tray_overflow::Entry>),
-                Panel,
+                Panel(Hit, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot),
                 Clock,
                 Tray(TrayIconData),
                 Nothing,
@@ -652,7 +674,12 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         Some(i) => Target::Tray(bar.tray[i].clone()),
                         None => Target::Nothing,
                     },
-                    Some((_, _, Hit::Weather | Hit::Usage | Hit::Status)) => Target::Panel,
+                    Some((a, b, hit @ (Hit::Weather | Hit::Usage | Hit::Status))) => {
+                        let (s, h, ph) = (bar.scale, bar.height as f32, PILL_HEIGHT * bar.scale);
+                        let (left, top) = (bar.monitor.left as f32, bar.top as f32 + ((h - ph) / 2.0).round());
+                        let slot = (left + a, top, left + b, top + ph);
+                        Target::Panel(hit, slot, bar.top as f32 + h, (left, bar.monitor.right as f32), s, bar.snap.clone())
+                    }
                     Some((_, _, Hit::Clock)) => Target::Clock,
                     None => Target::Nothing,
                 }
@@ -662,8 +689,12 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             match target {
                 Some(Target::Logo) if right => power::open_start(),
                 Some(Target::Logo) => power::show_menu(hwnd),
-                // shortcut: Windows' Quick Settings until the island's own control panel lands (Task 4).
-                Some(Target::Panel) => power::open_quick_settings(),
+                Some(Target::Panel(hit, slot, bottom, screen, scale, snap)) => {
+                    if control_panel::toggle(slot, bottom, screen, scale, snap, send_command, panel_closed) {
+                        with_bar(|bar| bar.panel_origin = Some(hit));
+                        start_animation(hwnd);
+                    }
+                }
                 Some(Target::Clock) => power::open_notifications(),
                 Some(Target::Chevron(anchor, scale, entries)) => tray_overflow::toggle(anchor, scale, entries, toggle_tray_pin),
                 Some(Target::Tray(icon)) => tray_host::send_click(&icon, right),
@@ -801,6 +832,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             system,
             show_usage: settings.usage,
             battery_percent: settings.battery_percent,
+            panel_origin: None,
             taskbar_file: taskbar_file.clone(),
         })
     });
@@ -848,6 +880,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     }
     crate::tray_overflow::destroy();
     crate::window_preview::destroy();
+    control_panel::destroy();
     with_bar(|bar| bar.system.as_ref().map(System::stop));
     // Dropped here, not by the thread-local destructor at exit (that turns the exit code into garbage).
     BAR.with(|b| b.borrow_mut().take());

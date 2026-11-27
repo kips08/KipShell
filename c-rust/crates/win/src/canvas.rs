@@ -11,13 +11,13 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_BITMAP_PROPERTIES, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, D2D1_DRAW_TEXT_OPTIONS, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -322,6 +322,43 @@ impl Canvas {
                 self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0, y: rect.1 }, &layout, &brush, font.options());
             }
         }
+    }
+
+    /// `s` in `rect`, vertically centred, left- or right-aligned, cut with an ellipsis.
+    pub fn text_in(&mut self, s: &str, font: Font, rect: (f32, f32, f32, f32), right: bool, rgb: Rgb, alpha: f32) {
+        let Some(format) = self.layout_format(font) else { return };
+        let text: Vec<u16> = s.encode_utf16().collect();
+        // SAFETY: lays out an owned buffer and draws it inside an open BeginDraw.
+        unsafe {
+            let Ok(layout) = self.dwrite.CreateTextLayout(&text, format, (rect.2 - rect.0).max(1.0), (rect.3 - rect.1).max(1.0)) else { return };
+            if right {
+                let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            }
+            if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
+                self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0, y: rect.1 }, &layout, &brush, font.options());
+            }
+        }
+    }
+
+    pub fn line(&mut self, a: (f32, f32), b: (f32, f32), rgb: Rgb, alpha: f32, width: f32) {
+        // SAFETY: draws inside an open BeginDraw; the brush lives for the call.
+        unsafe {
+            if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
+                self.target.DrawLine(D2D_POINT_2F { x: a.0, y: a.1 }, D2D_POINT_2F { x: b.0, y: b.1 }, &brush, width, None);
+            }
+        }
+    }
+
+    /// Clips what is drawn next to `rect` until `unclip`.
+    pub fn clip(&mut self, rect: (f32, f32, f32, f32)) {
+        let r = D2D_RECT_F { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 };
+        // SAFETY: pushes a clip inside an open BeginDraw; `unclip` pops it before EndDraw.
+        unsafe { self.target.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+    }
+
+    pub fn unclip(&mut self) {
+        // SAFETY: pops the clip pushed by `clip`.
+        unsafe { self.target.PopAxisAlignedClip() };
     }
 
     /// Scales what is drawn next by `k` around `center` (the press squish); `k` = 1 resets.

@@ -103,6 +103,18 @@ pub fn slider_value(r: Rect, x: f32) -> f32 {
     ((x - r.0 - h / 2.0) / (r.2 - r.0 - h)).clamp(0.0, 1.0)
 }
 
+/// The panel's shape while it grows out of the bar item `from`: left/right edges follow
+/// progress `px`, top/bottom follow `py` (the mod springs them apart, y a little slower).
+pub fn morph(from: Rect, to: Rect, px: f32, py: f32) -> Rect {
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    (lerp(from.0, to.0, px), lerp(from.1, to.1, py), lerp(from.2, to.2, px), lerp(from.3, to.3, py))
+}
+
+/// Contents show once the shape is past 45 % of its growth, fully at 100 %.
+pub fn content_alpha(py: f32) -> f32 {
+    ((py - 0.45) / 0.55).clamp(0.0, 1.0)
+}
+
 pub fn contains(r: Rect, x: f32, y: f32) -> bool {
     x >= r.0 && x < r.2 && y >= r.1 && y < r.3
 }
@@ -111,6 +123,16 @@ pub fn contains(r: Rect, x: f32, y: f32) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn morph_grows_from_the_slot_and_contents_wait_for_045() {
+        let (slot, panel) = ((100.0, 4.0, 140.0, 24.0), (0.0, 36.0, 340.0, 536.0));
+        assert_eq!(morph(slot, panel, 0.0, 0.0), slot);
+        assert_eq!(morph(slot, panel, 1.0, 1.0), panel);
+        assert_eq!(morph(slot, panel, 0.5, 0.0), (50.0, 4.0, 240.0, 24.0));
+        assert_eq!(content_alpha(0.45), 0.0);
+        assert_eq!(content_alpha(1.0), 1.0);
+        assert!((content_alpha(0.725) - 0.5).abs() < 1e-6);
+    }
     fn overlaps(a: Rect, b: Rect) -> bool {
         a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
     }
