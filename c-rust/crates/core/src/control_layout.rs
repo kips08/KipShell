@@ -121,6 +121,25 @@ pub fn panel_left(center: f32, width: f32, screen: (f32, f32), edge: f32) -> f32
     (center - width / 2.0).min(screen.1 - edge - width).max(screen.0 + edge)
 }
 
+/// Rows of `heights` stacked down a page `width` wide, `gap` apart inside the padding; the rows
+/// and the page height.
+pub fn column(width: f32, heights: &[f32], gap: f32) -> (Vec<Rect>, f32) {
+    let mut y = PAD;
+    let rows = heights
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            if i > 0 {
+                y += gap;
+            }
+            let r = (PAD, y, width - PAD, y + h);
+            y += h;
+            r
+        })
+        .collect();
+    (rows, y + PAD)
+}
+
 /// `a` moved towards `b` by `u` (0..1), each edge on its own.
 pub fn lerp_rect(a: Rect, b: Rect, u: f32) -> Rect {
     morph(a, b, u, u)
@@ -133,6 +152,19 @@ pub fn contains(r: Rect, x: f32, y: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn column_stacks_without_overlap_and_grows() {
+        let (rows, h) = column(300.0, &[20.0, 26.0, 32.0], 8.0);
+        assert_eq!(rows[0], (PAD, PAD, 300.0 - PAD, PAD + 20.0));
+        for w in rows.windows(2) {
+            assert!(w[1].1 >= w[0].3 + 8.0 - 1e-4);
+        }
+        assert_eq!(h, rows[2].3 + PAD);
+        let (_, taller) = column(300.0, &[20.0, 26.0, 32.0, 32.0], 8.0);
+        assert!(taller > h);
+        assert_eq!(column(300.0, &[], 8.0).1, 2.0 * PAD);
+    }
 
     #[test]
     fn switch_rect_interpolates() {

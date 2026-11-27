@@ -3,8 +3,12 @@
 //! another item slides and resizes the window while the pages crossfade (macOS menu bar style).
 //! Closes on focus loss, Esc, or a second click on its item.
 
+mod battery;
 mod control;
 mod media;
+mod sound;
+mod usage;
+mod weather;
 pub mod ui;
 
 pub use media::View as MediaView;
@@ -43,6 +47,10 @@ const BG: Rgb = Rgb(28, 28, 32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageId {
+    Sound,
+    Battery,
+    Usage,
+    Weather,
     Control,
     Media(MediaView),
 }
@@ -101,6 +109,10 @@ pub trait Page {
 
 fn make(id: PageId, send: fn(Command)) -> Box<dyn Page> {
     match id {
+        PageId::Sound => Box::new(sound::Sound::new(send)),
+        PageId::Battery => Box::new(battery::Battery::default()),
+        PageId::Usage => Box::new(usage::Usage::default()),
+        PageId::Weather => Box::new(weather::WeatherPage),
         PageId::Control => Box::new(control::Control::new(send)),
         PageId::Media(view) => Box::new(media::MediaPage::new(send, view, LYRICS.with(Cell::get))),
     }

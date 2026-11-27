@@ -26,6 +26,16 @@ pub fn battery_glyph(percent: u8, charging: bool) -> char {
     char::from_u32(if charging { 0xE85A } else { 0xE850 } + tenth).unwrap_or('\u{E850}')
 }
 
+/// "Sisa ±2 j 15 mnt" from seconds of battery left.
+pub fn time_left(secs: u32) -> String {
+    let (h, m) = (secs / 3600, secs % 3600 / 60);
+    if h == 0 {
+        format!("Sisa ±{m} mnt")
+    } else {
+        format!("Sisa ±{h} j {m} mnt")
+    }
+}
+
 /// "39%" from 0..1.
 pub fn percent_text(v: f32) -> String {
     format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round() as u32)
@@ -60,6 +70,13 @@ mod tests {
         assert_eq!(battery_glyph(0, false), '\u{E850}');
         assert_eq!(battery_glyph(96, false), '\u{E83F}');
         assert_eq!(battery_glyph(100, true), '\u{EA93}');
+    }
+
+    #[test]
+    fn time_left_in_hours_and_minutes() {
+        assert_eq!(time_left(2 * 3600 + 15 * 60 + 20), "Sisa ±2 j 15 mnt");
+        assert_eq!(time_left(42 * 60), "Sisa ±42 mnt");
+        assert_eq!(time_left(3600), "Sisa ±1 j 0 mnt");
     }
 
     #[test]
