@@ -18,3 +18,4 @@ pub mod motion;
 pub mod control_layout;
 pub mod media;
 pub mod lyrics;
+pub mod media_layout;

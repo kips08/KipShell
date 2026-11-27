@@ -18,7 +18,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -41,6 +41,15 @@ pub enum Font {
     Emoji,
     /// Segoe UI Variable Text Normal 12.5 px: the media title.
     Title,
+    /// Any face, weight (true: SemiBold) and size in tenths of a px (the media panel's sizes).
+    Sized(Face, bool, u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Face {
+    Text,
+    Display,
+    Icons,
 }
 
 impl Font {
@@ -70,6 +79,7 @@ pub struct Canvas {
     value: Option<IDWriteTextFormat>,
     emoji: Option<IDWriteTextFormat>,
     title: Option<IDWriteTextFormat>,
+    sized: std::collections::HashMap<(Face, bool, u16), IDWriteTextFormat>,
     /// Draws a soft dark shadow under text: on a see-through bar it keeps text readable on light wallpaper.
     pub text_shadow: bool,
 }
@@ -109,6 +119,7 @@ impl Canvas {
                 value: None,
                 emoji: None,
                 title: None,
+                sized: std::collections::HashMap::new(),
                 text_shadow: false,
             })
         }
@@ -144,6 +155,7 @@ impl Canvas {
             self.value = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0 * scale)?);
             self.emoji = Some(self.format("Segoe UI Emoji", DWRITE_FONT_WEIGHT_NORMAL, 13.0 * scale)?);
             self.title = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale)?);
+            self.sized.clear();
             self.scale = scale;
         }
         if (width, height) != (self.width, self.height) {
@@ -208,14 +220,59 @@ impl Canvas {
         }
     }
 
-    fn layout_format(&self, font: Font) -> Option<&IDWriteTextFormat> {
+    fn layout_format(&mut self, font: Font) -> Option<IDWriteTextFormat> {
         match font {
-            Font::Text => self.text.as_ref(),
-            Font::Icon => self.icon.as_ref(),
-            Font::Small => self.small.as_ref(),
-            Font::Value => self.value.as_ref(),
-            Font::Emoji => self.emoji.as_ref(),
-            Font::Title => self.title.as_ref(),
+            Font::Text => self.text.clone(),
+            Font::Icon => self.icon.clone(),
+            Font::Small => self.small.clone(),
+            Font::Value => self.value.clone(),
+            Font::Emoji => self.emoji.clone(),
+            Font::Title => self.title.clone(),
+            Font::Sized(face, semibold, tenths) => {
+                if let Some(f) = self.sized.get(&(face, semibold, tenths)) {
+                    return Some(f.clone());
+                }
+                let family = match face {
+                    Face::Text => "Segoe UI Variable Text",
+                    Face::Display => "Segoe UI Variable Display",
+                    Face::Icons => "Segoe Fluent Icons",
+                };
+                let weight = if semibold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
+                let f = self.format(family, weight, tenths as f32 / 10.0 * self.scale).ok()?;
+                self.sized.insert((face, semibold, tenths), f.clone());
+                Some(f)
+            }
+        }
+    }
+
+    /// Height of `s` wrapped to `width` px.
+    pub fn measure_wrapped(&mut self, s: &str, font: Font, width: f32) -> f32 {
+        let Some(format) = self.layout_format(font) else { return 0.0 };
+        let text: Vec<u16> = s.encode_utf16().collect();
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: lays out an owned UTF-16 buffer and reads its metrics.
+        unsafe {
+            match self.dwrite.CreateTextLayout(&text, &format, width.max(1.0), f32::MAX) {
+                Ok(layout) if layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).is_ok() && layout.GetMetrics(&mut metrics).is_ok() => metrics.height,
+                _ => 0.0,
+            }
+        }
+    }
+
+    /// `s` wrapped inside `rect`, left-aligned or centred, vertically centred.
+    pub fn text_wrapped(&mut self, s: &str, font: Font, rect: (f32, f32, f32, f32), center: bool, rgb: Rgb, alpha: f32) {
+        let Some(format) = self.layout_format(font) else { return };
+        let text: Vec<u16> = s.encode_utf16().collect();
+        // SAFETY: lays out an owned buffer and draws it inside an open BeginDraw.
+        unsafe {
+            let Ok(layout) = self.dwrite.CreateTextLayout(&text, &format, (rect.2 - rect.0).max(1.0), (rect.3 - rect.1).max(1.0)) else { return };
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            if center {
+                let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+            if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
+                self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0, y: rect.1 }, &layout, &brush, font.options());
+            }
         }
     }
 
@@ -226,7 +283,7 @@ impl Canvas {
         let mut metrics = DWRITE_TEXT_METRICS::default();
         // SAFETY: lays out an owned UTF-16 buffer and reads its metrics.
         unsafe {
-            match self.dwrite.CreateTextLayout(&text, format, f32::MAX, self.height as f32) {
+            match self.dwrite.CreateTextLayout(&text, &format, f32::MAX, self.height as f32) {
                 Ok(layout) if layout.GetMetrics(&mut metrics).is_ok() => metrics.width,
                 _ => 0.0,
             }
@@ -246,7 +303,7 @@ impl Canvas {
         let mut metrics = DWRITE_TEXT_METRICS::default();
         // SAFETY: lays out an owned buffer and draws it inside an open BeginDraw; brushes live for the call.
         unsafe {
-            let Ok(layout) = self.dwrite.CreateTextLayout(&text, format, max_width.max(1.0), self.height as f32) else {
+            let Ok(layout) = self.dwrite.CreateTextLayout(&text, &format, max_width.max(1.0), self.height as f32) else {
                 return 0.0;
             };
             if self.text_shadow {
@@ -344,7 +401,7 @@ impl Canvas {
         let text: Vec<u16> = s.encode_utf16().collect();
         // SAFETY: lays out an owned buffer and draws it inside an open BeginDraw.
         unsafe {
-            let Ok(layout) = self.dwrite.CreateTextLayout(&text, format, rect.2 - rect.0, rect.3 - rect.1) else { return };
+            let Ok(layout) = self.dwrite.CreateTextLayout(&text, &format, rect.2 - rect.0, rect.3 - rect.1) else { return };
             let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             if self.text_shadow {
                 if let Ok(shadow) = self.target.CreateSolidColorBrush(&color(Rgb(0, 0, 0), 0.35 * alpha), None) {
@@ -363,7 +420,7 @@ impl Canvas {
         let text: Vec<u16> = s.encode_utf16().collect();
         // SAFETY: lays out an owned buffer and draws it inside an open BeginDraw.
         unsafe {
-            let Ok(layout) = self.dwrite.CreateTextLayout(&text, format, (rect.2 - rect.0).max(1.0), (rect.3 - rect.1).max(1.0)) else { return };
+            let Ok(layout) = self.dwrite.CreateTextLayout(&text, &format, (rect.2 - rect.0).max(1.0), (rect.3 - rect.1).max(1.0)) else { return };
             if right {
                 let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
             }

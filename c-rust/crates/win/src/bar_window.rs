@@ -8,7 +8,7 @@
 use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
 use crate::icons::Icons;
 use crate::system::{self, LyricsState, Media, Snapshot, System, WeatherState};
-use crate::{appbar, clock, control_panel, cover, dock_window, power, scene, taskbar, tray_host, tray_overflow};
+use crate::{appbar, clock, control_panel, cover, dock_window, media_panel, power, scene, taskbar, tray_host, tray_overflow};
 use island_core::motion::{press_amount, press_scale, settle, HOVER_SECONDS};
 use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
 use island_core::tray_pins::{decode_mod_list, is_pinned, tray_key, TrayPins};
@@ -77,6 +77,8 @@ const MSG_SYSTEM: u32 = WM_APP + 5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// The control panel finished closing.
 const MSG_PANEL_CLOSED: u32 = WM_APP + 6;
+/// The media panel finished closing.
+const MSG_MEDIA_CLOSED: u32 = WM_APP + 7;
 // Hover pill from the mod's menubar: 20 px tall, fully rounded, foreground at 16 %.
 const PILL_HEIGHT: f32 = 20.0;
 const PILL_ALPHA: f32 = 0.16;
@@ -182,6 +184,8 @@ struct Bar {
     /// The line leaving and when the change began.
     lyric_old: Option<String>,
     lyric_since: Option<Instant>,
+    /// `lyrics.enabled`, for the lyrics view's empty state.
+    lyrics_enabled: bool,
 }
 
 thread_local! {
@@ -508,6 +512,18 @@ fn panel_closed() {
     BAR_HWND.with(|h| unsafe { PostMessageW(h.get(), MSG_PANEL_CLOSED, WPARAM(0), LPARAM(0)) }).ok();
 }
 
+fn media_closed() {
+    // SAFETY: posts a plain message to our own bar.
+    BAR_HWND.with(|h| unsafe { PostMessageW(h.get(), MSG_MEDIA_CLOSED, WPARAM(0), LPARAM(0)) }).ok();
+}
+
+/// A panel's bar item in screen px: the pill's box.
+fn slot_of(bar: &Bar, a: f32, b: f32) -> (f32, f32, f32, f32) {
+    let (h, ph) = (bar.height as f32, PILL_HEIGHT * bar.scale);
+    let (left, top) = (bar.monitor.left as f32, bar.top as f32 + ((h - ph) / 2.0).round());
+    (left + a, top, left + b, top + ph)
+}
+
 fn hit_at(bar: &Bar, x: f32) -> Option<Hit> {
     bar.items.iter().find(|(a, b, _)| x >= *a && x < *b).map(|(_, _, h)| h.clone())
 }
@@ -794,12 +810,20 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 }
                 lyric_tick(hwnd);
                 redraw(hwnd);
+                media_panel::update(snap.clone());
                 control_panel::update(snap);
             }
             LRESULT(0)
         }
-        MSG_PANEL_CLOSED => {
-            if with_bar(|bar| bar.panel_origin.take().is_some()) == Some(true) {
+        // Each panel clears only its own item: opening one closes the other, and that close
+        // arrives after the new item is lit.
+        MSG_PANEL_CLOSED | MSG_MEDIA_CLOSED => {
+            let media = msg == MSG_MEDIA_CLOSED;
+            let cleared = with_bar(|bar| {
+                let mine = matches!(bar.panel_origin, Some(Hit::Media | Hit::Lyrics)) == media;
+                mine && bar.panel_origin.take().is_some()
+            });
+            if cleared == Some(true) {
                 start_animation(hwnd);
             }
             LRESULT(0)
@@ -857,6 +881,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 Logo,
                 Chevron((i32, i32), f32, Vec<tray_overflow::Entry>),
                 Panel(Hit, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot),
+                Media(Hit, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot, bool),
                 Clock,
                 Tray(TrayIconData),
                 Nothing,
@@ -877,17 +902,18 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         None => Target::Nothing,
                     },
                     Some((a, b, hit @ (Hit::Weather | Hit::Usage | Hit::Status))) => {
-                        let (s, h, ph) = (bar.scale, bar.height as f32, PILL_HEIGHT * bar.scale);
-                        let (left, top) = (bar.monitor.left as f32, bar.top as f32 + ((h - ph) / 2.0).round());
-                        let slot = (left + a, top, left + b, top + ph);
-                        Target::Panel(hit, slot, bar.top as f32 + h, (left, bar.monitor.right as f32), s, bar.snap.clone())
+                        let screen = (bar.monitor.left as f32, bar.monitor.right as f32);
+                        Target::Panel(hit, slot_of(bar, a, b), (bar.top + bar.height) as f32, screen, bar.scale, bar.snap.clone())
                     }
                     Some((_, _, Hit::Clock)) => Target::Clock,
                     Some((_, _, Hit::MediaToggle)) if !right => {
                         bar.system.as_ref().map(|s| s.send(system::Command::MediaToggle));
                         Target::Nothing
                     }
-                    // shortcut: the player and lyrics panel comes in the next task.
+                    Some((a, b, hit @ (Hit::Media | Hit::Lyrics))) if !right => {
+                        let screen = (bar.monitor.left as f32, bar.monitor.right as f32);
+                        Target::Media(hit, slot_of(bar, a, b), (bar.top + bar.height) as f32, screen, bar.scale, bar.snap.clone(), bar.lyrics_enabled)
+                    }
                     Some((_, _, Hit::Media | Hit::MediaToggle | Hit::Lyrics)) => Target::Nothing,
                     None => Target::Nothing,
                 }
@@ -899,6 +925,13 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 Some(Target::Logo) => power::show_menu(hwnd),
                 Some(Target::Panel(hit, slot, bottom, screen, scale, snap)) => {
                     if control_panel::toggle(slot, bottom, screen, scale, snap, send_command, panel_closed) {
+                        with_bar(|bar| bar.panel_origin = Some(hit));
+                        start_animation(hwnd);
+                    }
+                }
+                Some(Target::Media(hit, slot, bottom, screen, scale, snap, lyrics)) => {
+                    let view = if hit == Hit::Lyrics { media_panel::View::Lyrics } else { media_panel::View::Player };
+                    if media_panel::toggle(slot, bottom, screen, scale, snap, view, lyrics, send_command, media_closed) {
                         with_bar(|bar| bar.panel_origin = Some(hit));
                         start_animation(hwnd);
                     }
@@ -1048,6 +1081,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             lyric: None,
             lyric_old: None,
             lyric_since: None,
+            lyrics_enabled: settings.lyrics,
         })
     });
     appbar::register(hwnd, MSG_APPBAR);
@@ -1095,6 +1129,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     crate::tray_overflow::destroy();
     crate::window_preview::destroy();
     control_panel::destroy();
+    media_panel::destroy();
     with_bar(|bar| bar.system.as_ref().map(System::stop));
     // Dropped here, not by the thread-local destructor at exit (that turns the exit code into garbage).
     BAR.with(|b| b.borrow_mut().take());
