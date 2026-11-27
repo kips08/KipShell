@@ -10,13 +10,17 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FindWindowExW, GetCursorPos, GetMessageW, IsWindow, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SendMessageTimeoutW, SetTimer, SetWindowPos, TranslateMessage, ASFW_ANY, HWND_BROADCAST, HWND_TOPMOST, MSG,
+    KillTimer, SendMessageTimeoutW, SendNotifyMessageW, SetTimer, SetWindowPos, TranslateMessage, ASFW_ANY, HWND_BROADCAST, HWND_TOPMOST, MSG,
     MSGFLT_ALLOW, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_CONTEXTMENU, WM_COPYDATA,
     WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const REASSERT_TIMER: usize = 1;
 const REASSERT_INTERVAL_MS: u32 = 5000;
+/// Some apps (FortiClient) skip the TaskbarCreated sent right at start; a second one a few
+/// seconds later brings them in (measured: 8 s works).
+const REBROADCAST_TIMER: usize = 2;
+const REBROADCAST_DELAY_MS: u32 = 8000;
 const FORWARD_TIMEOUT_MS: u32 = 1000;
 
 struct State {
@@ -88,6 +92,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
 fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_COPYDATA => on_copydata(hwnd, wparam, lparam),
+        WM_TIMER if wparam.0 == REBROADCAST_TIMER => {
+            // SAFETY: stops a timer on our own window, then broadcasts a registered message.
+            unsafe {
+                let _ = KillTimer(hwnd, REBROADCAST_TIMER);
+            }
+            broadcast_taskbar_created();
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == REASSERT_TIMER => {
             reassert(hwnd);
             // Icons whose window closed without NIM_DELETE (an app crashed).
@@ -222,9 +234,16 @@ pub fn start(on_change: impl FnMut(&TrayStore) + 'static) -> windows::core::Resu
         reassert(hwnd);
         SetTimer(hwnd, REASSERT_TIMER, REASSERT_INTERVAL_MS, None);
         // Running apps add their icons again on this, now to us.
-        let _ = PostMessageW(HWND_BROADCAST, taskbar_created_msg, WPARAM(0), LPARAM(0));
+        broadcast_taskbar_created();
+        SetTimer(hwnd, REBROADCAST_TIMER, REBROADCAST_DELAY_MS, None);
         Ok(TrayHost { hwnd })
     }
+}
+
+fn broadcast_taskbar_created() {
+    let msg = STATE.with(|s| s.borrow().as_ref().map_or(0, |s| s.taskbar_created_msg));
+    // SAFETY: broadcasts a registered message without waiting on any window.
+    let _ = unsafe { SendNotifyMessageW(HWND_BROADCAST, msg, WPARAM(0), LPARAM(0)) };
 }
 
 /// Runs this thread's message loop until WM_QUIT.
