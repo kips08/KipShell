@@ -1,0 +1,58 @@
+//! Media timing and text for the bar and the media panel (values from the mod's media group).
+
+/// Where playback is now: the last reported `position` plus the time since, while playing.
+/// A report older than an hour (or from the future) is not extrapolated. Clamped to the track.
+pub fn position_now(position: f64, updated_ago: f64, playing: bool, duration: f64) -> f64 {
+    let p = if playing && updated_ago > 0.0 && updated_ago < 3600.0 { position + updated_ago } else { position };
+    if duration > 0.0 { p.clamp(0.0, duration) } else { p.max(0.0) }
+}
+
+/// `m:ss`, or `h:mm:ss` from an hour.
+pub fn clock(secs: f64) -> String {
+    let s = secs.max(0.0).floor() as u64;
+    let (h, m, sec) = (s / 3600, s % 3600 / 60, s % 60);
+    if h > 0 { format!("{h}:{m:02}:{sec:02}") } else { format!("{m}:{sec:02}") }
+}
+
+/// Time left as `-m:ss`.
+pub fn remaining(position: f64, duration: f64) -> String {
+    format!("-{}", clock(duration - position))
+}
+
+/// The bar's text: the title, or "title · artist" when the title alone is short.
+pub fn bar_title(title: &str, artist: &str, short: bool) -> String {
+    if short && !artist.is_empty() { format!("{title} · {artist}") } else { title.to_owned() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn position_runs_on_only_while_playing_and_stays_on_the_track() {
+        assert_eq!(position_now(10.0, 5.0, true, 200.0), 15.0);
+        assert_eq!(position_now(10.0, 5.0, false, 200.0), 10.0);
+        assert_eq!(position_now(198.0, 5.0, true, 200.0), 200.0);
+        assert_eq!(position_now(10.0, 4000.0, true, 0.0), 10.0, "stale report");
+        assert_eq!(position_now(10.0, -1.0, true, 200.0), 10.0, "report from the future");
+        assert_eq!(position_now(10.0, 5.0, true, 0.0), 15.0, "unknown length: no clamp");
+    }
+
+    #[test]
+    fn clock_shows_minutes_then_hours() {
+        assert_eq!(clock(0.0), "0:00");
+        assert_eq!(clock(65.4), "1:05");
+        assert_eq!(clock(3599.9), "59:59");
+        assert_eq!(clock(3600.0), "1:00:00");
+        assert_eq!(clock(-3.0), "0:00");
+        assert_eq!(remaining(65.0, 200.0), "-2:15");
+        assert_eq!(remaining(250.0, 200.0), "-0:00");
+    }
+
+    #[test]
+    fn short_titles_take_the_artist() {
+        assert_eq!(bar_title("Hello", "Adele", true), "Hello · Adele");
+        assert_eq!(bar_title("Hello", "Adele", false), "Hello");
+        assert_eq!(bar_title("Hello", "", true), "Hello");
+    }
+}

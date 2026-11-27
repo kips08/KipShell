@@ -21,11 +21,14 @@ pub struct Settings {
     /// City for the weather; without one, Windows location is asked once.
     #[serde(rename = "weather.city")]
     pub city: Option<String>,
+    /// Look up lyrics on lrclib.net (sends the song's title and artist there).
+    #[serde(rename = "lyrics.enabled")]
+    pub lyrics: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None }
+        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true }
     }
 }
 
@@ -67,15 +70,15 @@ mod tests {
     #[test]
     fn quick_items_are_on_and_no_city_by_default() {
         let s = Settings::load(&tmp("quick-default", None));
-        assert!(s.weather && s.usage && s.battery_percent);
+        assert!(s.weather && s.usage && s.battery_percent && s.lyrics);
         assert_eq!(s.city, None);
     }
 
     #[test]
     fn quick_items_and_city_are_read_from_their_keys() {
-        let p = tmp("quick", Some(r#"{"bar.weather": false, "bar.usage": false, "bar.batteryPercent": false, "weather.city": "Bandung"}"#));
+        let p = tmp("quick", Some(r#"{"bar.weather": false, "bar.usage": false, "bar.batteryPercent": false, "weather.city": "Bandung", "lyrics.enabled": false}"#));
         let s = Settings::load(&p);
-        assert!(!s.weather && !s.usage && !s.battery_percent);
+        assert!(!s.weather && !s.usage && !s.battery_percent && !s.lyrics);
         assert_eq!(s.city.as_deref(), Some("Bandung"));
     }
 
