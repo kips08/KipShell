@@ -115,6 +115,12 @@ pub fn content_alpha(py: f32) -> f32 {
     ((py - 0.45) / 0.55).clamp(0.0, 1.0)
 }
 
+/// The panel's left edge (px): centred under the item at `center`, kept `edge` inside
+/// `screen` (left, right); pinned to the left edge on a screen narrower than the panel.
+pub fn panel_left(center: f32, width: f32, screen: (f32, f32), edge: f32) -> f32 {
+    (center - width / 2.0).min(screen.1 - edge - width).max(screen.0 + edge)
+}
+
 pub fn contains(r: Rect, x: f32, y: f32) -> bool {
     x >= r.0 && x < r.2 && y >= r.1 && y < r.3
 }
@@ -132,6 +138,13 @@ mod tests {
         assert_eq!(content_alpha(0.45), 0.0);
         assert_eq!(content_alpha(1.0), 1.0);
         assert!((content_alpha(0.725) - 0.5).abs() < 1e-6);
+    }
+    #[test]
+    fn panel_left_stays_on_screen_and_never_panics_on_a_narrow_one() {
+        assert_eq!(panel_left(1700.0, 425.0, (0.0, 1920.0), 10.0), 1485.0);
+        assert_eq!(panel_left(20.0, 425.0, (0.0, 1920.0), 10.0), 10.0);
+        // Narrower than the panel: pinned to the left edge.
+        assert_eq!(panel_left(500.0, 1246.0, (0.0, 1080.0), 28.0), 28.0);
     }
     fn overlaps(a: Rect, b: Rect) -> bool {
         a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3

@@ -11,7 +11,7 @@ use crate::power;
 use crate::system::{Command, Snapshot, WeatherState};
 use island_core::bar::{Rgb, Spring};
 use island_core::control_layout::{
-    content_alpha, contains, device_list, morph, slider_value, Layout, Rect, PAD, SLIDER, WIDTH,
+    content_alpha, contains, device_list, morph, panel_left, slider_value, Layout, Rect, PAD, SLIDER, WIDTH,
 };
 use island_core::motion::{settle, HOVER_SECONDS};
 use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
@@ -608,10 +608,14 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         WM_LBUTTONUP => {
             let (x, y) = point(lparam);
-            if with(|p| p.drag.take().is_some()) == Some(true) {
-                // SAFETY: ends the capture taken on button down.
+            let dragged = with(|p| p.drag.take().is_some()) == Some(true);
+            // SAFETY: reads and ends the capture taken on button down; also when Esc or focus
+            // loss already ended the drag, or the bar (same thread) would lose its mouse input.
+            if unsafe { GetCapture() } == hwnd {
                 let _ = unsafe { ReleaseCapture() };
-            } else if let Some((uri, quick)) = with(|p| spot_at(p, x, y).map(|s| click(p, s))).flatten() {
+            }
+            let clicked = if dragged { None } else { with(|p| spot_at(p, x, y).map(|s| click(p, s))).flatten() };
+            if let Some((uri, quick)) = clicked {
                 if let Some(uri) = uri {
                     open_uri(uri);
                 }
@@ -704,7 +708,7 @@ pub fn toggle(slot: Rect, bar_bottom: f32, screen: (f32, f32), scale: f32, snap:
             (p.px, p.py) = (Spring::default(), Spring::default());
         }
         let w = WIDTH * scale;
-        let left = ((slot.0 + slot.2) / 2.0 - w / 2.0).clamp(screen.0 + SCREEN_EDGE * scale, (screen.1 - SCREEN_EDGE * scale - w).max(screen.0));
+        let left = panel_left((slot.0 + slot.2) / 2.0, w, screen, SCREEN_EDGE * scale);
         (p.slot, p.corner, p.scale, p.snap) = (slot, (left.round(), (bar_bottom + BELOW_BAR * scale).round()), scale, snap);
         (p.open, p.shown, p.hover, p.devices) = (true, true, None, false);
         render(p);

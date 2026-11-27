@@ -111,13 +111,19 @@ fn spawn(name: &str, shared: Shared, body: impl Fn(&Shared) + Send + 'static) {
     let _ = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
         // SAFETY: joins this worker thread to the multithreaded apartment for its lifetime.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        while !shared.stopped() {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&shared))).is_err() {
-                eprintln!("system: worker panicked, starting it again");
-                std::thread::sleep(Duration::from_secs(1));
-            }
-        }
+        restarting(|| shared.stopped(), || body(&shared), Duration::from_secs(1));
     });
+}
+
+/// Calls `body` until it returns normally or `stopped`; after a panic, waits `pause` and calls it again.
+fn restarting(stopped: impl Fn() -> bool, body: impl Fn(), pause: Duration) {
+    while !stopped() {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(&body)).is_ok() {
+            return;
+        }
+        eprintln!("system: worker panicked, starting it again");
+        std::thread::sleep(pause);
+    }
 }
 
 /// Waits for commands until `deadline`; returns them, the last slider value of each kind only.
@@ -278,7 +284,7 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
     }
 }
 
-fn weather_loop(shared: &Shared, city: Option<&str>, stop: &Receiver<()>) {
+fn weather_loop(shared: &Shared, city: Option<&str>) {
     let mut place = None;
     while !shared.stopped() {
         if place.is_none() {
@@ -308,8 +314,12 @@ fn weather_loop(shared: &Shared, city: Option<&str>, stop: &Receiver<()>) {
             },
             None => 5 * 60,
         };
-        if !matches!(stop.recv_timeout(Duration::from_secs(next)), Err(RecvTimeoutError::Timeout)) {
-            return;
+        // Sleeps in short slices so stop is noticed.
+        for _ in 0..next {
+            if shared.stopped() {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
         }
     }
 }
@@ -325,29 +335,11 @@ impl System {
         let shared = Shared { state: state.clone(), stop: stop.clone(), notify: notify.0 as isize, msg };
         let (fast, fast_rx) = channel();
         let (slow, slow_rx) = channel();
-        let fast_rx = Arc::new(Mutex::new(fast_rx));
-        let slow_rx = Arc::new(Mutex::new(slow_rx));
-        spawn("system-fast", shared.clone(), move |s| {
-            if let Ok(rx) = fast_rx.lock() {
-                fast_loop(s, &rx)
-            }
-        });
-        spawn("system-slow", shared.clone(), move |s| {
-            if let Ok(rx) = slow_rx.lock() {
-                slow_loop(s, &rx)
-            }
-        });
+        spawn("system-fast", shared.clone(), move |s| fast_loop(s, &fast_rx));
+        spawn("system-slow", shared.clone(), move |s| slow_loop(s, &slow_rx));
         if config.weather {
-            let (stop_tx, stop_rx) = channel::<()>();
-            // The sender lives as long as the flag: dropping it on stop wakes the sleeping thread.
-            std::mem::forget(stop_tx);
-            let stop_rx = Arc::new(Mutex::new(stop_rx));
             let city = config.city;
-            spawn("system-weather", shared, move |s| {
-                if let Ok(rx) = stop_rx.lock() {
-                    weather_loop(s, city.as_deref(), &rx)
-                }
-            });
+            spawn("system-weather", shared, move |s| weather_loop(s, city.as_deref()));
         }
         System { fast, slow, state, stop }
     }
@@ -377,6 +369,20 @@ impl System {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_worker_is_restarted_after_a_panic_and_ends_when_it_returns() {
+        let calls = std::cell::Cell::new(0);
+        restarting(
+            || false,
+            || {
+                calls.set(calls.get() + 1);
+                assert!(calls.get() > 1, "first run panics");
+            },
+            Duration::ZERO,
+        );
+        assert_eq!(calls.get(), 2);
+    }
 
     #[test]
     fn coalesce_keeps_only_the_last_slider_value_of_each_kind() {

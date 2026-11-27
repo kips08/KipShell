@@ -630,7 +630,11 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         WM_MOUSELEAVE => {
             if with_bar(|bar| {
                 bar.tracking = false;
-                bar.hover.take().is_some()
+                // Released off the bar: WM_LBUTTONUP goes elsewhere, so let the press spring back now.
+                if let Some((_, _, up)) = &mut bar.press {
+                    up.get_or_insert_with(Instant::now);
+                }
+                bar.hover.take().is_some() || bar.press.is_some()
             }) == Some(true)
             {
                 start_animation(hwnd);
