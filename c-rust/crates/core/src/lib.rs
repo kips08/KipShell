@@ -15,6 +15,7 @@ pub mod tray_pins;
 pub mod status;
 pub mod usage;
 pub mod weather;
+pub mod wifi;
 pub mod motion;
 pub mod control_layout;
 pub mod media;
