@@ -1,5 +1,5 @@
 //! App windows for the dock, their AppUserModelIDs, the taskbar's pins, and launching/focusing apps.
-//! Nothing here sends a message that waits on another app, so a hung app can't freeze the dock.
+//! Nothing here waits on another app (ShowWindowAsync, PostMessage), so a hung app cannot freeze the dock.
 
 use crate::scene::{is_cloaked, process_path, window_pid, window_text};
 use island_core::dock_model::{Item, Pin, Window};
@@ -18,7 +18,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, GetWindow, GetWindowLongW, IsIconic, IsWindowVisible, PostMessageW,
-    SetForegroundWindow, ShowWindow, ASFW_ANY, GWL_EXSTYLE, GW_OWNER, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    SetForegroundWindow, ShowWindowAsync, ASFW_ANY, GWL_EXSTYLE, GW_OWNER, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
     WM_CLOSE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
@@ -160,15 +160,15 @@ pub fn focus(hwnd: isize) {
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
         let _ = SetForegroundWindow(hwnd);
     }
 }
 
 pub fn minimize(hwnd: isize) {
-    // SAFETY: ShowWindow on a handle; a stale handle just fails.
-    let _ = unsafe { ShowWindow(HWND(hwnd as _), SW_MINIMIZE) };
+    // SAFETY: ShowWindowAsync on a handle; a stale handle just fails.
+    let _ = unsafe { ShowWindowAsync(HWND(hwnd as _), SW_MINIMIZE) };
 }
 
 pub fn close(hwnd: isize) {

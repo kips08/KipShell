@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, ShowWindow, SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNA,
+    FindWindowExW, GetWindowThreadProcessId, IsWindowVisible, ShowWindowAsync, SHOW_WINDOW_CMD, SW_HIDE, SW_SHOWNA,
 };
 
 const ABS_AUTOHIDE: u32 = 0x1;
@@ -77,8 +77,9 @@ fn set_autohide(on: bool) {
 
 fn show_all(cmd: SHOW_WINDOW_CMD) {
     for hwnd in all_taskbars() {
-        // SAFETY: hwnd came from FindWindow; ShowWindow tolerates a window that has since closed.
-        let _ = unsafe { ShowWindow(hwnd, cmd) };
+        // SAFETY: hwnd came from FindWindow; ShowWindowAsync tolerates a window that has since closed.
+        // Async: a busy Explorer must not stall the island's UI thread.
+        let _ = unsafe { ShowWindowAsync(hwnd, cmd) };
     }
 }
 

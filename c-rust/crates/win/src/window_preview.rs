@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORIN
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, SW_HIDE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, SW_HIDE,
     SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -283,4 +283,14 @@ pub fn show(anchor: POINT, scale: f32, windows: Vec<(isize, String)>, front: isi
             let _ = SetForegroundWindow(hwnd);
         }
     }
+}
+
+/// Closes the window and drops its canvas now, before exit: a thread-local destructor at
+/// ExitProcess would release D2D/DWrite under the loader lock and can hang.
+pub fn destroy() {
+    if let Some(hwnd) = with(|p| { unregister(p); p.hwnd }) {
+        // SAFETY: destroys our own window on its own thread; no borrow held.
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+    PREVIEW.with(|o| o.borrow_mut().take());
 }

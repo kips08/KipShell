@@ -14,7 +14,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, SW_HIDE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, SW_HIDE,
     SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSW,
     WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -260,6 +260,16 @@ pub fn update(entries: Vec<Entry>) {
             render(o);
         }
     });
+}
+
+/// Closes the window and drops its canvas now, before exit: a thread-local destructor at
+/// ExitProcess would release D2D/DWrite under the loader lock and can hang.
+pub fn destroy() {
+    if let Some(hwnd) = with(|o| o.hwnd) {
+        // SAFETY: destroys our own window on its own thread; no borrow held.
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+    OVERFLOW.with(|o| o.borrow_mut().take());
 }
 
 /// The Windhawk mod's pinned tray icons, to start from the same bar.

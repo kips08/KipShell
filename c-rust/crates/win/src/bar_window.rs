@@ -628,6 +628,8 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     if let Some(dock) = dock {
         dock_window::destroy(dock);
     }
+    crate::tray_overflow::destroy();
+    crate::window_preview::destroy();
     // Dropped here, not by the thread-local destructor at exit (that turns the exit code into garbage).
     BAR.with(|b| b.borrow_mut().take());
     END_SESSION.with(|s| s.borrow_mut().take());
