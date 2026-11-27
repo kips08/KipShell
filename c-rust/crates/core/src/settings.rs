@@ -24,11 +24,14 @@ pub struct Settings {
     /// Look up lyrics on lrclib.net (sends the song's title and artist there).
     #[serde(rename = "lyrics.enabled")]
     pub lyrics: bool,
+    /// Right-side bar items, left to right (ids in `bar_items`); None: the default order.
+    #[serde(rename = "bar.items")]
+    pub items: Option<Vec<String>>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true }
+        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None }
     }
 }
 
@@ -80,6 +83,13 @@ mod tests {
         let s = Settings::load(&p);
         assert!(!s.weather && !s.usage && !s.battery_percent && !s.lyrics);
         assert_eq!(s.city.as_deref(), Some("Bandung"));
+    }
+
+    #[test]
+    fn settings_reads_bar_items() {
+        let p = tmp("items", Some(r#"{"bar.items": ["clock", "wifi"]}"#));
+        assert_eq!(Settings::load(&p).items, Some(vec!["clock".to_string(), "wifi".to_string()]));
+        assert_eq!(Settings::load(&tmp("items-missing", None)).items, None);
     }
 
     #[test]
