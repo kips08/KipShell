@@ -1,0 +1,393 @@
+//! System status on worker threads, never on the UI thread (spec section 7):
+//! - `fast`: battery, CPU/RAM, volume and outputs; volume commands land here so sliders stay live.
+//! - `slow`: Wi-Fi, radios and brightness (WlanAPI, WinRT, WMI can stall for seconds).
+//! - `weather`: Open-Meteo every 30 minutes.
+//!
+//! Each thread writes its part of one shared `Snapshot` and posts `msg` to the bar when something
+//! changed; the bar copies it with `latest()`. A panicking thread is started again.
+
+mod audio;
+mod brightness;
+mod radios;
+mod weather;
+mod wifi;
+
+pub use audio::Output;
+pub use wifi::Wifi;
+
+use island_core::usage::{cpu_percent, CpuTimes, History};
+use island_core::weather::Weather;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Threading::GetSystemTimes;
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum WeatherState {
+    #[default]
+    Off,
+    Waiting,
+    Ready(Weather),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    /// Percent and charging; None without a battery.
+    pub battery: Option<(u8, bool)>,
+    pub cpu: Option<f32>,
+    pub ram: Option<f32>,
+    pub cpu_history: Vec<f32>,
+    pub ram_history: Vec<f32>,
+    /// Level 0..1 and mute; None without an output.
+    pub volume: Option<(f32, bool)>,
+    pub outputs: Vec<Output>,
+    pub wifi: Option<Wifi>,
+    pub bluetooth: Option<bool>,
+    pub brightness: Option<u8>,
+    pub weather: WeatherState,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Command {
+    SetVolume(f32),
+    ToggleMute,
+    SetOutput(String),
+    SetBrightness(u8),
+    SetWifi(bool),
+    SetBluetooth(bool),
+    /// The control panel opened or closed: read the slow values now and more often while open.
+    PanelOpen(bool),
+}
+
+pub struct Config {
+    pub weather: bool,
+    pub city: Option<String>,
+}
+
+pub struct System {
+    fast: Sender<Command>,
+    slow: Sender<Command>,
+    state: Arc<Mutex<Snapshot>>,
+    stop: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+struct Shared {
+    state: Arc<Mutex<Snapshot>>,
+    stop: Arc<AtomicBool>,
+    notify: isize,
+    msg: u32,
+}
+
+impl Shared {
+    /// Applies `f` to the snapshot; tells the bar when it changed.
+    fn update(&self, f: impl FnOnce(&mut Snapshot)) {
+        let changed = {
+            let Ok(mut s) = self.state.lock() else { return };
+            let before = s.clone();
+            f(&mut s);
+            *s != before
+        };
+        if changed {
+            // SAFETY: posts a plain message to the bar window; it may be gone at exit, then this fails.
+            let _ = unsafe { PostMessageW(HWND(self.notify as _), self.msg, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+}
+
+/// Runs `body` on a named thread with COM (MTA); runs it again after a panic, until stopped.
+fn spawn(name: &str, shared: Shared, body: impl Fn(&Shared) + Send + 'static) {
+    let _ = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+        // SAFETY: joins this worker thread to the multithreaded apartment for its lifetime.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        while !shared.stopped() {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&shared))).is_err() {
+                eprintln!("system: worker panicked, starting it again");
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    });
+}
+
+/// Waits for commands until `deadline`; returns them, the last slider value of each kind only.
+fn wait(rx: &Receiver<Command>, deadline: Instant) -> Option<Vec<Command>> {
+    let mut cmds = Vec::new();
+    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(c) => cmds.push(c),
+        Err(RecvTimeoutError::Timeout) => return Some(cmds),
+        Err(RecvTimeoutError::Disconnected) => return None,
+    }
+    cmds.extend(rx.try_iter());
+    Some(coalesce(cmds))
+}
+
+/// Keeps order but drops every SetVolume/SetBrightness that a later one replaces.
+fn coalesce(cmds: Vec<Command>) -> Vec<Command> {
+    let last_volume = cmds.iter().rposition(|c| matches!(c, Command::SetVolume(_)));
+    let last_brightness = cmds.iter().rposition(|c| matches!(c, Command::SetBrightness(_)));
+    cmds.into_iter()
+        .enumerate()
+        .filter(|(i, c)| match c {
+            Command::SetVolume(_) => Some(*i) == last_volume,
+            Command::SetBrightness(_) => Some(*i) == last_brightness,
+            _ => true,
+        })
+        .map(|(_, c)| c)
+        .collect()
+}
+
+fn battery() -> Option<(u8, bool)> {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    // SAFETY: fills a local struct.
+    unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
+    let no_battery = s.BatteryFlag & 128 != 0 || s.BatteryFlag == 255 || s.BatteryLifePercent > 100;
+    (!no_battery).then_some((s.BatteryLifePercent, s.ACLineStatus == 1))
+}
+
+fn cpu_times() -> Option<CpuTimes> {
+    let (mut i, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: fills three local FILETIMEs.
+    unsafe { GetSystemTimes(Some(&mut i), Some(&mut k), Some(&mut u)) }.ok()?;
+    let t = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+    Some(CpuTimes { idle: t(i), kernel: t(k), user: t(u) })
+}
+
+fn memory_load() -> Option<f32> {
+    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: fills a local struct whose size field is set.
+    unsafe { GlobalMemoryStatusEx(&mut m) }.ok()?;
+    Some(m.dwMemoryLoad as f32 / 100.0)
+}
+
+fn fast_loop(shared: &Shared, rx: &Receiver<Command>) {
+    let audio = audio::Audio::new();
+    let (mut prev, mut cpu, mut ram) = (cpu_times(), History::default(), History::default());
+    let mut panel_open = false;
+    let (mut next_tick, mut next_usage, mut next_outputs) = (Instant::now(), Instant::now() + Duration::from_millis(500), Instant::now());
+    while !shared.stopped() {
+        let Some(cmds) = wait(rx, next_tick.min(next_usage)) else { return };
+        for c in cmds {
+            match (&audio, c) {
+                (Some(a), Command::SetVolume(v)) => a.set_level(v),
+                (Some(a), Command::ToggleMute) => a.toggle_mute(),
+                (Some(a), Command::SetOutput(id)) => {
+                    a.set_default(&id);
+                    next_outputs = Instant::now();
+                }
+                (_, Command::PanelOpen(open)) => {
+                    panel_open = open;
+                    next_outputs = Instant::now();
+                    next_usage = Instant::now();
+                }
+                _ => {}
+            }
+        }
+        let now = Instant::now();
+        let volume = audio.as_ref().and_then(|a| a.read());
+        let outputs = (now >= next_outputs).then(|| {
+            next_outputs = now + Duration::from_secs(if panel_open { 3 } else { 30 });
+            audio.as_ref().map(|a| a.outputs()).unwrap_or_default()
+        });
+        let usage = (now >= next_usage).then(|| {
+            next_usage = now + Duration::from_secs(if panel_open { 1 } else { 2 });
+            let times = cpu_times();
+            let busy = prev.zip(times).and_then(|(a, b)| cpu_percent(a, b));
+            prev = times.or(prev);
+            let mem = memory_load();
+            busy.inspect(|&b| cpu.push(b));
+            mem.inspect(|&m| ram.push(m));
+            (busy, mem)
+        });
+        shared.update(|s| {
+            s.battery = battery();
+            s.volume = volume;
+            if let Some(o) = outputs {
+                s.outputs = o;
+            }
+            if let Some((busy, mem)) = usage {
+                s.cpu = busy.or(s.cpu);
+                s.ram = mem.or(s.ram);
+                s.cpu_history = cpu.values();
+                s.ram_history = ram.values();
+            }
+        });
+        if now >= next_tick {
+            next_tick = now + Duration::from_secs(1);
+        }
+    }
+}
+
+fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
+    let wlan = wifi::Wlan::open();
+    let screen = brightness::Brightness::new();
+    let mut panel_open = false;
+    let (mut next_wifi, mut next_radios) = (Instant::now(), Instant::now());
+    while !shared.stopped() {
+        let Some(cmds) = wait(rx, next_wifi.min(next_radios)) else { return };
+        for c in cmds {
+            match c {
+                Command::SetBrightness(b) => {
+                    if let Some(s) = &screen {
+                        s.set(b);
+                    }
+                    shared.update(|s| s.brightness = Some(b));
+                }
+                Command::SetWifi(on) => {
+                    radios::set(radios::Kind::WiFi, on);
+                    next_wifi = Instant::now();
+                }
+                Command::SetBluetooth(on) => {
+                    radios::set(radios::Kind::Bluetooth, on);
+                    next_radios = Instant::now();
+                }
+                Command::PanelOpen(open) => {
+                    panel_open = open;
+                    if open {
+                        (next_wifi, next_radios) = (Instant::now(), Instant::now());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let now = Instant::now();
+        if now >= next_wifi {
+            next_wifi = now + Duration::from_secs(if panel_open { 3 } else { 10 });
+            let w = wlan.as_ref().and_then(|w| w.read());
+            shared.update(|s| s.wifi = w);
+        }
+        if now >= next_radios {
+            next_radios = now + Duration::from_secs(if panel_open { 5 } else { 60 });
+            let bt = radios::state(radios::Kind::Bluetooth);
+            let level = screen.as_ref().and_then(|s| s.read());
+            shared.update(|s| {
+                s.bluetooth = bt;
+                s.brightness = level.or(s.brightness);
+            });
+        }
+    }
+}
+
+fn weather_loop(shared: &Shared, city: Option<&str>, stop: &Receiver<()>) {
+    let mut place = None;
+    while !shared.stopped() {
+        if place.is_none() {
+            place = match weather::locate(city) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    shared.update(|s| s.weather = WeatherState::Failed(e));
+                    None
+                }
+            };
+        }
+        let next = match &place {
+            Some(p) => match weather::fetch(p) {
+                Ok(w) => {
+                    shared.update(|s| s.weather = WeatherState::Ready(w));
+                    30 * 60
+                }
+                Err(e) => {
+                    // Keep showing the last weather if there was one.
+                    shared.update(|s| {
+                        if !matches!(s.weather, WeatherState::Ready(_)) {
+                            s.weather = WeatherState::Failed(e);
+                        }
+                    });
+                    5 * 60
+                }
+            },
+            None => 5 * 60,
+        };
+        if !matches!(stop.recv_timeout(Duration::from_secs(next)), Err(RecvTimeoutError::Timeout)) {
+            return;
+        }
+    }
+}
+
+impl System {
+    /// Starts the workers; `msg` is posted to `notify` whenever the snapshot changes.
+    pub fn start(notify: HWND, msg: u32, config: Config) -> System {
+        let state = Arc::new(Mutex::new(Snapshot {
+            weather: if config.weather { WeatherState::Waiting } else { WeatherState::Off },
+            ..Default::default()
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared = Shared { state: state.clone(), stop: stop.clone(), notify: notify.0 as isize, msg };
+        let (fast, fast_rx) = channel();
+        let (slow, slow_rx) = channel();
+        let fast_rx = Arc::new(Mutex::new(fast_rx));
+        let slow_rx = Arc::new(Mutex::new(slow_rx));
+        spawn("system-fast", shared.clone(), move |s| {
+            if let Ok(rx) = fast_rx.lock() {
+                fast_loop(s, &rx)
+            }
+        });
+        spawn("system-slow", shared.clone(), move |s| {
+            if let Ok(rx) = slow_rx.lock() {
+                slow_loop(s, &rx)
+            }
+        });
+        if config.weather {
+            let (stop_tx, stop_rx) = channel::<()>();
+            // The sender lives as long as the flag: dropping it on stop wakes the sleeping thread.
+            std::mem::forget(stop_tx);
+            let stop_rx = Arc::new(Mutex::new(stop_rx));
+            let city = config.city;
+            spawn("system-weather", shared, move |s| {
+                if let Ok(rx) = stop_rx.lock() {
+                    weather_loop(s, city.as_deref(), &rx)
+                }
+            });
+        }
+        System { fast, slow, state, stop }
+    }
+
+    pub fn send(&self, cmd: Command) {
+        let fast = matches!(cmd, Command::SetVolume(_) | Command::ToggleMute | Command::SetOutput(_));
+        if matches!(cmd, Command::PanelOpen(_)) {
+            let _ = self.fast.send(cmd.clone());
+            let _ = self.slow.send(cmd);
+        } else if fast {
+            let _ = self.fast.send(cmd);
+        } else {
+            let _ = self.slow.send(cmd);
+        }
+    }
+
+    pub fn latest(&self) -> Snapshot {
+        self.state.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+
+    /// Asks the workers to finish; they are not waited for (process exit ends them).
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesce_keeps_only_the_last_slider_value_of_each_kind() {
+        let cmds = vec![
+            Command::SetVolume(0.1),
+            Command::ToggleMute,
+            Command::SetVolume(0.2),
+            Command::SetBrightness(10),
+            Command::SetVolume(0.3),
+            Command::SetBrightness(40),
+        ];
+        assert_eq!(coalesce(cmds), vec![Command::ToggleMute, Command::SetVolume(0.3), Command::SetBrightness(40)]);
+    }
+}
