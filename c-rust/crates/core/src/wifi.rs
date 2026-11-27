@@ -68,6 +68,13 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+/// Never equal, so two connect requests are never merged as duplicates.
+impl PartialEq for Secret {
+    fn eq(&self, _: &Secret) -> bool {
+        false
+    }
+}
+
 impl Drop for Secret {
     fn drop(&mut self) {
         self.0.fill(0);
@@ -97,8 +104,9 @@ fn escape(s: &str) -> String {
         .collect()
 }
 
-/// A WLAN profile for an open or Personal network; None for Enterprise or a missing password.
-pub fn profile_xml(ssid: &str, security: Security, sae: bool, pw: Option<&Secret>) -> Option<String> {
+/// A WLAN profile named `name` for an open or Personal network; None for Enterprise or a missing
+/// password.
+pub fn profile_xml(name: &str, ssid: &str, security: Security, sae: bool, pw: Option<&Secret>) -> Option<String> {
     let security_xml = match (security, pw) {
         (Security::Open, _) => "<authEncryption><authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX></authEncryption>".to_string(),
         (Security::Personal, Some(pw)) => format!(
@@ -109,9 +117,9 @@ pub fn profile_xml(ssid: &str, security: Security, sae: bool, pw: Option<&Secret
         _ => return None,
     };
     let hex: String = ssid.bytes().map(|b| format!("{b:02X}")).collect();
-    let name = escape(ssid);
+    let (name, ssid_name) = (escape(name), escape(ssid));
     Some(format!(
-        "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID><hex>{hex}</hex><name>{name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>{security_xml}</security></MSM></WLANProfile>"
+        "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID><hex>{hex}</hex><name>{ssid_name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>{security_xml}</security></MSM></WLANProfile>"
     ))
 }
 
@@ -158,19 +166,19 @@ mod tests {
     #[test]
     fn profile_xml_escapes_and_hexes() {
         let pw = Secret::new("p&ss<word".to_string());
-        let x = profile_xml("a&b<\"", Security::Personal, false, Some(&pw)).unwrap();
+        let x = profile_xml("a&b<\"", "a&b<\"", Security::Personal, false, Some(&pw)).unwrap();
         assert!(x.contains("<name>a&amp;b&lt;&quot;</name>"));
         assert!(x.contains("<hex>6126623C22</hex>"));
         assert!(x.contains("<keyMaterial>p&amp;ss&lt;word</keyMaterial>"));
         assert!(x.contains("WPA2PSK"));
-        assert!(profile_xml("x", Security::Personal, true, Some(&pw)).unwrap().contains("WPA3SAE"));
-        let open = profile_xml("x", Security::Open, false, None).unwrap();
+        assert!(profile_xml("x", "x", Security::Personal, true, Some(&pw)).unwrap().contains("WPA3SAE"));
+        let open = profile_xml("x", "x", Security::Open, false, None).unwrap();
         assert!(open.contains("<authentication>open</authentication>") && !open.contains("sharedKey"));
     }
 
     #[test]
     fn enterprise_has_no_profile() {
-        assert_eq!(profile_xml("x", Security::Enterprise, false, None), None);
-        assert_eq!(profile_xml("x", Security::Personal, false, None), None);
+        assert_eq!(profile_xml("x", "x", Security::Enterprise, false, None), None);
+        assert_eq!(profile_xml("x", "x", Security::Personal, false, None), None);
     }
 }

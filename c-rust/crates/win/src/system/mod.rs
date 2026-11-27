@@ -19,7 +19,8 @@ mod wifi;
 
 pub use audio::Output;
 pub use media::Media;
-pub use wifi::Wifi;
+pub use wifi::{ListError, Wifi};
+pub use island_core::wifi::{ConnectState, Network, Secret};
 
 use island_core::usage::{cpu_percent, CpuTimes, History};
 use island_core::weather::Weather;
@@ -77,6 +78,12 @@ pub struct Snapshot {
     pub media: Option<Media>,
     /// The song key the state belongs to (compare with `media.key`) and the state.
     pub lyrics: (String, LyricsState),
+    /// Networks around, merged (read while the Wi-Fi popover is open); None: never listed.
+    pub networks: Option<Result<Vec<Network>, ListError>>,
+    /// The latest connect attempt from the popover: SSID and how it went.
+    pub connect: Option<(String, ConnectState)>,
+    /// Battery time left in seconds, when Windows knows it.
+    pub battery_secs: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -94,6 +101,10 @@ pub enum Command {
     MediaPrev,
     /// Seconds into the track.
     MediaSeek(f64),
+    /// The Wi-Fi popover opened or closed: scan and list every 4 s while open.
+    WifiList(bool),
+    /// Connect to the SSID from the last list, with a password for a new or changed one.
+    WifiConnect(String, Option<Arc<Secret>>),
 }
 
 pub struct Config {
@@ -242,12 +253,19 @@ fn coalesce(cmds: Vec<Command>) -> Vec<Command> {
         .collect()
 }
 
-fn battery() -> Option<(u8, bool)> {
+/// Percent and charging, and the seconds left when Windows knows them.
+fn battery() -> (Option<(u8, bool)>, Option<u32>) {
     let mut s = SYSTEM_POWER_STATUS::default();
     // SAFETY: fills a local struct.
-    unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
+    if unsafe { GetSystemPowerStatus(&mut s) }.is_err() {
+        return (None, None);
+    }
     let no_battery = s.BatteryFlag & 128 != 0 || s.BatteryFlag == 255 || s.BatteryLifePercent > 100;
-    (!no_battery).then_some((s.BatteryLifePercent, s.ACLineStatus == 1))
+    if no_battery {
+        return (None, None);
+    }
+    let secs = (s.BatteryLifeTime != u32::MAX).then_some(s.BatteryLifeTime);
+    (Some((s.BatteryLifePercent, s.ACLineStatus == 1)), secs)
 }
 
 fn cpu_times() -> Option<CpuTimes> {
@@ -305,7 +323,7 @@ fn fast_loop(shared: &Shared, rx: &Receiver<Command>) {
             (busy, mem)
         });
         shared.update(|s| {
-            s.battery = battery();
+            (s.battery, s.battery_secs) = battery();
             s.volume = volume;
             if let Some(o) = outputs {
                 s.outputs = o;
@@ -328,8 +346,11 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
     let screen = brightness::Brightness::new();
     let mut panel_open = false;
     let (mut next_wifi, mut next_radios) = (Instant::now(), Instant::now());
+    // While the Wi-Fi popover is open: when to list (and scan) next.
+    let mut listing: Option<Instant> = None;
+    let attempts = Arc::new(AtomicU64::new(0));
     while !shared.stopped() {
-        let Some(cmds) = wait(rx, next_wifi.min(next_radios)) else { return };
+        let Some(cmds) = wait(rx, next_wifi.min(next_radios).min(listing.unwrap_or(next_radios))) else { return };
         for c in cmds {
             match c {
                 Command::SetBrightness(b) => {
@@ -352,10 +373,33 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
                         (next_wifi, next_radios) = (Instant::now(), Instant::now());
                     }
                 }
+                Command::WifiList(open) => {
+                    listing = open.then(Instant::now);
+                    if let (true, Some(w)) = (open, &wlan) {
+                        w.scan();
+                    }
+                }
+                Command::WifiConnect(ssid, pw) => {
+                    let found = shared.state.lock().ok().and_then(|s| match &s.networks {
+                        Some(Ok(list)) => list.iter().find(|n| n.ssid == ssid).cloned(),
+                        _ => None,
+                    });
+                    if let Some(net) = found {
+                        connect_in_background(shared, &attempts, net, pw);
+                    }
+                }
                 _ => {}
             }
         }
         let now = Instant::now();
+        if let (Some(at), Some(w)) = (listing, &wlan) {
+            if now >= at {
+                listing = Some(now + Duration::from_secs(4));
+                let list = w.networks().map(island_core::wifi::merge);
+                shared.update(|s| s.networks = Some(list));
+                w.scan();
+            }
+        }
         if now >= next_wifi {
             next_wifi = now + Duration::from_secs(if panel_open { 3 } else { 10 });
             let w = wlan.as_ref().and_then(|w| w.read());
@@ -371,6 +415,25 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
             });
         }
     }
+}
+
+/// One connect attempt on its own thread (it can wait 15 s); a newer attempt wins the snapshot.
+fn connect_in_background(shared: &Shared, attempts: &Arc<AtomicU64>, net: Network, pw: Option<Arc<Secret>>) {
+    let id = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+    shared.update(|s| s.connect = Some((net.ssid.clone(), ConnectState::Connecting)));
+    let (shared, attempts) = (shared.clone(), attempts.clone());
+    let _ = std::thread::Builder::new().name("system-wifi-connect".into()).spawn(move || {
+        // The command was moved here, so this is the only reference and the password is not copied.
+        let pw = pw.and_then(|p| Arc::try_unwrap(p).ok());
+        let state = wifi::Wlan::open().map_or(ConnectState::Failed, |w| w.attempt(&net, pw));
+        let now = wifi::Wlan::open().and_then(|w| w.read());
+        if attempts.load(Ordering::SeqCst) == id {
+            shared.update(|s| {
+                s.connect = Some((net.ssid.clone(), state));
+                s.wifi = now.or(s.wifi.take());
+            });
+        }
+    });
 }
 
 fn weather_loop(shared: &Shared, city: Option<&str>) {
