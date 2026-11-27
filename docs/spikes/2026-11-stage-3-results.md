@@ -58,10 +58,12 @@ Commits adf0a48..HEAD on `main`.
 - **Resources, 1 minute while playing:**
   - working set 55–60 MB, private 26–28 MB, handles steady at about 590;
   - CPU about 1.05 s per minute with media, against 0.78 s without.
-- **Tests:** core 111 and win 5 pass.
+- **Tests:** core 111 and win 9 pass.
+- **Review fixes** (fresh reviewer): capped event debounce, non-ASCII app ids, watchdog backoff, unelevated cover click, lrclib 429/5xx retried. Redeployed and checked on the bar again.
 
 ## Not verified
 
-- A real player's cover art (the test track has none): the WIC decode and tint path ran only on a compile check.
+- A real player's cover art on screen. The test player publishes no thumbnail to GSMTC; the WIC decode and tint are covered by unit tests on an embedded PNG.
+- The cover click (focus the player's window, or launch it through Explorer) with real players such as Spotify or Chrome.
 - Drag-to-seek and clicking a lyric line in the deployed island (seek itself was verified through the probe).
 - A hung GSMTC call that triggers the watchdog (it cannot be forced from outside).
