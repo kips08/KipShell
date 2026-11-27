@@ -57,6 +57,11 @@ pub fn plain_lines(text: &str) -> Vec<Line> {
     text.lines().take(MAX_LINES).map(|l| Line { at: -1.0, text: l.trim().chars().take(MAX_CHARS).collect() }).collect()
 }
 
+/// Seconds until the next synced line shows (it shows `LEAD` early); None after the last line.
+pub fn until_next(lines: &[Line], now: f64) -> Option<f64> {
+    lines.iter().find(|l| l.at >= 0.0 && l.at - LEAD > now).map(|l| l.at - LEAD - now)
+}
+
 /// The line being sung at `now` seconds (synced lyrics only).
 pub fn current(lines: &[Line], now: f64) -> Option<usize> {
     lines.iter().rposition(|l| l.at >= 0.0 && l.at <= now + LEAD)
@@ -194,6 +199,15 @@ pub fn parse_search(json: &str, title: &str, artist: &str, duration: f64) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn until_next_counts_to_the_next_line_shown_early() {
+        let lines = vec![Line { at: 1.0, text: "a".into() }, Line { at: 5.0, text: "b".into() }];
+        assert!((until_next(&lines, 2.0).unwrap() - (5.0 - LEAD - 2.0)).abs() < 1e-9);
+        assert!((until_next(&lines, 0.0).unwrap() - (1.0 - LEAD)).abs() < 1e-9);
+        assert_eq!(until_next(&lines, 5.0), None);
+        assert_eq!(until_next(&plain_lines("x"), 0.0), None);
+    }
 
     fn line(at: f64, text: &str) -> Line {
         Line { at, text: text.to_owned() }

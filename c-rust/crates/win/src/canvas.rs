@@ -39,6 +39,8 @@ pub enum Font {
     Value,
     /// Segoe UI Emoji 13 px, drawn in colour (weather).
     Emoji,
+    /// Segoe UI Variable Text Normal 12.5 px: the media title.
+    Title,
 }
 
 impl Font {
@@ -67,6 +69,7 @@ pub struct Canvas {
     small: Option<IDWriteTextFormat>,
     value: Option<IDWriteTextFormat>,
     emoji: Option<IDWriteTextFormat>,
+    title: Option<IDWriteTextFormat>,
     /// Draws a soft dark shadow under text: on a see-through bar it keeps text readable on light wallpaper.
     pub text_shadow: bool,
 }
@@ -105,6 +108,7 @@ impl Canvas {
                 small: None,
                 value: None,
                 emoji: None,
+                title: None,
                 text_shadow: false,
             })
         }
@@ -139,6 +143,7 @@ impl Canvas {
             self.small = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 7.5 * scale)?);
             self.value = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0 * scale)?);
             self.emoji = Some(self.format("Segoe UI Emoji", DWRITE_FONT_WEIGHT_NORMAL, 13.0 * scale)?);
+            self.title = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale)?);
             self.scale = scale;
         }
         if (width, height) != (self.width, self.height) {
@@ -210,6 +215,7 @@ impl Canvas {
             Font::Small => self.small.as_ref(),
             Font::Value => self.value.as_ref(),
             Font::Emoji => self.emoji.as_ref(),
+            Font::Title => self.title.as_ref(),
         }
     }
 
@@ -229,6 +235,12 @@ impl Canvas {
 
     /// Draws `s` at `x`, vertically centred, cut with an ellipsis at `max_width`. Returns the width used.
     pub fn text(&mut self, s: &str, font: Font, x: f32, max_width: f32, rgb: Rgb, alpha: f32) -> f32 {
+        self.text_at(s, font, x, 0.0, max_width, rgb, alpha)
+    }
+
+    /// `text` moved down by `dy` pixels (negative: up), for the rise-and-fade transitions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_at(&mut self, s: &str, font: Font, x: f32, dy: f32, max_width: f32, rgb: Rgb, alpha: f32) -> f32 {
         let Some(format) = self.layout_format(font) else { return 0.0 };
         let text: Vec<u16> = s.encode_utf16().collect();
         let mut metrics = DWRITE_TEXT_METRICS::default();
@@ -239,11 +251,11 @@ impl Canvas {
             };
             if self.text_shadow {
                 if let Ok(shadow) = self.target.CreateSolidColorBrush(&color(Rgb(0, 0, 0), 0.35 * alpha), None) {
-                    self.target.DrawTextLayout(D2D_POINT_2F { x: x + 1.0, y: 1.0 }, &layout, &shadow, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    self.target.DrawTextLayout(D2D_POINT_2F { x: x + 1.0, y: dy + 1.0 }, &layout, &shadow, D2D1_DRAW_TEXT_OPTIONS_CLIP);
                 }
             }
             if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
-                self.target.DrawTextLayout(D2D_POINT_2F { x, y: 0.0 }, &layout, &brush, font.options());
+                self.target.DrawTextLayout(D2D_POINT_2F { x, y: dy }, &layout, &brush, font.options());
             }
             let _ = layout.GetMetrics(&mut metrics);
         }
@@ -269,6 +281,27 @@ impl Canvas {
         let r = D2D_RECT_F { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 };
         // SAFETY: draws a bitmap made by this render target inside an open BeginDraw.
         unsafe { self.target.DrawBitmap(bitmap, Some(&r), alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) };
+    }
+
+    /// `bitmap` filling `rect` (cropped to keep its aspect) with rounded corners.
+    pub fn image_rounded(&mut self, bitmap: &ID2D1Bitmap, rect: (f32, f32, f32, f32), radius: f32, alpha: f32) {
+        let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 }, radiusX: radius, radiusY: radius };
+        // SAFETY: a brush over a bitmap of this render target, filled inside an open BeginDraw.
+        unsafe {
+            let size = bitmap.GetSize();
+            if size.width <= 0.0 || size.height <= 0.0 {
+                return;
+            }
+            let (rw, rh) = (rect.2 - rect.0, rect.3 - rect.1);
+            let k = (rw / size.width).max(rh / size.height);
+            let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: rect.0 + (rw - size.width * k) / 2.0, M32: rect.1 + (rh - size.height * k) / 2.0 };
+            if let Ok(brush) = self.target.CreateBitmapBrush(bitmap, None, None) {
+                brush.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                brush.SetTransform(&m);
+                brush.SetOpacity(alpha);
+                self.target.FillRoundedRectangle(&rr, &brush);
+            }
+        }
     }
 
     /// A rounded rectangle, optionally with a 1 px border of (colour, alpha).

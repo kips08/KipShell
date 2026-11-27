@@ -7,13 +7,17 @@
 
 use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
 use crate::icons::Icons;
-use crate::system::{self, Snapshot, System, WeatherState};
-use crate::{appbar, clock, control_panel, dock_window, power, scene, taskbar, tray_host, tray_overflow};
+use crate::system::{self, LyricsState, Media, Snapshot, System, WeatherState};
+use crate::{appbar, clock, control_panel, cover, dock_window, power, scene, taskbar, tray_host, tray_overflow};
 use island_core::motion::{press_amount, press_scale, settle, HOVER_SECONDS};
 use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
 use island_core::tray_pins::{decode_mod_list, is_pinned, tray_key, TrayPins};
+use island_core::lyrics::{current, until_next, Found};
+use island_core::media::{bar_title, lyric_timer_ms, position_now};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Instant;
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use island_core::tray_protocol::TrayIconData;
 use std::path::PathBuf;
@@ -86,6 +90,24 @@ const USAGE_SLOT: f32 = 34.0;
 const STATUS_GAP: f32 = 5.0;
 /// Segoe Fluent Icons chevron-down: opens the grid of every tray icon.
 const CHEVRON_GLYPH: &str = "\u{E70D}";
+// The media item, from the mod's media group: 15 px cover with radius 4, title 60..150 px
+// ("title · artist" when the title is under 90), Segoe Fluent play/pause.
+const COVER: f32 = 15.0;
+const COVER_RADIUS: f32 = 4.0;
+const COVER_INSET: f32 = 4.0;
+const TITLE_GAP: f32 = 6.0;
+const TITLE_MIN: f32 = 60.0;
+const TITLE_MAX: f32 = 150.0;
+const TITLE_SHORT: f32 = 90.0;
+const PLAY_GLYPH: &str = "\u{E768}";
+const PAUSE_GLYPH: &str = "\u{E769}";
+/// Song change: the old title rises 10 px and fades while the new one rises in (spring, critical).
+const TITLE_SECONDS: f32 = 0.55;
+const RISE: f32 = 10.0;
+/// The lyric line on the bar: at most 360 px; a line change is a 0.3 s linear rise.
+const LYRIC_MAX: f32 = 360.0;
+const LYRIC_SECONDS: f32 = 0.3;
+const LYRIC_TIMER: usize = 5;
 
 type Callback = RefCell<Option<Box<dyn FnMut()>>>;
 
@@ -101,6 +123,11 @@ enum Hit {
     /// Wi-Fi, volume and battery: one pill.
     Status,
     Clock,
+    /// Cover and title: opens the player.
+    Media,
+    MediaToggle,
+    /// The current lyric line: opens the lyrics.
+    Lyrics,
 }
 
 struct Bar {
@@ -145,6 +172,16 @@ struct Bar {
     panel_origin: Option<Hit>,
     /// Where the taskbar state is saved while we keep it hidden (None: leave the taskbar alone).
     taskbar_file: Option<PathBuf>,
+    /// The decoded cover for the snapshot's bytes (the same Arc means the same cover).
+    cover: Option<(Arc<Vec<u8>>, Option<ID2D1Bitmap>)>,
+    /// The previous song's title and its width while the new one rises in (`title_in` 0 -> 1).
+    title_old: Option<(String, f32)>,
+    title_in: Spring,
+    /// The lyric line shown: song key, line index, text.
+    lyric: Option<(String, usize, String)>,
+    /// The line leaving and when the change began.
+    lyric_old: Option<String>,
+    lyric_since: Option<Instant>,
 }
 
 thread_local! {
@@ -257,6 +294,11 @@ fn render(hwnd: HWND, bar: &mut Bar) {
         right = r.0 - ITEM_GAP * s;
     }
 
+    if let Some(m) = bar.snap.media.clone() {
+        right = media_item(bar, &m, right, fg);
+    }
+    right = lyric_item(bar, right, fg);
+
     // Pinned tray icons, in the order the apps added them; the arrow before them opens the rest.
     let shown: Vec<usize> = (0..bar.tray.len()).filter(|&i| shows(&bar.tray[i])).collect();
     let visible: Vec<usize> = shown.iter().copied().filter(|&i| is_pinned(&bar.tray_pins.pinned, &bar.tray_keys[i])).collect();
@@ -287,6 +329,133 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     c.text(&bar.label, Font::Text, x, (limit * s).min(room), fg, 0.95);
     let (px, py) = if bar.opacity.value <= 0.0 { (OFFSCREEN, OFFSCREEN) } else { (bar.monitor.left, bar.top) };
     let _ = c.present(hwnd, px, py, bar.opacity.value);
+}
+
+/// The media title text and its width on the bar.
+fn media_text(c: &mut Canvas, m: &Media, s: f32) -> (String, f32) {
+    let short = c.measure(&m.title, Font::Title) < TITLE_SHORT * s;
+    let text = bar_title(&m.title, &m.artist, short);
+    let w = c.measure(&text, Font::Title).clamp(TITLE_MIN * s, TITLE_MAX * s);
+    (text, w)
+}
+
+/// The cover as a bitmap of the bar's canvas, decoded once per cover.
+fn cover_bitmap(bar: &mut Bar, m: &Media) -> Option<ID2D1Bitmap> {
+    let bytes = m.cover.as_ref()?;
+    if !matches!(&bar.cover, Some((b, _)) if Arc::ptr_eq(b, bytes)) {
+        let bitmap = cover::decode(bytes).and_then(|c| bar.canvas.bitmap(c.width, c.height, &c.bgra));
+        bar.cover = Some((bytes.clone(), bitmap));
+    }
+    bar.cover.as_ref()?.1.clone()
+}
+
+/// Play/pause, then cover and title, right to left; returns the new right edge.
+fn media_item(bar: &mut Bar, m: &Media, right: f32, fg: Rgb) -> f32 {
+    let (s, h, pad) = (bar.scale, bar.height as f32, PILL_PAD * bar.scale);
+    let glyph = if m.playing { PAUSE_GLYPH } else { PLAY_GLYPH };
+    let gw = bar.canvas.measure(glyph, Font::Icon);
+    let r = (right - gw - 2.0 * pad, right);
+    begin_item(bar, &Hit::MediaToggle, r, fg);
+    bar.canvas.text(glyph, Font::Icon, r.0 + pad, gw + 1.0, fg, if m.can_toggle { 0.92 } else { 0.4 });
+    end_item(bar, r, Hit::MediaToggle);
+    let right = r.0 - ITEM_GAP * s;
+
+    let (text, tw) = media_text(&mut bar.canvas, m, s);
+    let p = bar.title_in.value.clamp(0.0, 1.0);
+    let old = bar.title_old.clone();
+    let w = old.as_ref().map_or(tw, |(_, ow)| ow + (tw - ow) * p);
+    let (cover, inset, gap) = (COVER * s, COVER_INSET * s, TITLE_GAP * s);
+    let r = (right - inset - cover - gap - w - pad, right);
+    begin_item(bar, &Hit::Media, r, fg);
+    let (cx, cy) = ((r.0 + inset).round(), ((h - cover) / 2.0).round());
+    match cover_bitmap(bar, m) {
+        Some(b) => bar.canvas.image_rounded(&b, (cx, cy, cx + cover, cy + cover), COVER_RADIUS * s, 1.0),
+        None => bar.canvas.rounded((cx, cy, cx + cover, cy + cover), COVER_RADIUS * s, fg, 0.18, None),
+    }
+    let tx = cx + cover + gap;
+    bar.canvas.clip((tx, 0.0, tx + w, h));
+    if let Some((o, ow)) = &old {
+        bar.canvas.text_at(o, Font::Title, tx, -RISE * s * p, *ow, fg, 0.92 * (1.0 - p));
+    }
+    bar.canvas.text_at(&text, Font::Title, tx, RISE * s * (1.0 - p), tw, fg, 0.92 * p);
+    bar.canvas.unclip();
+    end_item(bar, r, Hit::Media);
+    r.0 - ITEM_GAP * s
+}
+
+/// The current lyric line (and the one leaving), centred; returns the new right edge.
+fn lyric_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
+    let (s, h, pad) = (bar.scale, bar.height as f32, PILL_PAD * bar.scale);
+    let t = bar.lyric_since.map_or(1.0, |at| (at.elapsed().as_secs_f32() / LYRIC_SECONDS).min(1.0));
+    let new = bar.lyric.as_ref().map(|l| l.2.clone()).filter(|l| !l.is_empty());
+    let old = bar.lyric_old.clone().filter(|_| t < 1.0);
+    if new.is_none() && old.is_none() {
+        return right;
+    }
+    let max = LYRIC_MAX * s;
+    let mut width = |l: &Option<String>| l.as_ref().map_or(0.0, |l| bar.canvas.measure(l, Font::Text).min(max) + 1.0);
+    let (nw, ow) = (width(&new), width(&old));
+    let w = if old.is_some() { ow + (nw - ow) * t } else { nw };
+    let r = (right - w - 2.0 * pad, right);
+    begin_item(bar, &Hit::Lyrics, r, fg);
+    let (x0, x1) = (r.0 + pad, r.1 - pad);
+    bar.canvas.clip((x0, 0.0, x1, h));
+    if let Some(o) = &old {
+        let dy = -RISE * s * t;
+        bar.canvas.centered(o, Font::Text, (x0, dy, x1, h + dy), fg, 0.95 * (1.0 - t));
+    }
+    if let Some(n) = &new {
+        let dy = RISE * s * (1.0 - t);
+        bar.canvas.centered(n, Font::Text, (x0, dy, x1, h + dy), fg, 0.95 * t);
+    }
+    bar.canvas.unclip();
+    end_item(bar, r, Hit::Lyrics);
+    r.0 - ITEM_GAP * s
+}
+
+/// The playing song with synced lyrics, while it plays.
+fn synced(snap: &Snapshot) -> Option<(&Media, &Found)> {
+    let m = snap.media.as_ref().filter(|m| m.playing)?;
+    match &snap.lyrics {
+        (k, LyricsState::Found(f)) if *k == m.key && f.synced => Some((m, f)),
+        _ => None,
+    }
+}
+
+/// Moves the bar's lyric line on when it changed and sets the one-shot timer for the next one.
+fn lyric_tick(hwnd: HWND) {
+    let Some((changed, wait)) = with_bar(|bar| {
+        let (line, wait) = match synced(&bar.snap) {
+            Some((m, f)) => {
+                let now = position_now(m.position, m.updated.elapsed().as_secs_f64(), m.playing, m.duration);
+                (current(&f.lines, now).map(|i| (m.key.clone(), i, f.lines[i].text.clone())), until_next(&f.lines, now))
+            }
+            None => (None, None),
+        };
+        let changed = bar.lyric != line;
+        if changed {
+            bar.lyric_old = bar.lyric.take().map(|l| l.2).filter(|t| !t.is_empty());
+            bar.lyric_since = Some(Instant::now());
+            bar.lyric = line;
+        }
+        (changed, wait)
+    }) else {
+        return;
+    };
+    if changed {
+        start_animation(hwnd);
+    }
+    // SAFETY: (re)arms or stops a timer on our own window.
+    unsafe {
+        match wait {
+            Some(secs) => {
+                SetTimer(hwnd, LYRIC_TIMER, lyric_timer_ms(secs), None);
+            }
+            None => {
+                let _ = KillTimer(hwnd, LYRIC_TIMER);
+            }
+        }
+    }
 }
 
 /// Draws `hit`'s pill over `r` (x from, x to) and squishes what follows while it is pressed.
@@ -444,6 +613,20 @@ fn animate(hwnd: HWND) {
             moving |= m;
             m || lit
         });
+        if bar.title_old.is_some() || bar.title_in.value < 1.0 {
+            if settle(&mut bar.title_in, 1.0, TITLE_SECONDS, dt) {
+                moving = true;
+            } else {
+                bar.title_old = None;
+            }
+        }
+        if let Some(at) = bar.lyric_since {
+            if at.elapsed().as_secs_f32() < LYRIC_SECONDS {
+                moving = true;
+            } else {
+                (bar.lyric_since, bar.lyric_old) = (None, None);
+            }
+        }
         if let Some((_, down, up)) = &bar.press {
             let (_, going) = press_amount(down.elapsed().as_secs_f32(), up.map(|u| u.elapsed().as_secs_f32()));
             if going {
@@ -533,6 +716,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             animate(hwnd);
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == LYRIC_TIMER => {
+            lyric_tick(hwnd);
+            LRESULT(0)
+        }
         MSG_FOREGROUND => {
             scene::forget_color();
             if refresh_label() {
@@ -592,9 +779,20 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         MSG_SYSTEM => {
             let changed = with_bar(|bar| {
                 let snap = bar.system.as_ref().map(System::latest).unwrap_or_default();
-                (std::mem::replace(&mut bar.snap, snap.clone()) != snap).then_some(snap)
+                let new_song = snap.media.as_ref().filter(|m| bar.snap.media.as_ref().map(|o| &o.key) != Some(&m.key)).is_some();
+                if new_song {
+                    // The old title (if any) leaves upward while the new one rises in.
+                    let s = bar.scale;
+                    bar.title_old = bar.snap.media.clone().map(|o| media_text(&mut bar.canvas, &o, s));
+                    bar.title_in = Spring { value: 0.0, velocity: 0.0 };
+                }
+                (std::mem::replace(&mut bar.snap, snap.clone()) != snap).then_some((snap, new_song))
             });
-            if let Some(Some(snap)) = changed {
+            if let Some(Some((snap, new_song))) = changed {
+                if new_song {
+                    start_animation(hwnd);
+                }
+                lyric_tick(hwnd);
                 redraw(hwnd);
                 control_panel::update(snap);
             }
@@ -685,6 +883,12 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         Target::Panel(hit, slot, bar.top as f32 + h, (left, bar.monitor.right as f32), s, bar.snap.clone())
                     }
                     Some((_, _, Hit::Clock)) => Target::Clock,
+                    Some((_, _, Hit::MediaToggle)) if !right => {
+                        bar.system.as_ref().map(|s| s.send(system::Command::MediaToggle));
+                        Target::Nothing
+                    }
+                    // shortcut: the player and lyrics panel comes in the next task.
+                    Some((_, _, Hit::Media | Hit::MediaToggle | Hit::Lyrics)) => Target::Nothing,
                     None => Target::Nothing,
                 }
             });
@@ -838,6 +1042,12 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             battery_percent: settings.battery_percent,
             panel_origin: None,
             taskbar_file: taskbar_file.clone(),
+            cover: None,
+            title_old: None,
+            title_in: Spring { value: 1.0, velocity: 0.0 },
+            lyric: None,
+            lyric_old: None,
+            lyric_since: None,
         })
     });
     appbar::register(hwnd, MSG_APPBAR);

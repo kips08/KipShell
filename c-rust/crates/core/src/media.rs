@@ -1,5 +1,7 @@
 //! Media timing and text for the bar and the media panel (values from the mod's media group).
 
+use crate::bar::Rgb;
+
 /// Where playback is now: the last reported `position` plus the time since, while playing.
 /// A report older than an hour (or from the future) is not extrapolated. Clamped to the track.
 pub fn position_now(position: f64, updated_ago: f64, playing: bool, duration: f64) -> f64 {
@@ -34,9 +36,38 @@ pub fn app_name(aumid: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
+/// The cover's average colour with its brightest channel lifted to full: the panel's tint.
+pub fn tint(r: u8, g: u8, b: u8) -> Rgb {
+    let max = r.max(g).max(b) as u32;
+    if max == 0 {
+        return Rgb(255, 255, 255);
+    }
+    let lift = |v: u8| (v as u32 * 255 / max) as u8;
+    Rgb(lift(r), lift(g), lift(b))
+}
+
+/// The one-shot lyric timer: just after the next line is due, at least 30 ms, at most 2 s.
+pub fn lyric_timer_ms(until_next: f64) -> u32 {
+    (until_next * 1000.0 + 30.0).clamp(30.0, 2000.0) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tint_lifts_the_brightest_channel_to_full() {
+        assert_eq!(tint(100, 50, 20), Rgb(255, 127, 51));
+        assert_eq!(tint(0, 0, 0), Rgb(255, 255, 255));
+    }
+
+    #[test]
+    fn lyric_timer_waits_just_past_the_line_within_bounds() {
+        assert_eq!(lyric_timer_ms(1.0), 1030);
+        assert_eq!(lyric_timer_ms(0.0), 30);
+        assert_eq!(lyric_timer_ms(-1.0), 30);
+        assert_eq!(lyric_timer_ms(10.0), 2000);
+    }
 
     #[test]
     fn app_name_reads_a_name_from_the_app_id() {
