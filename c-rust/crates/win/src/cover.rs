@@ -54,3 +54,31 @@ pub fn decode(bytes: &[u8]) -> Option<Cover> {
         Some(Cover { width, height, bgra, tint: tint(straight(px[2]), straight(px[1]), straight(px[0])) })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+
+    /// A 4×2 PNG: left half (200, 100, 50), right half (100, 50, 25).
+    const PNG: &[u8] = &[137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 2, 0, 0, 0, 240, 202, 234, 52, 0, 0, 0, 24, 73, 68, 65, 84, 120, 156, 99, 56, 145, 98, 116, 34, 197, 40, 197, 72, 50, 197, 72, 146, 1, 153, 3, 0, 118, 118, 8, 53, 50, 39, 173, 92, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130];
+
+    #[test]
+    fn decode_keeps_the_size_and_tints_with_the_lifted_average() {
+        // SAFETY: COM for WIC on this test thread.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let c = decode(PNG).expect("decodes");
+        assert_eq!((c.width, c.height, c.bgra.len()), (4, 2, 32));
+        assert_eq!(&c.bgra[..4], &[50, 100, 200, 255]);
+        let Rgb(r, g, b) = c.tint;
+        assert_eq!(r, 255);
+        assert!((126..=128).contains(&g) && (62..=65).contains(&b), "tint {:?}", c.tint);
+    }
+
+    #[test]
+    fn decode_rejects_bytes_that_are_not_an_image() {
+        // SAFETY: COM for WIC on this test thread.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        assert!(decode(b"not an image").is_none());
+    }
+}

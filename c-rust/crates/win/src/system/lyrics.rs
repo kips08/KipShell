@@ -15,9 +15,14 @@ const MAX_BYTES: usize = 512 * 1024;
 const CACHE: usize = 12;
 const RETRY: Duration = Duration::from_secs(60);
 
+/// No usable answer now, but maybe later: offline, rate-limited (429) or a server error (5xx).
+fn retryable(r: &Result<String, HttpError>) -> bool {
+    matches!(r, Err(HttpError::Network)) || matches!(r, Err(HttpError::Status(s)) if *s == 429 || *s >= 500)
+}
+
 /// Ok(None): LRCLIB has nothing for this song. Err: no answer at all (try again later).
 fn lookup(a: &Ask) -> Result<Option<Found>, HttpError> {
-    let network = |r: &Result<String, HttpError>| matches!(r, Err(HttpError::Network));
+    let network = retryable;
     if a.duration > 0.0 {
         let r = get(&get_url(&a.title, &a.artist, a.duration), 2000, MAX_BYTES);
         if network(&r) {
@@ -97,5 +102,19 @@ pub fn run(shared: &Shared, rx: &Receiver<Ask>) {
                 retry = Some((ask, Instant::now() + RETRY));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_rate_limits_and_server_errors_are_retried_but_not_found_is_final() {
+        assert!(retryable(&Err(HttpError::Network)));
+        assert!(retryable(&Err(HttpError::Status(429))));
+        assert!(retryable(&Err(HttpError::Status(503))));
+        assert!(!retryable(&Err(HttpError::Status(404))));
+        assert!(!retryable(&Ok(String::new())));
     }
 }

@@ -16,15 +16,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::core::{w, HSTRING, PCWSTR};
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
-use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
-    ShowWindow, SW_HIDE, SW_SHOWNA, SW_SHOWNORMAL, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
+    ShowWindow, SW_HIDE, SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -503,19 +502,18 @@ fn tick(p: &mut Panel) {
     }
 }
 
-/// Brings the player app forward (no error box when Windows doesn't know the id).
+/// Brings the player forward: its own window when one matches the session's app id (by window
+/// app id or exe name), else the app through Explorer. We run elevated, so never launched from
+/// here: the app would inherit the admin token.
 fn activate(aumid: &str) {
-    let file = HSTRING::from(format!("shell:AppsFolder\\{aumid}"));
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_FLAG_NO_UI,
-        lpVerb: w!("open"),
-        lpFile: PCWSTR(file.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    // SAFETY: `info` and the string it points to live for the call.
-    let _ = unsafe { ShellExecuteExW(&mut info) };
+    let exe_name = |path: &str| path.rsplit(['\\', '/']).next().unwrap_or("").to_owned();
+    let window = crate::apps::windows()
+        .into_iter()
+        .find(|w| w.app_id.eq_ignore_ascii_case(aumid) || exe_name(&w.exe).eq_ignore_ascii_case(aumid));
+    match window {
+        Some(w) => crate::apps::focus(w.hwnd),
+        None => crate::apps::open_path(&format!("shell:AppsFolder\\{aumid}")),
+    }
 }
 
 /// Acts on a click; returns an app id to bring forward once the borrow is released.

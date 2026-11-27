@@ -30,7 +30,9 @@ pub fn bar_title(title: &str, artist: &str, short: bool) -> String {
 /// `Spotify.exe` → `Spotify`, `Microsoft.ZuneMusic_8w…!Microsoft.ZuneMusic` → `ZuneMusic`.
 pub fn app_name(aumid: &str) -> String {
     let s = aumid.rsplit(['!', '\\', '/']).next().unwrap_or("");
-    let s = if s.len() > 4 && s[s.len() - 4..].eq_ignore_ascii_case(".exe") { &s[..s.len() - 4] } else { s };
+    // `get` (not slicing): the last 4 bytes may split a character in a non-ASCII id.
+    let exe = s.len() > 4 && s.get(s.len() - 4..).is_some_and(|e| e.eq_ignore_ascii_case(".exe"));
+    let s = if exe { &s[..s.len() - 4] } else { s };
     let s = s.rsplit('.').next().unwrap_or("");
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
@@ -76,6 +78,8 @@ mod tests {
         assert_eq!(app_name("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"), "ZuneMusic");
         assert_eq!(app_name(r"C:\Program Files\VLC\vlc.exe"), "Vlc");
         assert_eq!(app_name(""), "");
+        assert_eq!(app_name("QQ音乐"), "QQ音乐");
+        assert_eq!(app_name("音乐.exe"), "音乐");
     }
 
     #[test]

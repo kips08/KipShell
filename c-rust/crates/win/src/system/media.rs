@@ -22,6 +22,8 @@ use windows::Storage::Streams::{DataReader, InputStreamOptions};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
+/// A player that never stops sending events still gets read this often.
+const DEBOUNCE_MAX: Duration = Duration::from_millis(500);
 /// Covers arrive late in some players (Spotify); keep asking this long after a song change.
 const COVER_WINDOW: Duration = Duration::from_secs(6);
 const COVER_MAX: u32 = 8 * 1024 * 1024;
@@ -186,6 +188,34 @@ impl Drop for Watched {
     }
 }
 
+/// Waits for 150 ms without a wake-up, at most `DEBOUNCE_MAX` after the first one. Returns the
+/// commands that came meanwhile, or None when the channel closed.
+fn settle_wakes(rx: &Receiver<Msg>) -> Option<Vec<Command>> {
+    let deadline = Instant::now() + DEBOUNCE_MAX;
+    let mut cmds = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Some(cmds);
+        }
+        match rx.recv_timeout(DEBOUNCE.min(left)) {
+            Ok(Msg::Wake) => {}
+            Ok(Msg::Command(c)) => cmds.push(c),
+            Err(RecvTimeoutError::Timeout) => return Some(cmds),
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+/// The manager's CurrentSessionChanged registration, removed also when the thread unwinds.
+struct SessionChanged(Manager, EventRegistrationToken);
+
+impl Drop for SessionChanged {
+    fn drop(&mut self) {
+        let _ = self.0.RemoveCurrentSessionChanged(self.1);
+    }
+}
+
 /// The media thread's body; returns when stopped or replaced by a newer generation.
 pub fn run(shared: &Shared, rx: &Receiver<Msg>, wake: &Sender<Msg>, generation: u64, lyrics: &Sender<Ask>) {
     let slot = &shared.media;
@@ -204,7 +234,12 @@ pub fn run(shared: &Shared, rx: &Receiver<Msg>, wake: &Sender<Msg>, generation: 
         beat();
     };
     let w = wake.clone();
-    let changed = manager.CurrentSessionChanged(&TypedEventHandler::new(move |_, _| { let _ = w.send(Msg::Wake); Ok(()) })).ok();
+    let _changed = manager
+        .CurrentSessionChanged(&TypedEventHandler::new(move |_, _| { let _ = w.send(Msg::Wake); Ok(()) }))
+        .ok()
+        .map(|t| SessionChanged(manager.clone(), t));
+    // Only the current generation writes: a replaced thread that wakes from a hang must not.
+    let publish = |m: Option<Media>| shared.update(|s| if slot.generation.load(Ordering::SeqCst) == generation { s.media = m });
 
     let mut watched: Option<Watched> = None;
     let mut last: Option<Media> = None;
@@ -218,17 +253,12 @@ pub fn run(shared: &Shared, rx: &Receiver<Msg>, wake: &Sender<Msg>, generation: 
         let busy = ask.is_some() || gone_at.is_some() || (cover.is_none() && Instant::now() < cover_until);
         match rx.recv_timeout(if busy { Duration::from_millis(250) } else { Duration::from_secs(1) }) {
             Ok(Msg::Wake) => {
-                // Debounce: wait for a quiet 150 ms (players fire bursts of events).
-                loop {
-                    match rx.recv_timeout(DEBOUNCE) {
-                        Ok(Msg::Wake) => continue,
-                        Ok(Msg::Command(c)) => {
-                            if let Some(w) = &watched {
-                                command(&w.session, c);
-                            }
-                        }
-                        Err(RecvTimeoutError::Timeout) => break,
-                        Err(RecvTimeoutError::Disconnected) => return,
+                // Debounce: players fire bursts of events.
+                let Some(cmds) = settle_wakes(rx) else { return };
+                for c in cmds {
+                    if let Some(w) = &watched {
+                        command(&w.session, c);
+                        beat();
                     }
                 }
                 read_now = true;
@@ -236,6 +266,7 @@ pub fn run(shared: &Shared, rx: &Receiver<Msg>, wake: &Sender<Msg>, generation: 
             Ok(Msg::Command(c)) => {
                 if let Some(w) = &watched {
                     command(&w.session, c);
+                    beat();
                 }
                 read_now = true;
             }
@@ -277,7 +308,7 @@ pub fn run(shared: &Shared, rx: &Receiver<Msg>, wake: &Sender<Msg>, generation: 
                     shown_since.get_or_insert_with(Instant::now);
                     gone_at = None;
                     last = Some(m.clone());
-                    shared.update(|s| s.media = Some(m));
+                    publish(Some(m));
                 }
                 None => {
                     if last.is_some() {
@@ -286,7 +317,7 @@ pub fn run(shared: &Shared, rx: &Receiver<Msg>, wake: &Sender<Msg>, generation: 
                         if Instant::now() >= (gone + LINGER).max(shown + MIN_SHOWN) {
                             (last, shown_since, gone_at) = (None, None, None);
                             cover_key.clear();
-                            shared.update(|s| s.media = None);
+                            publish(None);
                         } else {
                             read_now = true;
                         }
@@ -303,7 +334,26 @@ pub fn run(shared: &Shared, rx: &Receiver<Msg>, wake: &Sender<Msg>, generation: 
         }
     }
     drop(watched);
-    if let Some(t) = changed {
-        let _ = manager.RemoveCurrentSessionChanged(t);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn a_flood_of_wakes_is_cut_off_and_commands_are_kept() {
+        let (tx, rx) = channel();
+        let flood = std::thread::spawn(move || {
+            for i in 0..60 {
+                let _ = tx.send(if i == 3 { Msg::Command(Command::MediaNext) } else { Msg::Wake });
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let start = Instant::now();
+        let cmds = settle_wakes(&rx).expect("channel open");
+        assert!(start.elapsed() < Duration::from_millis(800), "took {:?}", start.elapsed());
+        assert_eq!(cmds, vec![Command::MediaNext]);
+        flood.join().unwrap();
     }
 }

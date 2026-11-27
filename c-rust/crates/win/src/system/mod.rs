@@ -167,8 +167,10 @@ fn wait_async<T: windows::core::RuntimeType>(op: windows::Foundation::IAsyncOper
     op.GetResults().ok()
 }
 
-/// A media thread that has not beaten for this long is replaced.
+/// A media thread that has not beaten for this long is replaced; the wait doubles after each
+/// replacement (up to `MEDIA_STALL_MAX_MS`) so a wedged GSMTC doesn't pile up threads.
 const MEDIA_STALL_MS: u64 = 10_000;
+const MEDIA_STALL_MAX_MS: u64 = 10 * 60_000;
 
 /// Starts a media thread of a new generation with its own channel; an older one quits when it wakes.
 fn start_media(shared: &Shared, lyrics: Sender<media::Ask>) {
@@ -182,11 +184,13 @@ fn start_media(shared: &Shared, lyrics: Sender<media::Ask>) {
 }
 
 fn media_watchdog(shared: &Shared, lyrics: &Sender<media::Ask>) {
+    let mut limit = MEDIA_STALL_MS;
     while !shared.stopped() {
         std::thread::sleep(Duration::from_secs(2));
-        if shared.millis().saturating_sub(shared.media.beat.load(Ordering::SeqCst)) > MEDIA_STALL_MS {
+        if shared.millis().saturating_sub(shared.media.beat.load(Ordering::SeqCst)) > limit {
             eprintln!("system: media thread stalled, starting a new one");
             start_media(shared, lyrics.clone());
+            limit = (limit * 2).min(MEDIA_STALL_MAX_MS);
         }
     }
 }
