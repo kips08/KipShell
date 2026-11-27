@@ -92,29 +92,6 @@ pub fn app_label(name: &str, title: &str) -> String {
     }
 }
 
-/// Damped spring for fades (the mod's appear/disappear, omega = 8 / seconds).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Spring {
-    pub value: f32,
-    pub velocity: f32,
-}
-
-impl Spring {
-    /// Advances by `dt` seconds; returns false once settled (value is then exactly `target`).
-    pub fn step(&mut self, target: f32, seconds: f32, damping: f32, dt: f32) -> bool {
-        let omega = 8.0 / seconds;
-        let accel = omega * omega * (target - self.value) - 2.0 * damping * omega * self.velocity;
-        self.velocity += accel * dt;
-        self.value += self.velocity * dt;
-        if (target - self.value).abs() < 0.001 && self.velocity.abs() < 0.001 {
-            self.value = target;
-            self.velocity = 0.0;
-            return false;
-        }
-        true
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -192,16 +169,5 @@ mod tests {
     fn app_label_drops_a_title_equal_to_the_name() {
         assert_eq!(app_label("Notepad", "Notepad"), "Notepad");
         assert_eq!(app_label("Notepad", ""), "Notepad");
-    }
-
-    #[test]
-    fn spring_reaches_its_target_and_stops() {
-        let mut s = Spring { value: 0.0, velocity: 0.0 };
-        let mut moving = true;
-        for _ in 0..200 {
-            moving = s.step(1.0, 1.25, 0.62, 1.0 / 60.0);
-        }
-        assert_eq!(s.value, 1.0);
-        assert!(!moving);
     }
 }

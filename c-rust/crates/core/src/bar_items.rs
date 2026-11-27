@@ -27,7 +27,35 @@ pub const DEFAULT_ITEMS: [ItemId; 10] = [
     ItemId::Clock,
 ];
 
+/// The popover page an item opens (the win crate maps it to its own page ids).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PageKind {
+    Wifi,
+    Sound,
+    Battery,
+    Usage,
+    Weather,
+    Control,
+    Player,
+    Lyrics,
+}
+
 impl ItemId {
+    /// None for items that act on click instead (clock, tray).
+    pub fn page(self) -> Option<PageKind> {
+        Some(match self {
+            ItemId::Wifi => PageKind::Wifi,
+            ItemId::Volume => PageKind::Sound,
+            ItemId::Battery => PageKind::Battery,
+            ItemId::Usage => PageKind::Usage,
+            ItemId::Weather => PageKind::Weather,
+            ItemId::ControlCenter => PageKind::Control,
+            ItemId::Media => PageKind::Player,
+            ItemId::Lyrics => PageKind::Lyrics,
+            ItemId::Tray | ItemId::Clock => return None,
+        })
+    }
+
     pub fn parse(id: &str) -> Option<ItemId> {
         Some(match id {
             "tray" => ItemId::Tray,
@@ -89,6 +117,15 @@ mod tests {
         let got = items(Some(&list(&["weather", "usage", "clock"])), false, false);
         assert_eq!(got, vec![Clock]);
         assert!(!items(None, false, true).contains(&Weather));
+    }
+
+    #[test]
+    fn clock_tray_have_no_page() {
+        assert_eq!(Clock.page(), None);
+        assert_eq!(Tray.page(), None);
+        assert_eq!(Volume.page(), Some(PageKind::Sound));
+        assert_eq!(Lyrics.page(), Some(PageKind::Lyrics));
+        assert_eq!(ControlCenter.page(), Some(PageKind::Control));
     }
 
     #[test]

@@ -9,7 +9,8 @@ use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
 use crate::icons::Icons;
 use crate::system::{self, LyricsState, Media, Snapshot, System, WeatherState};
 use crate::{appbar, clock, cover, dock_window, popover, power, scene, taskbar, tray_host, tray_overflow};
-use island_core::motion::{press_amount, press_scale, settle, HOVER_SECONDS};
+use island_core::bar_items::{items as bar_items, ItemId, PageKind};
+use island_core::motion::{ease_out_cubic, linear, Tween, APPEAR, DISAPPEAR, HOVER_ALPHA, HOVER_FADE, PRESS_ALPHA, TEXT_CHANGE};
 use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
 use island_core::tray_pins::{decode_mod_list, is_pinned, tray_key, TrayPins};
 use island_core::lyrics::{current, until_next, Found};
@@ -21,7 +22,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use island_core::tray_protocol::TrayIconData;
 use std::path::PathBuf;
-use island_core::bar::{app_label, look, text_color, Fill, Look, Rgb, Spring};
+use island_core::bar::{app_label, look, text_color, Fill, Look, Rgb};
 use island_core::settings::Settings;
 use std::cell::{Cell, RefCell};
 use windows::core::{w, PCWSTR};
@@ -49,9 +50,6 @@ const SPACING: f32 = 6.0;
 const LOGO: f32 = 13.0;
 const LABEL_MAX: f32 = 280.0;
 const LABEL_MAX_NAME_ONLY: f32 = 140.0;
-const APPEAR_SECONDS: f32 = 1.25;
-const DISAPPEAR_SECONDS: f32 = 0.95;
-const DAMPING: f32 = 0.62;
 
 const CHECK_TIMER: usize = 1;
 const CHECK_MS: u32 = 120;
@@ -75,21 +73,21 @@ const NIS_HIDDEN: u32 = 0x1;
 const MSG_SYSTEM: u32 = WM_APP + 5;
 /// Not in the windows crate's WindowsAndMessaging module.
 const WM_MOUSELEAVE: u32 = 0x02A3;
-/// The control panel finished closing.
-const MSG_PANEL_CLOSED: u32 = WM_APP + 6;
-/// The media panel finished closing.
-const MSG_MEDIA_CLOSED: u32 = WM_APP + 7;
-// Hover pill from the mod's menubar: 20 px tall, fully rounded, foreground at 16 %.
-const PILL_HEIGHT: f32 = 20.0;
-const PILL_ALPHA: f32 = 0.16;
+/// The popover started closing.
+const MSG_POPOVER_CLOSED: u32 = WM_APP + 6;
+// macOS menu bar hover: a 22 px rounded rectangle (radius 5) under the item.
+const PILL_HEIGHT: f32 = 22.0;
+const PILL_RADIUS: f32 = 5.0;
 /// Room between an item's content and its pill edge.
 const PILL_PAD: f32 = 6.0;
 /// Gap between neighbouring pills so two lit pills never merge.
 const ITEM_GAP: f32 = 2.0;
 /// Each CPU/RAM column.
 const USAGE_SLOT: f32 = 34.0;
-/// Between the glyphs of the status group.
+/// Between the battery glyph and its percent.
 const STATUS_GAP: f32 = 5.0;
+/// Segoe Fluent Icons: the Control Center button.
+const CONTROL_GLYPH: &str = "\u{E9E9}";
 /// Segoe Fluent Icons chevron-down: opens the grid of every tray icon.
 const CHEVRON_GLYPH: &str = "\u{E70D}";
 // The media item, from the mod's media group: 15 px cover with radius 4, title 60..150 px
@@ -103,12 +101,10 @@ const TITLE_MAX: f32 = 150.0;
 const TITLE_SHORT: f32 = 90.0;
 const PLAY_GLYPH: &str = "\u{E768}";
 const PAUSE_GLYPH: &str = "\u{E769}";
-/// Song change: the old title rises 10 px and fades while the new one rises in (spring, critical).
-const TITLE_SECONDS: f32 = 0.55;
+/// Song or lyric change: the old text rises 10 px and fades while the new one rises in (TEXT_CHANGE, ease-out).
 const RISE: f32 = 10.0;
-/// The lyric line on the bar: at most 360 px; a line change is a 0.3 s linear rise.
+/// The lyric line on the bar: at most 360 px.
 const LYRIC_MAX: f32 = 360.0;
-const LYRIC_SECONDS: f32 = 0.3;
 const LYRIC_TIMER: usize = 5;
 
 type Callback = RefCell<Option<Box<dyn FnMut()>>>;
@@ -122,8 +118,10 @@ enum Hit {
     Tray(String),
     Weather,
     Usage,
-    /// Wi-Fi, volume and battery: one pill.
-    Status,
+    Wifi,
+    Volume,
+    Battery,
+    ControlCenter,
     Clock,
     /// Cover and title: opens the player.
     Media,
@@ -140,7 +138,7 @@ struct Bar {
     look: Look,
     /// The fill last shown; kept while fading out so the bar doesn't turn clear mid-fade.
     fill: Fill,
-    opacity: Spring,
+    opacity: Tween,
     reserved: i32,
     /// Where Explorer put our strip (below any other top appbar).
     top: i32,
@@ -163,12 +161,13 @@ struct Bar {
     /// TrackMouseEvent is armed (WM_MOUSELEAVE will come).
     tracking: bool,
     /// Each lit (or fading) pill's brightness 0..1.
-    pills: HashMap<Hit, Spring>,
-    /// The pressed item, when it went down and when it was let go.
-    press: Option<(Hit, Instant, Option<Instant>)>,
+    pills: HashMap<Hit, Tween>,
+    /// The item held down (drawn pressed while the cursor stays on it).
+    press: Option<Hit>,
     snap: Snapshot,
     system: Option<System>,
-    show_usage: bool,
+    /// The right-side items, left to right (`bar.items`).
+    order: Vec<ItemId>,
     battery_percent: bool,
     /// The item whose control panel is open (kept lit).
     panel_origin: Option<Hit>,
@@ -178,7 +177,7 @@ struct Bar {
     cover: Option<(Arc<Vec<u8>>, Option<ID2D1Bitmap>)>,
     /// The previous song's title and its width while the new one rises in (`title_in` 0 -> 1).
     title_old: Option<(String, f32)>,
-    title_in: Spring,
+    title_in: Tween,
     /// The lyric line shown: song key, line index, text.
     lyric: Option<(String, usize, String)>,
     /// The line leaving and when the change began.
@@ -248,61 +247,112 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     end_item(bar, (0.0, logo.1), Hit::Logo);
     let x = logo_x + LOGO * s + 10.0 * s;
 
-    // Right side, right to left: clock, status, CPU/RAM, weather, pinned tray icons, arrow.
+    // Right side, right to left, in `bar.items` order; an item with nothing to show takes no room.
     let mut right = w - PADDING * s + pad;
-    let clock_w = bar.canvas.measure(&bar.clock, Font::Text);
-    let r = (right - clock_w - 2.0 * pad, right);
-    begin_item(bar, &Hit::Clock, r, fg);
-    bar.canvas.text(&bar.clock, Font::Text, r.0 + pad, clock_w + 1.0, fg, 0.95);
-    end_item(bar, r, Hit::Clock);
-    right = r.0 - ITEM_GAP * s;
+    for id in bar.order.clone().into_iter().rev() {
+        right = draw_item(bar, id, right, fg);
+    }
+    let left_end = right + ITEM_GAP * s;
+    let c = &mut bar.canvas;
+    let limit = if bar.label.contains(" · ") { LABEL_MAX } else { LABEL_MAX_NAME_ONLY };
+    let room = left_end - 2.0 * SPACING * s - x;
+    c.text(&bar.label, Font::Text, x, (limit * s).min(room), fg, 0.95);
+    let opacity = bar.opacity.value(Instant::now());
+    let (px, py) = if opacity <= 0.0 { (OFFSCREEN, OFFSCREEN) } else { (bar.monitor.left, bar.top) };
+    let _ = c.present(hwnd, px, py, opacity);
+}
 
-    let status = status_parts(&bar.snap, bar.battery_percent);
-    if !status.is_empty() {
-        let widths: Vec<f32> = status.iter().map(|(t, f)| bar.canvas.measure(t, *f)).collect();
-        let content = widths.iter().sum::<f32>() + STATUS_GAP * s * (status.len() - 1) as f32;
-        let r = (right - content - 2.0 * pad, right);
-        begin_item(bar, &Hit::Status, r, fg);
-        let mut gx = r.0 + pad;
-        for ((t, f), wd) in status.iter().zip(&widths) {
-            bar.canvas.text(t, *f, gx, wd + 1.0, fg, 0.95);
-            gx += wd + STATUS_GAP * s;
+/// Draws one right-side item ending at `right`; returns the next item's right edge.
+fn draw_item(bar: &mut Bar, id: ItemId, right: f32, fg: Rgb) -> f32 {
+    match id {
+        ItemId::Clock => {
+            let t = bar.clock.clone();
+            glyph_item(bar, Hit::Clock, &[(t, Font::Text)], right, fg)
         }
-        end_item(bar, r, Hit::Status);
-        right = r.0 - ITEM_GAP * s;
+        ItemId::ControlCenter => glyph_item(bar, Hit::ControlCenter, &[(CONTROL_GLYPH.to_string(), Font::Icon)], right, fg),
+        ItemId::Wifi => match &bar.snap.wifi {
+            Some(w) => {
+                let g = wifi_glyph(w.connected, w.signal).to_string();
+                glyph_item(bar, Hit::Wifi, &[(g, Font::Icon)], right, fg)
+            }
+            None => right,
+        },
+        ItemId::Volume => match bar.snap.volume {
+            Some((level, muted)) => glyph_item(bar, Hit::Volume, &[(volume_glyph(level, muted).to_string(), Font::Icon)], right, fg),
+            None => right,
+        },
+        ItemId::Battery => match bar.snap.battery {
+            Some((percent, charging)) => {
+                let mut parts = vec![(battery_glyph(percent, charging).to_string(), Font::Icon)];
+                if bar.battery_percent {
+                    parts.push((format!("{percent}%"), Font::Text));
+                }
+                glyph_item(bar, Hit::Battery, &parts, right, fg)
+            }
+            None => right,
+        },
+        ItemId::Usage => usage_item(bar, right, fg),
+        ItemId::Weather => weather_item(bar, right, fg),
+        ItemId::Media => match bar.snap.media.clone() {
+            Some(m) => media_item(bar, &m, right, fg),
+            None => right,
+        },
+        ItemId::Lyrics => lyric_item(bar, right, fg),
+        ItemId::Tray => tray_item(bar, right, fg),
     }
+}
 
-    if let (true, Some(cpu), Some(ram)) = (bar.show_usage, bar.snap.cpu, bar.snap.ram) {
-        let col = USAGE_SLOT * s;
-        let r = (right - 2.0 * col - 2.0 * pad, right);
-        begin_item(bar, &Hit::Usage, r, fg);
-        for (n, (caption, v)) in [("CPU", cpu), ("RAM", ram)].into_iter().enumerate() {
-            let x0 = r.0 + pad + n as f32 * col;
-            bar.canvas.centered(caption, Font::Small, (x0, 3.0 * s, x0 + col, 11.0 * s), fg, 0.7);
-            bar.canvas.centered(&percent_text(v), Font::Value, (x0, 10.0 * s, x0 + col, 25.0 * s), fg, 0.95);
-        }
-        end_item(bar, r, Hit::Usage);
-        right = r.0 - ITEM_GAP * s;
+/// Glyphs or text in one pill, left to right.
+fn glyph_item(bar: &mut Bar, hit: Hit, parts: &[(String, Font)], right: f32, fg: Rgb) -> f32 {
+    let (s, pad) = (bar.scale, PILL_PAD * bar.scale);
+    let widths: Vec<f32> = parts.iter().map(|(t, f)| bar.canvas.measure(t, *f)).collect();
+    let content = widths.iter().sum::<f32>() + STATUS_GAP * s * parts.len().saturating_sub(1) as f32;
+    let r = (right - content - 2.0 * pad, right);
+    begin_item(bar, &hit, r, fg);
+    let mut x = r.0 + pad;
+    for ((t, f), wd) in parts.iter().zip(&widths) {
+        bar.canvas.text(t, *f, x, wd + 1.0, fg, 0.95);
+        x += wd + STATUS_GAP * s;
     }
+    end_item(bar, r, hit);
+    r.0 - ITEM_GAP * s
+}
 
-    if let WeatherState::Ready(wx) = &bar.snap.weather {
-        let (icon, temp) = (island_core::weather::emoji(wx.code, wx.is_day), island_core::weather::degrees(wx.temp_c));
-        let (iw, tw) = (bar.canvas.measure(icon, Font::Emoji), bar.canvas.measure(&temp, Font::Text));
-        let r = (right - iw - 3.0 * s - tw - 2.0 * pad, right);
-        begin_item(bar, &Hit::Weather, r, fg);
-        bar.canvas.text(icon, Font::Emoji, r.0 + pad, iw + 1.0, fg, 1.0);
-        bar.canvas.text(&temp, Font::Text, r.0 + pad + iw + 3.0 * s, tw + 1.0, fg, 0.95);
-        end_item(bar, r, Hit::Weather);
-        right = r.0 - ITEM_GAP * s;
+fn usage_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
+    let (Some(cpu), Some(ram)) = (bar.snap.cpu, bar.snap.ram) else { return right };
+    let (s, pad) = (bar.scale, PILL_PAD * bar.scale);
+    let col = USAGE_SLOT * s;
+    let r = (right - 2.0 * col - 2.0 * pad, right);
+    begin_item(bar, &Hit::Usage, r, fg);
+    for (n, (caption, v)) in [("CPU", cpu), ("RAM", ram)].into_iter().enumerate() {
+        let x0 = r.0 + pad + n as f32 * col;
+        bar.canvas.centered(caption, Font::Small, (x0, 3.0 * s, x0 + col, 11.0 * s), fg, 0.7);
+        bar.canvas.centered(&percent_text(v), Font::Value, (x0, 10.0 * s, x0 + col, 25.0 * s), fg, 0.95);
     }
+    end_item(bar, r, Hit::Usage);
+    r.0 - ITEM_GAP * s
+}
 
-    if let Some(m) = bar.snap.media.clone() {
-        right = media_item(bar, &m, right, fg);
-    }
-    right = lyric_item(bar, right, fg);
+fn weather_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
+    let WeatherState::Ready(wx) = &bar.snap.weather else { return right };
+    let (s, pad) = (bar.scale, PILL_PAD * bar.scale);
+    let (icon, temp) = (island_core::weather::emoji(wx.code, wx.is_day), island_core::weather::degrees(wx.temp_c));
+    let (iw, tw) = (bar.canvas.measure(icon, Font::Emoji), bar.canvas.measure(&temp, Font::Text));
+    let r = (right - iw - 3.0 * s - tw - 2.0 * pad, right);
+    begin_item(bar, &Hit::Weather, r, fg);
+    bar.canvas.text(icon, Font::Emoji, r.0 + pad, iw + 1.0, fg, 1.0);
+    bar.canvas.text(&temp, Font::Text, r.0 + pad + iw + 3.0 * s, tw + 1.0, fg, 0.95);
+    end_item(bar, r, Hit::Weather);
+    r.0 - ITEM_GAP * s
+}
 
-    // Pinned tray icons, in the order the apps added them; the arrow before them opens the rest.
+/// Pinned tray icons in the order the apps added them, and the chevron before them that opens the rest.
+fn tray_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
     let shown: Vec<usize> = (0..bar.tray.len()).filter(|&i| shows(&bar.tray[i])).collect();
+    if shown.is_empty() {
+        return right;
+    }
+    let (s, h, pad) = (bar.scale, bar.height as f32, PILL_PAD * bar.scale);
     let visible: Vec<usize> = shown.iter().copied().filter(|&i| is_pinned(&bar.tray_pins.pinned, &bar.tray_keys[i])).collect();
     let (slot, icon) = (TRAY_SLOT * s, (TRAY_ICON * s).round());
     let icons_x = right + ITEM_GAP * s - SPACING * s - visible.len() as f32 * slot;
@@ -316,21 +366,12 @@ fn render(hwnd: HWND, bar: &mut Bar) {
         }
         end_item(bar, (x0, x0 + slot), hit);
     }
-    let mut left_end = icons_x;
-    if !shown.is_empty() {
-        let cw = bar.canvas.measure(CHEVRON_GLYPH, Font::Icon);
-        let r = (icons_x - ITEM_GAP * s - cw - 2.0 * pad, icons_x - ITEM_GAP * s);
-        begin_item(bar, &Hit::Chevron, r, fg);
-        bar.canvas.text(CHEVRON_GLYPH, Font::Icon, r.0 + pad, cw + 1.0, fg, 0.85);
-        end_item(bar, r, Hit::Chevron);
-        left_end = r.0;
-    }
-    let c = &mut bar.canvas;
-    let limit = if bar.label.contains(" · ") { LABEL_MAX } else { LABEL_MAX_NAME_ONLY };
-    let room = left_end - 2.0 * SPACING * s - x;
-    c.text(&bar.label, Font::Text, x, (limit * s).min(room), fg, 0.95);
-    let (px, py) = if bar.opacity.value <= 0.0 { (OFFSCREEN, OFFSCREEN) } else { (bar.monitor.left, bar.top) };
-    let _ = c.present(hwnd, px, py, bar.opacity.value);
+    let cw = bar.canvas.measure(CHEVRON_GLYPH, Font::Icon);
+    let r = (icons_x - ITEM_GAP * s - cw - 2.0 * pad, icons_x - ITEM_GAP * s);
+    begin_item(bar, &Hit::Chevron, r, fg);
+    bar.canvas.text(CHEVRON_GLYPH, Font::Icon, r.0 + pad, cw + 1.0, fg, 0.85);
+    end_item(bar, r, Hit::Chevron);
+    r.0 - ITEM_GAP * s
 }
 
 /// The media title text and its width on the bar.
@@ -363,7 +404,7 @@ fn media_item(bar: &mut Bar, m: &Media, right: f32, fg: Rgb) -> f32 {
     let right = r.0 - ITEM_GAP * s;
 
     let (text, tw) = media_text(&mut bar.canvas, m, s);
-    let p = bar.title_in.value.clamp(0.0, 1.0);
+    let p = bar.title_in.value(Instant::now()).clamp(0.0, 1.0);
     let old = bar.title_old.clone();
     let w = old.as_ref().map_or(tw, |(_, ow)| ow + (tw - ow) * p);
     let (cover, inset, gap) = (COVER * s, COVER_INSET * s, TITLE_GAP * s);
@@ -388,7 +429,7 @@ fn media_item(bar: &mut Bar, m: &Media, right: f32, fg: Rgb) -> f32 {
 /// The current lyric line (and the one leaving), centred; returns the new right edge.
 fn lyric_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
     let (s, h, pad) = (bar.scale, bar.height as f32, PILL_PAD * bar.scale);
-    let t = bar.lyric_since.map_or(1.0, |at| (at.elapsed().as_secs_f32() / LYRIC_SECONDS).min(1.0));
+    let t = ease_out_cubic(bar.lyric_since.map_or(1.0, |at| at.elapsed().as_secs_f32() / TEXT_CHANGE));
     let new = bar.lyric.as_ref().map(|l| l.2.clone()).filter(|l| !l.is_empty());
     let old = bar.lyric_old.clone().filter(|_| t < 1.0);
     if new.is_none() && old.is_none() {
@@ -460,44 +501,50 @@ fn lyric_tick(hwnd: HWND) {
     }
 }
 
-/// Draws `hit`'s pill over `r` (x from, x to) and squishes what follows while it is pressed.
+/// Draws `hit`'s hover box over `r` (x from, x to): fading in on hover, darker while pressed.
 fn begin_item(bar: &mut Bar, hit: &Hit, r: (f32, f32), fg: Rgb) {
     let (s, h) = (bar.scale, bar.height as f32);
-    let lit = bar.pills.get(hit).map_or(0.0, |p| p.value.clamp(0.0, 1.0));
-    if lit > 0.001 {
+    let pressed = bar.press.as_ref() == Some(hit) && bar.hover.as_ref() == Some(hit);
+    let lit = bar.pills.get(hit).map_or(0.0, |p| p.value(Instant::now()));
+    let alpha = if pressed { PRESS_ALPHA } else { HOVER_ALPHA * lit };
+    if alpha > 0.001 {
         let ph = PILL_HEIGHT * s;
         let top = ((h - ph) / 2.0).round();
-        bar.canvas.rounded((r.0, top, r.1, top + ph), ph / 2.0, fg, PILL_ALPHA * lit, None);
+        bar.canvas.rounded((r.0, top, r.1, top + ph), PILL_RADIUS * s, fg, alpha, None);
     }
-    let k = match &bar.press {
-        Some((p, down, up)) if p == hit => press_scale(press_amount(down.elapsed().as_secs_f32(), up.map(|u| u.elapsed().as_secs_f32())).0),
-        _ => 1.0,
-    };
-    bar.canvas.scale_around(((r.0 + r.1) / 2.0, h / 2.0), k);
 }
 
-/// Ends an item: undoes the squish and records where it can be hovered and clicked.
+/// Records where an item can be hovered and clicked.
 fn end_item(bar: &mut Bar, r: (f32, f32), hit: Hit) {
-    bar.canvas.scale_around((0.0, 0.0), 1.0);
     bar.items.push((r.0, r.1, hit));
 }
 
-/// The status group's glyphs left to right: Wi-Fi, volume, battery, then the percent text.
-fn status_parts(snap: &Snapshot, battery_percent: bool) -> Vec<(String, Font)> {
-    let mut parts = Vec::new();
-    if let Some(w) = &snap.wifi {
-        parts.push((wifi_glyph(w.connected, w.signal).to_string(), Font::Icon));
-    }
-    if let Some((level, muted)) = snap.volume {
-        parts.push((volume_glyph(level, muted).to_string(), Font::Icon));
-    }
-    if let Some((percent, charging)) = snap.battery {
-        parts.push((battery_glyph(percent, charging).to_string(), Font::Icon));
-        if battery_percent {
-            parts.push((format!("{percent}%"), Font::Text));
-        }
-    }
-    parts
+/// The popover page a bar item opens; None for items that act on click, or media when nothing plays.
+fn page_of(hit: &Hit, snap: &Snapshot) -> Option<popover::PageId> {
+    use popover::{MediaView, PageId};
+    let item = match hit {
+        Hit::Wifi => ItemId::Wifi,
+        Hit::Volume => ItemId::Volume,
+        Hit::Battery => ItemId::Battery,
+        Hit::Usage => ItemId::Usage,
+        Hit::Weather => ItemId::Weather,
+        Hit::ControlCenter => ItemId::ControlCenter,
+        Hit::Media => ItemId::Media,
+        Hit::Lyrics => ItemId::Lyrics,
+        _ => return None,
+    };
+    let media = snap.media.is_some();
+    Some(match item.page()? {
+        PageKind::Wifi => PageId::Wifi,
+        PageKind::Sound => PageId::Sound,
+        PageKind::Battery => PageId::Battery,
+        PageKind::Usage => PageId::Usage,
+        PageKind::Weather => PageId::Weather,
+        PageKind::Control => PageId::Control,
+        PageKind::Player if media => PageId::Media(MediaView::Player),
+        PageKind::Lyrics if media => PageId::Media(MediaView::Lyrics),
+        PageKind::Player | PageKind::Lyrics => return None,
+    })
 }
 
 /// The control panel's way to the workers (called from its window, no bar borrow held).
@@ -505,14 +552,9 @@ fn send_command(cmd: system::Command) {
     with_bar(|bar| bar.system.as_ref().map(|s| s.send(cmd)));
 }
 
-fn panel_closed() {
+fn popover_closed() {
     // SAFETY: posts a plain message to our own bar.
-    BAR_HWND.with(|h| unsafe { PostMessageW(h.get(), MSG_PANEL_CLOSED, WPARAM(0), LPARAM(0)) }).ok();
-}
-
-fn media_closed() {
-    // SAFETY: posts a plain message to our own bar.
-    BAR_HWND.with(|h| unsafe { PostMessageW(h.get(), MSG_MEDIA_CLOSED, WPARAM(0), LPARAM(0)) }).ok();
+    BAR_HWND.with(|h| unsafe { PostMessageW(h.get(), MSG_POPOVER_CLOSED, WPARAM(0), LPARAM(0)) }).ok();
 }
 
 /// A panel's bar item in screen px: the pill's box.
@@ -602,7 +644,7 @@ fn check(hwnd: HWND) {
     }
     if scene.fullscreen && shown_change {
         // Gone at once: a fading bar would sit on top of the fullscreen app for a second.
-        with_bar(|bar| bar.opacity = Spring { value: 0.0, velocity: 0.0 });
+        with_bar(|bar| bar.opacity = Tween::rest(0.0));
     }
     if shown_change {
         start_animation(hwnd);
@@ -612,41 +654,34 @@ fn check(hwnd: HWND) {
 
 fn animate(hwnd: HWND) {
     let moving = with_bar(|bar| {
-        let (target, seconds) = if bar.look.shown { (1.0, APPEAR_SECONDS) } else { (0.0, DISAPPEAR_SECONDS) };
-        let dt = ANIM_MS as f32 / 1000.0;
-        let mut moving = bar.opacity.step(target, seconds, DAMPING, dt);
-        bar.opacity.value = bar.opacity.value.clamp(0.0, 1.0);
-        // The item whose control panel is open stays lit, like a pressed menu title.
+        let now = Instant::now();
+        let shown = bar.look.shown;
+        bar.opacity.to(if shown { 1.0 } else { 0.0 }, if shown { APPEAR } else { DISAPPEAR }, ease_out_cubic, now);
+        let mut moving = !bar.opacity.done(now);
+        // The item whose popover is open stays lit, like a pressed menu title.
         let (hover, origin) = (bar.hover.clone(), bar.panel_origin.clone());
         for h in hover.iter().chain(origin.iter()) {
-            bar.pills.entry(h.clone()).or_default();
+            bar.pills.entry(h.clone()).or_insert_with(|| Tween::rest(0.0));
         }
         bar.pills.retain(|k, p| {
             let lit = hover.as_ref() == Some(k) || origin.as_ref() == Some(k);
-            let m = settle(p, if lit { 1.0 } else { 0.0 }, HOVER_SECONDS, dt);
-            moving |= m;
-            m || lit
+            p.to(if lit { 1.0 } else { 0.0 }, HOVER_FADE, linear, now);
+            let going = !p.done(now);
+            moving |= going;
+            going || lit
         });
-        if bar.title_old.is_some() || bar.title_in.value < 1.0 {
-            if settle(&mut bar.title_in, 1.0, TITLE_SECONDS, dt) {
-                moving = true;
-            } else {
+        if bar.title_old.is_some() {
+            if bar.title_in.done(now) {
                 bar.title_old = None;
+            } else {
+                moving = true;
             }
         }
         if let Some(at) = bar.lyric_since {
-            if at.elapsed().as_secs_f32() < LYRIC_SECONDS {
+            if at.elapsed().as_secs_f32() < TEXT_CHANGE {
                 moving = true;
             } else {
                 (bar.lyric_since, bar.lyric_old) = (None, None);
-            }
-        }
-        if let Some((_, down, up)) = &bar.press {
-            let (_, going) = press_amount(down.elapsed().as_secs_f32(), up.map(|u| u.elapsed().as_secs_f32()));
-            if going {
-                moving = true;
-            } else {
-                bar.press = None;
             }
         }
         render(hwnd, bar);
@@ -672,6 +707,8 @@ fn tick_clock(hwnd: HWND) {
 }
 
 fn rescale(hwnd: HWND) {
+    // The popover was placed for the old scale and bar.
+    popover::close();
     let (scale, height, monitor) = metrics();
     let reserved = with_bar(|bar| {
         (bar.scale, bar.height, bar.monitor) = (scale, height, monitor);
@@ -798,7 +835,8 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                     // The old title (if any) leaves upward while the new one rises in.
                     let s = bar.scale;
                     bar.title_old = bar.snap.media.clone().map(|o| media_text(&mut bar.canvas, &o, s));
-                    bar.title_in = Spring { value: 0.0, velocity: 0.0 };
+                    bar.title_in = Tween::rest(0.0);
+                    bar.title_in.to(1.0, TEXT_CHANGE, ease_out_cubic, Instant::now());
                 }
                 (std::mem::replace(&mut bar.snap, snap.clone()) != snap).then_some((snap, new_song))
             });
@@ -809,18 +847,17 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 lyric_tick(hwnd);
                 redraw(hwnd);
                 popover::update(snap);
+                // The open popover's item is gone (media stopped, Wi-Fi radio removed): close it.
+                let gone = with_bar(|bar| bar.panel_origin.as_ref().is_some_and(|o| !bar.items.iter().any(|(_, _, h)| h == o)));
+                if gone == Some(true) {
+                    popover::close();
+                }
             }
             LRESULT(0)
         }
-        // Each panel clears only its own item: opening one closes the other, and that close
-        // arrives after the new item is lit.
-        MSG_PANEL_CLOSED | MSG_MEDIA_CLOSED => {
-            let media = msg == MSG_MEDIA_CLOSED;
-            let cleared = with_bar(|bar| {
-                let mine = matches!(bar.panel_origin, Some(Hit::Media | Hit::Lyrics)) == media;
-                mine && bar.panel_origin.take().is_some()
-            });
-            if cleared == Some(true) {
+        MSG_POPOVER_CLOSED => {
+            // Opened again before this note arrived: the new item stays lit.
+            if popover::open_page().is_none() && with_bar(|bar| bar.panel_origin.take().is_some()) == Some(true) {
                 start_animation(hwnd);
             }
             LRESULT(0)
@@ -831,10 +868,21 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let moved = with_bar(|bar| {
                 let hit = hit_at(bar, x);
                 let changed = bar.hover != hit;
-                bar.hover = hit;
-                (changed, !std::mem::replace(&mut bar.tracking, true))
+                bar.hover = hit.clone();
+                // While a popover is open, moving onto another item with a page switches to it.
+                let switch = hit.filter(|_| changed).and_then(|h| {
+                    let page = page_of(&h, &bar.snap)?;
+                    let (a, b) = bar.items.iter().find(|i| i.2 == h).map(|i| (i.0, i.1))?;
+                    Some((h, page, slot_of(bar, a, b)))
+                });
+                (changed, !std::mem::replace(&mut bar.tracking, true), switch)
             });
-            if let Some((changed, arm)) = moved {
+            if let Some((changed, arm, switch)) = moved {
+                if let Some((hit, page, slot)) = switch {
+                    if popover::open_page().is_some_and(|open| open != page) && popover::switch(page, slot) {
+                        with_bar(|bar| bar.panel_origin = Some(hit));
+                    }
+                }
                 if arm {
                     let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                     // SAFETY: asks for WM_MOUSELEAVE on our own window; `t` is a local.
@@ -849,11 +897,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         WM_MOUSELEAVE => {
             if with_bar(|bar| {
                 bar.tracking = false;
-                // Released off the bar: WM_LBUTTONUP goes elsewhere, so let the press spring back now.
-                if let Some((_, _, up)) = &mut bar.press {
-                    up.get_or_insert_with(Instant::now);
-                }
-                bar.hover.take().is_some() || bar.press.is_some()
+                // Released off the bar: WM_LBUTTONUP goes elsewhere.
+                let pressed = bar.press.take().is_some();
+                bar.hover.take().is_some() || pressed
             }) == Some(true)
             {
                 start_animation(hwnd);
@@ -863,7 +909,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             if with_bar(|bar| {
-                bar.press = hit_at(bar, x).map(|h| (h, Instant::now(), None));
+                bar.press = hit_at(bar, x);
                 bar.press.is_some()
             }) == Some(true)
             {
@@ -877,16 +923,13 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             enum Target {
                 Logo,
                 Chevron((i32, i32), f32, Vec<tray_overflow::Entry>),
-                Panel(Hit, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot),
-                Media(Hit, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot),
+                Page(Hit, popover::PageId, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot),
                 Clock,
                 Tray(TrayIconData),
                 Nothing,
             }
             let target = with_bar(|bar| {
-                if let Some((_, _, up)) = &mut bar.press {
-                    up.get_or_insert_with(Instant::now);
-                }
+                bar.press = None;
                 let found = bar.items.iter().find(|(a, b, _)| x >= *a && x < *b).cloned();
                 match found {
                     Some((_, _, Hit::Logo)) => Target::Logo,
@@ -898,37 +941,36 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         Some(i) => Target::Tray(bar.tray[i].clone()),
                         None => Target::Nothing,
                     },
-                    Some((a, b, hit @ (Hit::Weather | Hit::Usage | Hit::Status))) => {
-                        let screen = (bar.monitor.left as f32, bar.monitor.right as f32);
-                        Target::Panel(hit, slot_of(bar, a, b), (bar.top + bar.height) as f32, screen, bar.scale, bar.snap.clone())
-                    }
                     Some((_, _, Hit::Clock)) => Target::Clock,
-                    Some((_, _, Hit::MediaToggle)) if !right => {
-                        bar.system.as_ref().map(|s| s.send(system::Command::MediaToggle));
+                    Some((_, _, Hit::MediaToggle)) => {
+                        if !right {
+                            bar.system.as_ref().map(|s| s.send(system::Command::MediaToggle));
+                        }
                         Target::Nothing
                     }
-                    Some((a, b, hit @ (Hit::Media | Hit::Lyrics))) if !right => {
-                        let screen = (bar.monitor.left as f32, bar.monitor.right as f32);
-                        Target::Media(hit, slot_of(bar, a, b), (bar.top + bar.height) as f32, screen, bar.scale, bar.snap.clone())
-                    }
-                    Some((_, _, Hit::Media | Hit::MediaToggle | Hit::Lyrics)) => Target::Nothing,
+                    // The media items open on a left click only (a right click there is the app's).
+                    Some((_, _, Hit::Media | Hit::Lyrics)) if right => Target::Nothing,
+                    Some((a, b, hit)) => match page_of(&hit, &bar.snap) {
+                        Some(page) => {
+                            let screen = (bar.monitor.left as f32, bar.monitor.right as f32);
+                            Target::Page(hit, page, slot_of(bar, a, b), (bar.top + bar.height) as f32, screen, bar.scale, bar.snap.clone())
+                        }
+                        None => Target::Nothing,
+                    },
                     None => Target::Nothing,
                 }
             });
             start_animation(hwnd);
+            // Items without a page close the popover first.
+            if matches!(target, Some(Target::Logo | Target::Chevron(..) | Target::Clock | Target::Tray(_))) {
+                popover::close();
+            }
             // Acted on with no borrow held: menus and the apps' answers can pump messages.
             match target {
                 Some(Target::Logo) if right => power::open_start(),
                 Some(Target::Logo) => power::show_menu(hwnd),
-                Some(Target::Panel(hit, slot, bottom, screen, scale, snap)) => {
-                    if popover::toggle(popover::PageId::Control, slot, bottom, screen, scale, snap, send_command, panel_closed) {
-                        with_bar(|bar| bar.panel_origin = Some(hit));
-                        start_animation(hwnd);
-                    }
-                }
-                Some(Target::Media(hit, slot, bottom, screen, scale, snap)) => {
-                    let view = if hit == Hit::Lyrics { popover::MediaView::Lyrics } else { popover::MediaView::Player };
-                    if snap.media.is_some() && popover::toggle(popover::PageId::Media(view), slot, bottom, screen, scale, snap, send_command, media_closed) {
+                Some(Target::Page(hit, page, slot, bottom, screen, scale, snap)) => {
+                    if popover::toggle(page, slot, bottom, screen, scale, snap, send_command, popover_closed) {
                         with_bar(|bar| bar.panel_origin = Some(hit));
                         start_animation(hwnd);
                     }
@@ -1049,7 +1091,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             monitor,
             look: Look { shown: false, reserve: false, fill: Fill::Clear },
             fill: Fill::Clear,
-            opacity: Spring { value: 0.0, velocity: 0.0 },
+            opacity: Tween::rest(0.0),
             reserved: 0,
             top: monitor.top,
             label: String::new(),
@@ -1069,13 +1111,13 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             press: None,
             snap: Snapshot::default(),
             system,
-            show_usage: settings.usage,
+            order: bar_items(settings.items.as_deref(), settings.weather, settings.usage),
             battery_percent: settings.battery_percent,
             panel_origin: None,
             taskbar_file: taskbar_file.clone(),
             cover: None,
             title_old: None,
-            title_in: Spring { value: 1.0, velocity: 0.0 },
+            title_in: Tween::rest(1.0),
             lyric: None,
             lyric_old: None,
             lyric_since: None,

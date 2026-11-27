@@ -110,11 +110,6 @@ pub fn morph(from: Rect, to: Rect, px: f32, py: f32) -> Rect {
     (lerp(from.0, to.0, px), lerp(from.1, to.1, py), lerp(from.2, to.2, px), lerp(from.3, to.3, py))
 }
 
-/// Contents show once the shape is past 45 % of its growth, fully at 100 %.
-pub fn content_alpha(py: f32) -> f32 {
-    ((py - 0.45) / 0.55).clamp(0.0, 1.0)
-}
-
 /// The panel's left edge (px): centred under the item at `center`, kept `edge` inside
 /// `screen` (left, right); pinned to the left edge on a screen narrower than the panel.
 pub fn panel_left(center: f32, width: f32, screen: (f32, f32), edge: f32) -> f32 {
@@ -239,14 +234,11 @@ mod tests {
     }
 
     #[test]
-    fn morph_grows_from_the_slot_and_contents_wait_for_045() {
+    fn morph_grows_from_the_slot() {
         let (slot, panel) = ((100.0, 4.0, 140.0, 24.0), (0.0, 36.0, 340.0, 536.0));
         assert_eq!(morph(slot, panel, 0.0, 0.0), slot);
         assert_eq!(morph(slot, panel, 1.0, 1.0), panel);
         assert_eq!(morph(slot, panel, 0.5, 0.0), (50.0, 4.0, 240.0, 24.0));
-        assert_eq!(content_alpha(0.45), 0.0);
-        assert_eq!(content_alpha(1.0), 1.0);
-        assert!((content_alpha(0.725) - 0.5).abs() < 1e-6);
     }
     #[test]
     fn panel_left_stays_on_screen_and_never_panics_on_a_narrow_one() {
