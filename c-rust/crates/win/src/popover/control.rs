@@ -1,0 +1,362 @@
+//! Control Center page: Wi-Fi and Bluetooth tiles, brightness and volume sliders, the sound
+//! output list, battery, CPU/RAM graphs and the weather.
+//!
+//! Values the user just set win over the workers' snapshot for a moment ("wishes"), so a slider
+//! or toggle never jumps back while Windows catches up.
+
+use super::ui::{Hovers, Ui, ACCENT, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, WHITE};
+use super::{Action, Page};
+use crate::canvas::Font;
+use crate::system::{Command, Snapshot, WeatherState};
+use island_core::control_layout::{contains, device_list, slider_value, Layout, Rect, PAD, SLIDER, WIDTH};
+use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
+use island_core::weather;
+use std::time::{Duration, Instant};
+
+const WISH_SLIDER: Duration = Duration::from_millis(1500);
+const WISH_RADIO: Duration = Duration::from_secs(4);
+// Segoe Fluent Icons.
+const BLUETOOTH: &str = "\u{E702}";
+const BRIGHTNESS: &str = "\u{E706}";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Spot {
+    WifiCircle,
+    WifiTile,
+    BtCircle,
+    BtTile,
+    Brightness,
+    Mute,
+    Volume,
+    Devices,
+    Battery,
+    Footer,
+    Back,
+    Output(usize),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Slider {
+    Volume,
+    Brightness,
+}
+
+/// A value the user just set, preferred over the snapshot until `ttl` passes.
+struct Wish<T: Copy>(Option<(T, Instant)>);
+
+impl<T: Copy> Wish<T> {
+    fn set(&mut self, v: T) {
+        self.0 = Some((v, Instant::now()));
+    }
+    fn get(&self, ttl: Duration) -> Option<T> {
+        self.0.filter(|(_, t)| t.elapsed() < ttl).map(|(v, _)| v)
+    }
+}
+
+/// The sound wishes, shared with the Sound page.
+#[derive(Default)]
+pub struct SoundWishes {
+    pub volume: Option<(f32, Instant)>,
+    pub muted: Option<(bool, Instant)>,
+    pub output: Option<(String, Instant)>,
+}
+
+impl SoundWishes {
+    pub fn apply(&self, s: &mut Snapshot) {
+        let fresh = |t: &Instant| t.elapsed() < WISH_SLIDER;
+        if let Some((level, muted)) = s.volume.as_mut() {
+            if let Some((v, _)) = self.volume.as_ref().filter(|(_, t)| fresh(t)) {
+                *level = *v;
+                *muted &= *v <= 0.0;
+            }
+            if let Some((m, _)) = self.muted.as_ref().filter(|(_, t)| fresh(t)) {
+                *muted = *m;
+            }
+        }
+        if let Some((id, _)) = self.output.as_ref().filter(|(_, t)| t.elapsed() < WISH_RADIO) {
+            for o in s.outputs.iter_mut() {
+                o.2 = o.0 == *id;
+            }
+        }
+    }
+}
+
+pub struct Control {
+    send: fn(Command),
+    wifi: Wish<bool>,
+    bluetooth: Wish<bool>,
+    brightness: Wish<u8>,
+    sound: SoundWishes,
+    /// Showing the sound output list instead of the sections.
+    devices: bool,
+    hovers: Hovers<Spot>,
+    drag: Option<Slider>,
+}
+
+impl Control {
+    pub fn new(send: fn(Command)) -> Control {
+        Control {
+            send,
+            wifi: Wish(None),
+            bluetooth: Wish(None),
+            brightness: Wish(None),
+            sound: SoundWishes::default(),
+            devices: false,
+            hovers: Hovers::default(),
+            drag: None,
+        }
+    }
+
+    /// The snapshot with the user's fresh wishes on top.
+    fn view(&self, v: &Snapshot) -> Snapshot {
+        let mut s = v.clone();
+        if let (Some(w), Some(on)) = (s.wifi.as_mut(), self.wifi.get(WISH_RADIO)) {
+            w.on = on;
+            w.connected &= on;
+        }
+        if let (Some(_), Some(on)) = (s.bluetooth, self.bluetooth.get(WISH_RADIO)) {
+            s.bluetooth = Some(on);
+        }
+        if let (Some(_), Some(b)) = (s.brightness, self.brightness.get(WISH_SLIDER)) {
+            s.brightness = Some(b);
+        }
+        self.sound.apply(&mut s);
+        s
+    }
+
+    fn lit(&self, spot: Spot, now: Instant) -> f32 {
+        self.hovers.lit(spot, now).min(1.0)
+    }
+
+    fn spot_at(&self, v: &Snapshot, x: f32, y: f32) -> Option<Spot> {
+        if self.devices {
+            let (header, rows, _) = device_list(v.outputs.len());
+            if contains(header, x, y) {
+                return Some(Spot::Back);
+            }
+            return rows.iter().position(|r| contains(*r, x, y)).map(Spot::Output);
+        }
+        let l = Layout::new(v.battery.is_some());
+        let circle = |r: Rect| (r.0, r.1, r.0 + PAD + 40.0, r.3);
+        let checks = [
+            (circle(l.wifi), Spot::WifiCircle, v.wifi.is_some()),
+            (l.wifi, Spot::WifiTile, true),
+            (circle(l.bluetooth), Spot::BtCircle, v.bluetooth.is_some()),
+            (l.bluetooth, Spot::BtTile, true),
+            (l.display_slider, Spot::Brightness, v.brightness.is_some()),
+            ((l.sound_slider.0, l.sound_slider.1, l.sound_slider.0 + SLIDER, l.sound_slider.3), Spot::Mute, v.volume.is_some()),
+            (l.sound_slider, Spot::Volume, v.volume.is_some()),
+            (l.device_row, Spot::Devices, true),
+            (l.battery.unwrap_or_default(), Spot::Battery, l.battery.is_some()),
+            (l.footer, Spot::Footer, true),
+        ];
+        checks.iter().find(|(r, _, ok)| *ok && contains(*r, x, y)).map(|(_, s, _)| *s)
+    }
+
+    fn drag_to(&mut self, v: &Snapshot, which: Slider, x: f32) {
+        let l = Layout::new(v.battery.is_some());
+        let r = if which == Slider::Volume { l.sound_slider } else { l.display_slider };
+        let value = slider_value(r, x);
+        match which {
+            Slider::Volume => {
+                self.sound.volume = Some((value, Instant::now()));
+                (self.send)(Command::SetVolume(value));
+            }
+            Slider::Brightness => {
+                let b = (value * 100.0).round() as u8;
+                self.brightness.set(b);
+                (self.send)(Command::SetBrightness(b));
+            }
+        }
+    }
+
+    fn draw_sections(&mut self, ui: &mut Ui, v: &Snapshot) {
+        let now = ui.now;
+        let l = Layout::new(v.battery.is_some());
+        let (wifi_on, wifi_glyph_s, wifi_sub) = match &v.wifi {
+            Some(w) if w.connected => (Some(true), wifi_glyph(true, w.signal).to_string(), w.ssid.clone()),
+            Some(w) if w.on => (Some(true), wifi_glyph(false, 0).to_string(), "Tidak terhubung".to_owned()),
+            Some(_) => (Some(false), wifi_glyph(false, 0).to_string(), "Mati".to_owned()),
+            None => (None, wifi_glyph(false, 0).to_string(), "Tidak ada adaptor".to_owned()),
+        };
+        ui.tile(l.wifi, (self.lit(Spot::WifiTile, now), self.lit(Spot::WifiCircle, now)), &wifi_glyph_s, wifi_on, "Wi-Fi", &wifi_sub);
+        let bt_sub = match v.bluetooth {
+            Some(true) => "Nyala",
+            Some(false) => "Mati",
+            None => "Tidak tersedia",
+        };
+        ui.tile(l.bluetooth, (self.lit(Spot::BtTile, now), self.lit(Spot::BtCircle, now)), BLUETOOTH, v.bluetooth, "Bluetooth", bt_sub);
+
+        ui.card(l.display, 0.0);
+        ui.label("Layar", Font::Text, (l.display.0 + PAD, l.display.1 + 8.0, l.display.2 - PAD, l.display.1 + 28.0), false, 0.95);
+        match v.brightness {
+            Some(b) => ui.slider(l.display_slider, b as f32 / 100.0, BRIGHTNESS, 0.0),
+            None => ui.label("Kecerahan diatur oleh monitor", Font::Value, l.display_slider, false, 0.6),
+        }
+
+        ui.card(l.sound, 0.0);
+        ui.label("Suara", Font::Text, (l.sound.0 + PAD, l.sound.1 + 8.0, l.sound.2 - PAD, l.sound.1 + 28.0), false, 0.95);
+        match v.volume {
+            Some((level, muted)) => {
+                let shown = if muted { 0.0 } else { level };
+                ui.slider(l.sound_slider, shown, &volume_glyph(level, muted).to_string(), self.lit(Spot::Mute, now));
+            }
+            None => ui.label("Tidak ada output suara", Font::Value, l.sound_slider, false, 0.6),
+        }
+        let d = l.device_row;
+        let dr = ui.at(d);
+        ui.canvas.rounded(dr, 8.0 * ui.scale, WHITE, (0.04 + 0.08 * self.lit(Spot::Devices, now)) * ui.alpha, None);
+        let name = v.outputs.iter().find(|o| o.2).map_or("Output suara", |o| o.1.as_str()).to_owned();
+        ui.label(&name, Font::Value, (d.0 + 10.0, d.1, d.2 - 30.0, d.3), false, 0.85);
+        ui.label(CHEVRON_RIGHT, Font::Icon, (d.2 - 28.0, d.1, d.2 - 8.0, d.3), true, 0.6);
+
+        if let (Some(r), Some((percent, charging))) = (l.battery, v.battery) {
+            ui.card(r, self.lit(Spot::Battery, now));
+            ui.label("Baterai", Font::Text, (r.0 + PAD, r.1, r.2 - PAD, r.3), false, 0.95);
+            let text = if charging { format!("{percent}% · Mengisi daya") } else { format!("{percent}%") };
+            ui.label(&text, Font::Value, (r.0 + PAD, r.1, r.2 - PAD - 28.0, r.3), true, 0.75);
+            ui.label(&battery_glyph(percent, charging).to_string(), Font::Icon, (r.2 - PAD - 24.0, r.1, r.2 - PAD, r.3), true, 0.95);
+        }
+
+        ui.card(l.usage, 0.0);
+        for (caption, value, history, g) in [("CPU", v.cpu, &v.cpu_history, l.cpu_graph), ("RAM", v.ram, &v.ram_history, l.ram_graph)] {
+            let top = (g.0, l.usage.1 + 8.0, g.2, l.usage.1 + 26.0);
+            ui.label(caption, Font::Text, top, false, 0.95);
+            ui.label(&value.map(percent_text).unwrap_or_else(|| "–".to_owned()), Font::Value, top, true, 0.75);
+            ui.graph(g, history);
+        }
+
+        ui.card(l.weather, 0.0);
+        let r = l.weather;
+        let (icon, title, sub) = match &v.weather {
+            WeatherState::Ready(w) => (weather::emoji(w.code, w.is_day), format!("{} · {}", weather::degrees(w.temp_c), weather::label(w.code)), w.place.clone()),
+            WeatherState::Waiting => ("⏳", "Cuaca".to_owned(), "Memuat…".to_owned()),
+            WeatherState::Failed(e) => ("🌐", "Cuaca".to_owned(), e.clone()),
+            WeatherState::Off => ("🌤️", "Cuaca".to_owned(), "Dimatikan (bar.weather)".to_owned()),
+        };
+        let (cx, cy) = (r.0 + PAD + 20.0, (r.1 + r.3) / 2.0);
+        let center = ui.point(cx, cy);
+        ui.canvas.scale_around(center, 1.9);
+        ui.centered(icon, Font::Emoji, (cx - 12.0, cy - 12.0, cx + 12.0, cy + 12.0), WHITE, 1.0);
+        ui.canvas.scale_around(center, 1.0);
+        ui.two_lines((cx + 32.0, r.1, r.2 - PAD, r.3), &title, &sub);
+
+        let f = l.footer;
+        ui.hover_box(f, self.hovers.lit(Spot::Footer, now));
+        ui.centered("Pengaturan Windows lainnya", Font::Value, f, WHITE, 0.75);
+    }
+
+    fn draw_devices(&mut self, ui: &mut Ui, v: &Snapshot) {
+        let now = ui.now;
+        let (header, rows, _) = device_list(v.outputs.len());
+        ui.hover_box(header, self.hovers.lit(Spot::Back, now));
+        ui.label(CHEVRON_LEFT, Font::Icon, (header.0 + 8.0, header.1, header.0 + 28.0, header.3), false, 0.8);
+        ui.label("Output suara", Font::Text, (header.0 + 34.0, header.1, header.2, header.3), false, 0.95);
+        for (i, r) in rows.iter().enumerate() {
+            ui.hover_box(*r, self.hovers.lit(Spot::Output(i), now));
+            let (_, name, default) = &v.outputs[i];
+            ui.label(name, Font::Value, (r.0 + 12.0, r.1, r.2 - 34.0, r.3), false, 0.9);
+            if *default {
+                let cr = ui.at((r.2 - 30.0, r.1, r.2 - 10.0, r.3));
+                ui.canvas.text_in(CHECK, Font::Icon, cr, true, ACCENT, ui.alpha);
+            }
+        }
+    }
+}
+
+impl Page for Control {
+    fn width(&self) -> f32 {
+        WIDTH
+    }
+
+    fn height(&self, v: &Snapshot) -> f32 {
+        if self.devices {
+            device_list(v.outputs.len()).2
+        } else {
+            Layout::new(v.battery.is_some()).height
+        }
+    }
+
+    fn draw(&mut self, ui: &mut Ui, v: &Snapshot) {
+        let v = self.view(v);
+        if self.devices {
+            self.draw_devices(ui, &v);
+        } else {
+            self.draw_sections(ui, &v);
+        }
+    }
+
+    fn hover(&mut self, pt: Option<(f32, f32)>, v: &Snapshot, now: Instant) -> bool {
+        let spot = pt.and_then(|(x, y)| self.spot_at(&self.view(v), x, y));
+        self.hovers.set(spot, now)
+    }
+
+    fn down(&mut self, (x, y): (f32, f32), v: &Snapshot, _now: Instant) -> bool {
+        let v = self.view(v);
+        let spot = self.spot_at(&v, x, y);
+        self.hovers.pressed = spot;
+        let which = match spot {
+            Some(Spot::Volume) => Slider::Volume,
+            Some(Spot::Brightness) => Slider::Brightness,
+            _ => return false,
+        };
+        self.drag = Some(which);
+        self.drag_to(&v, which, x);
+        true
+    }
+
+    fn drag(&mut self, (x, _): (f32, f32), v: &Snapshot) {
+        if let Some(which) = self.drag {
+            self.drag_to(&self.view(v), which, x);
+        }
+    }
+
+    fn up(&mut self, (x, y): (f32, f32), v: &Snapshot, now: Instant) -> Action {
+        self.hovers.pressed = None;
+        if self.drag.take().is_some() {
+            return Action::None;
+        }
+        let v = self.view(v);
+        let Some(spot) = self.spot_at(&v, x, y) else { return Action::None };
+        match spot {
+            Spot::WifiCircle => {
+                let on = !v.wifi.as_ref().is_some_and(|w| w.on);
+                self.wifi.set(on);
+                (self.send)(Command::SetWifi(on));
+            }
+            Spot::BtCircle => {
+                let on = v.bluetooth != Some(true);
+                self.bluetooth.set(on);
+                (self.send)(Command::SetBluetooth(on));
+            }
+            Spot::WifiTile => return Action::Uri("ms-settings:network-wifi"),
+            Spot::BtTile => return Action::Uri("ms-settings:bluetooth"),
+            Spot::Battery => return Action::Uri("ms-settings:batterysaver"),
+            Spot::Footer => return Action::QuickSettings,
+            Spot::Mute => {
+                if let Some((_, muted)) = v.volume {
+                    self.sound.muted = Some((!muted, Instant::now()));
+                    (self.send)(Command::ToggleMute);
+                }
+            }
+            Spot::Devices | Spot::Back => {
+                self.devices = spot == Spot::Devices;
+                self.hovers.clear();
+                let under = self.spot_at(&v, x, y);
+                self.hovers.set(under, now);
+            }
+            Spot::Output(i) => {
+                if let Some(id) = v.outputs.get(i).map(|o| o.0.clone()) {
+                    self.sound.output = Some((id.clone(), Instant::now()));
+                    (self.send)(Command::SetOutput(id));
+                }
+            }
+            Spot::Brightness | Spot::Volume => {}
+        }
+        Action::None
+    }
+
+    fn busy(&mut self, now: Instant) -> bool {
+        self.hovers.busy(now)
+    }
+}

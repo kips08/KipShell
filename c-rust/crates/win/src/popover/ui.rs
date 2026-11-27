@@ -1,0 +1,171 @@
+//! Drawing helpers shared by the popover pages, and the hover fades on their parts.
+
+use crate::canvas::{Canvas, Font};
+use island_core::bar::Rgb;
+use island_core::control_layout::{Rect, PAD};
+use island_core::motion::{linear, Tween, HOVER_ALPHA, HOVER_FADE, PRESS_ALPHA};
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::time::Instant;
+
+pub const WHITE: Rgb = Rgb(255, 255, 255);
+pub const ACCENT: Rgb = Rgb(10, 133, 255);
+pub const GRAPH: Rgb = Rgb(89, 158, 255);
+pub const INK: Rgb = Rgb(40, 40, 46);
+pub const CARD_RADIUS: f32 = 14.0;
+/// The hover box inside pages: the bar's macOS-style rounded rectangle.
+pub const HOVER_RADIUS: f32 = 5.0;
+const HISTORY: f32 = 60.0;
+pub const CHEVRON_RIGHT: &str = "\u{E76C}";
+pub const CHEVRON_LEFT: &str = "\u{E76B}";
+pub const CHECK: &str = "\u{E73E}";
+
+/// A page's drawing context: the canvas, its scale, where the page's (0, 0) is in the window,
+/// and how visible the page is (crossfades).
+pub struct Ui<'a> {
+    pub canvas: &'a mut Canvas,
+    pub scale: f32,
+    pub origin: (f32, f32),
+    pub alpha: f32,
+    pub now: Instant,
+}
+
+impl Ui<'_> {
+    /// Page DIP rect -> window px.
+    pub fn at(&self, r: Rect) -> Rect {
+        let s = self.scale;
+        (self.origin.0 + r.0 * s, self.origin.1 + r.1 * s, self.origin.0 + r.2 * s, self.origin.1 + r.3 * s)
+    }
+
+    pub fn point(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.origin.0 + x * self.scale, self.origin.1 + y * self.scale)
+    }
+
+    pub fn card(&mut self, r: Rect, hover: f32) {
+        let rr = self.at(r);
+        self.canvas.rounded(rr, CARD_RADIUS * self.scale, WHITE, (0.07 + 0.05 * hover) * self.alpha, None);
+    }
+
+    /// The hover box over `r`: `lit` 0..1 from `Hovers::lit`, pressed when `lit` > 1.
+    pub fn hover_box(&mut self, r: Rect, lit: f32) {
+        if lit > 0.001 {
+            let rr = self.at(r);
+            let a = if lit > 1.0 { PRESS_ALPHA } else { HOVER_ALPHA * lit };
+            self.canvas.rounded(rr, HOVER_RADIUS * self.scale, WHITE, a * self.alpha, None);
+        }
+    }
+
+    pub fn label(&mut self, s: &str, font: Font, r: Rect, right: bool, alpha: f32) {
+        let rr = self.at(r);
+        self.canvas.text_in(s, font, rr, right, WHITE, alpha * self.alpha);
+    }
+
+    pub fn centered(&mut self, s: &str, font: Font, r: Rect, rgb: Rgb, alpha: f32) {
+        let rr = self.at(r);
+        self.canvas.centered(s, font, rr, rgb, alpha * self.alpha);
+    }
+
+    /// Title and subtitle beside a tile's circle, or under a section's top edge.
+    pub fn two_lines(&mut self, r: Rect, title: &str, sub: &str) {
+        let mid = (r.1 + r.3) / 2.0;
+        self.label(title, Font::Text, (r.0, mid - 17.0, r.2, mid), false, 0.95);
+        self.label(sub, Font::Value, (r.0, mid, r.2, mid + 16.0), false, 0.6);
+    }
+
+    /// A card with a round toggle on the left; `on` None means unavailable.
+    pub fn tile(&mut self, r: Rect, hover: (f32, f32), glyph: &str, on: Option<bool>, title: &str, sub: &str) {
+        self.card(r, hover.0);
+        let (cx, cy, rad) = (r.0 + PAD + 18.0, (r.1 + r.3) / 2.0, 18.0);
+        let center = self.point(cx, cy);
+        let fill = if on == Some(true) { (ACCENT, 1.0) } else { (WHITE, 0.14 + 0.08 * hover.1) };
+        self.canvas.circle(center, rad * self.scale, fill.0, fill.1 * self.alpha);
+        let a = if on.is_some() { 1.0 } else { 0.4 };
+        self.centered(glyph, Font::Icon, (cx - rad, cy - rad, cx + rad, cy + rad), WHITE, a);
+        self.two_lines((cx + rad + 10.0, r.1, r.2 - PAD, r.3), title, sub);
+    }
+
+    /// A filled bar from the left (no knob), the glyph in its left end.
+    pub fn slider(&mut self, r: Rect, value: f32, glyph: &str, glyph_hover: f32) {
+        let (h, s, a) = (r.3 - r.1, self.scale, self.alpha);
+        let rr = self.at(r);
+        self.canvas.rounded(rr, h / 2.0 * s, WHITE, 0.12 * a, None);
+        let end = r.0 + h + value.clamp(0.0, 1.0) * (r.2 - r.0 - h);
+        let fr = self.at((r.0, r.1, end, r.3));
+        self.canvas.rounded(fr, h / 2.0 * s, WHITE, 0.92 * a, None);
+        let gr = self.at((r.0, r.1, r.0 + h, r.3));
+        if glyph_hover > 0.001 {
+            self.canvas.circle(((gr.0 + gr.2) / 2.0, (gr.1 + gr.3) / 2.0), (h / 2.0 - 2.0) * s, INK, 0.12 * glyph_hover * a);
+        }
+        self.canvas.centered(glyph, Font::Icon, gr, INK, 0.85 * a);
+    }
+
+    /// The last minute of values, newest at the right edge.
+    pub fn graph(&mut self, g: Rect, history: &[f32]) {
+        let (s, a) = (self.scale, self.alpha);
+        let gr = self.at(g);
+        self.canvas.rounded(gr, 8.0 * s, WHITE, 0.05 * a, None);
+        let inset = 4.0 * s;
+        let (w, h) = (gr.2 - gr.0, gr.3 - gr.1 - 2.0 * inset);
+        let step = w / (HISTORY - 1.0);
+        let n = history.len();
+        let point = |i: usize, v: f32| (gr.2 - (n - 1 - i) as f32 * step, gr.3 - inset - v.clamp(0.0, 1.0) * h);
+        for i in 1..n {
+            self.canvas.line(point(i - 1, history[i - 1]), point(i, history[i]), GRAPH, a, 1.5 * s);
+        }
+    }
+
+    /// A full-width text row with a hover box, for links like "Pengaturan suara…".
+    pub fn link(&mut self, r: Rect, text: &str, lit: f32) {
+        self.hover_box(r, lit);
+        self.label(text, Font::Value, (r.0 + 10.0, r.1, r.2 - 10.0, r.3), false, 0.8);
+    }
+}
+
+/// Hover fades per part of a page (linear 0.09 s), plus which part is held down.
+pub struct Hovers<K: Copy + Eq + Hash> {
+    fades: HashMap<K, Tween>,
+    pub hover: Option<K>,
+    pub pressed: Option<K>,
+}
+
+impl<K: Copy + Eq + Hash> Default for Hovers<K> {
+    fn default() -> Self {
+        Hovers { fades: HashMap::new(), hover: None, pressed: None }
+    }
+}
+
+impl<K: Copy + Eq + Hash> Hovers<K> {
+    /// Moves the hover to `k`; true when it changed.
+    pub fn set(&mut self, k: Option<K>, now: Instant) -> bool {
+        if k == self.hover {
+            return false;
+        }
+        if let Some(old) = self.hover {
+            if let Some(t) = self.fades.get_mut(&old) {
+                t.to(0.0, HOVER_FADE, linear, now);
+            }
+        }
+        if let Some(new) = k {
+            self.fades.entry(new).or_insert_with(|| Tween::rest(0.0)).to(1.0, HOVER_FADE, linear, now);
+        }
+        self.hover = k;
+        true
+    }
+
+    /// 0..1 while hovered or fading, 2 while pressed under the cursor.
+    pub fn lit(&self, k: K, now: Instant) -> f32 {
+        if self.pressed == Some(k) && self.hover == Some(k) {
+            return 2.0;
+        }
+        self.fades.get(&k).map_or(0.0, |t| t.value(now))
+    }
+
+    pub fn busy(&mut self, now: Instant) -> bool {
+        self.fades.retain(|_, t| !(t.done(now) && t.target() == 0.0));
+        self.fades.values().any(|t| !t.done(now))
+    }
+
+    pub fn clear(&mut self) {
+        *self = Hovers::default();
+    }
+}

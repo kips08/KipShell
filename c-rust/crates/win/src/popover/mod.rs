@@ -1,0 +1,528 @@
+//! The one popover window under the bar. Each bar item's popover is a page in it; opening fades
+//! in and grows from 94 % at its top edge, closing fades and shrinks a little, and moving to
+//! another item slides and resizes the window while the pages crossfade (macOS menu bar style).
+//! Closes on focus loss, Esc, or a second click on its item.
+
+mod control;
+pub mod ui;
+
+use crate::canvas::Canvas;
+use crate::power;
+use crate::system::{Command, Snapshot};
+use island_core::bar::Rgb;
+use island_core::control_layout::{lerp_rect, panel_left, Rect};
+use island_core::motion::{ease_out_cubic, linear, pop_close, pop_open, Tween, CLOSE, CROSSFADE, SWITCH};
+use std::cell::RefCell;
+use std::time::Instant;
+use ui::Ui;
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
+    ShowWindow, SW_HIDE, SW_SHOWNA, SW_SHOWNORMAL, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
+};
+
+/// Not exported by the windows crate without the UI_Controls feature.
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const TIMER: usize = 1;
+const FRAME_MS: u32 = 16;
+const RADIUS: f32 = 16.0;
+const BELOW_BAR: f32 = 8.0;
+const SCREEN_EDGE: f32 = 8.0;
+const BG: Rgb = Rgb(28, 28, 32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageId {
+    Control,
+}
+
+/// What a click asks the popover to do once no borrow is held (these can pump messages).
+pub enum Action {
+    None,
+    Close,
+    Uri(&'static str),
+    QuickSettings,
+    Run(&'static str),
+}
+
+/// One popover page. Points and rects are page DIP; (0, 0) is the popover's top-left corner.
+pub trait Page {
+    fn width(&self) -> f32;
+    fn height(&self, v: &Snapshot) -> f32;
+    fn draw(&mut self, ui: &mut Ui, v: &Snapshot);
+    /// The cursor moved (None: it left); true when something must be redrawn.
+    fn hover(&mut self, pt: Option<(f32, f32)>, v: &Snapshot, now: Instant) -> bool;
+    /// Button down; true to capture the mouse (a drag).
+    fn down(&mut self, _pt: (f32, f32), _v: &Snapshot, _now: Instant) -> bool {
+        false
+    }
+    fn drag(&mut self, _pt: (f32, f32), _v: &Snapshot) {}
+    fn up(&mut self, pt: (f32, f32), v: &Snapshot, now: Instant) -> Action;
+    fn wheel(&mut self, _pt: (f32, f32), _delta: f32, _v: &Snapshot, _now: Instant) -> bool {
+        false
+    }
+    /// A key; true when the page used it (Esc then doesn't close the popover).
+    fn key(&mut self, _vk: u32, _v: &Snapshot, _now: Instant) -> bool {
+        false
+    }
+    fn char(&mut self, _c: char, _now: Instant) -> bool {
+        false
+    }
+    /// Still animating at `now`.
+    fn busy(&mut self, now: Instant) -> bool;
+    fn closed(&mut self) {}
+}
+
+fn make(id: PageId, send: fn(Command)) -> Box<dyn Page> {
+    match id {
+        PageId::Control => Box::new(control::Control::new(send)),
+    }
+}
+
+struct Pop {
+    hwnd: HWND,
+    canvas: Canvas,
+    scale: f32,
+    id: PageId,
+    page: Box<dyn Page>,
+    /// The page crossfading out after a switch, and when the switch began.
+    old: Option<(Box<dyn Page>, Instant)>,
+    /// Window rect (screen px): from, to, and progress.
+    geo: (Rect, Rect, Tween),
+    /// The bar item's centre x, the bar's bottom, the screen's left/right (px).
+    anchor: (f32, f32, (f32, f32)),
+    opened: Instant,
+    /// When closing began and the (opacity, scale) at that moment.
+    closing: Option<(Instant, (f32, f32))>,
+    open: bool,
+    shown: bool,
+    timer: bool,
+    tracking: bool,
+    dragging: bool,
+    snap: Snapshot,
+    send: fn(Command),
+    on_close: fn(),
+}
+
+thread_local! {
+    static POP: RefCell<Option<Pop>> = const { RefCell::new(None) };
+}
+
+fn with<T>(f: impl FnOnce(&mut Pop) -> T) -> Option<T> {
+    POP.with(|p| p.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+/// Where the window should be for the current page (screen px).
+fn target_rect(p: &mut Pop) -> Rect {
+    let s = p.scale;
+    let (w, h) = (p.page.width() * s, p.page.height(&p.snap) * s);
+    let (center, bottom, screen) = p.anchor;
+    let left = panel_left(center, w, screen, SCREEN_EDGE * s).round();
+    let top = (bottom + BELOW_BAR * s).round();
+    (left, top, left + w.round(), top + h.round())
+}
+
+fn rect_now(p: &Pop, now: Instant) -> Rect {
+    let r = lerp_rect(p.geo.0, p.geo.1, p.geo.2.value(now));
+    (r.0.round(), r.1.round(), r.2.round(), r.3.round())
+}
+
+/// Heads the window for the page's rect; a new target slides there from where it is.
+fn follow_target(p: &mut Pop, now: Instant, animate: bool) {
+    let target = target_rect(p);
+    if target == p.geo.1 {
+        return;
+    }
+    let from = rect_now(p, now);
+    p.geo = (from, target, Tween::rest(0.0));
+    if animate {
+        p.geo.2.to(1.0, SWITCH, ease_out_cubic, now);
+    } else {
+        p.geo = (target, target, Tween::rest(1.0));
+    }
+}
+
+/// (opacity, scale) of the whole popover at `now`.
+fn presence(p: &Pop, now: Instant) -> (f32, f32) {
+    match p.closing {
+        Some((at, from)) => pop_close((now - at).as_secs_f32(), from),
+        None => pop_open((now - p.opened).as_secs_f32()),
+    }
+}
+
+fn render(p: &mut Pop, now: Instant) {
+    follow_target(p, now, true);
+    let r = rect_now(p, now);
+    let (w, h) = ((r.2 - r.0).max(1.0), (r.3 - r.1).max(1.0));
+    let s = p.scale;
+    if p.canvas.begin(w as i32, h as i32, s).is_err() {
+        return;
+    }
+    let (opacity, k) = presence(p, now);
+    p.canvas.scale_around((w / 2.0, 0.0), k);
+    let shape = (0.0, 0.0, w, h);
+    p.canvas.rounded(shape, RADIUS * s, BG, 1.0, Some((ui::WHITE, 0.12)));
+    p.canvas.clip(shape);
+    let fade = p.old.as_ref().map_or(1.0, |(_, at)| linear((now - *at).as_secs_f32() / CROSSFADE));
+    let snap = p.snap.clone();
+    if let Some((old, _)) = p.old.as_mut() {
+        let mut ui = Ui { canvas: &mut p.canvas, scale: s, origin: (0.0, 0.0), alpha: 1.0 - fade, now };
+        old.draw(&mut ui, &snap);
+    }
+    let mut ui = Ui { canvas: &mut p.canvas, scale: s, origin: (0.0, 0.0), alpha: fade, now };
+    p.page.draw(&mut ui, &snap);
+    p.canvas.unclip();
+    p.canvas.scale_around((0.0, 0.0), 1.0);
+    let _ = p.canvas.present(p.hwnd, r.0 as i32, r.1 as i32, opacity);
+}
+
+fn ensure_timer(p: &mut Pop) {
+    if !p.timer {
+        p.timer = true;
+        // SAFETY: a timer on our own window.
+        unsafe { SetTimer(p.hwnd, TIMER, FRAME_MS, None) };
+    }
+}
+
+fn close_pop(p: &mut Pop) {
+    if !p.open {
+        return;
+    }
+    let now = Instant::now();
+    p.closing = Some((now, presence(p, now)));
+    p.open = false;
+    p.dragging = false;
+    p.page.closed();
+    ensure_timer(p);
+    // Both only queue (a channel send, a posted message): fine with the borrow held.
+    (p.send)(Command::PanelOpen(false));
+    (p.on_close)();
+}
+
+/// One frame; stops the timer once nothing moves.
+fn tick(p: &mut Pop) {
+    let now = Instant::now();
+    if let Some((at, _)) = p.closing {
+        if (now - at).as_secs_f32() >= CLOSE {
+            p.closing = None;
+            p.shown = false;
+            p.old = None;
+            p.timer = false;
+            // SAFETY: hides our own window and stops its timer.
+            unsafe {
+                let _ = KillTimer(p.hwnd, TIMER);
+                let _ = ShowWindow(p.hwnd, SW_HIDE);
+            }
+            return;
+        }
+    }
+    if p.old.as_ref().is_some_and(|(_, at)| (now - *at).as_secs_f32() >= CROSSFADE) {
+        p.old = None;
+    }
+    render(p, now);
+    let opening = p.closing.is_none() && (now - p.opened).as_secs_f32() < island_core::motion::OPEN_SCALE;
+    let busy = opening || p.closing.is_some() || p.old.is_some() || !p.geo.2.done(now) | p.page.busy(now);
+    if !busy {
+        p.timer = false;
+        // SAFETY: stops the timer on our own window.
+        let _ = unsafe { KillTimer(p.hwnd, TIMER) };
+    }
+}
+
+fn redraw(p: &mut Pop) {
+    if p.shown && !p.timer {
+        render(p, Instant::now());
+    }
+}
+
+fn open_uri(uri: &str) {
+    // SAFETY: asks the shell to open a fixed URI or program name.
+    unsafe { ShellExecuteW(HWND::default(), w!("open"), &HSTRING::from(uri), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+}
+
+fn act(action: Action) {
+    match action {
+        Action::None => {}
+        Action::Close => close(),
+        Action::Uri(u) | Action::Run(u) => {
+            close();
+            open_uri(u);
+        }
+        Action::QuickSettings => {
+            close();
+            power::open_quick_settings();
+        }
+    }
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    std::panic::catch_unwind(|| handle(hwnd, msg, wparam, lparam)).unwrap_or_else(|_| {
+        // SAFETY: ends this thread's message loop with the panic code (the taskbar gets restored).
+        unsafe { PostQuitMessage(crate::bar_window::PANIC_EXIT_CODE) };
+        LRESULT(0)
+    })
+}
+
+/// Window px -> page DIP, only while open (not while closing).
+fn page_point(p: &Pop, lparam: LPARAM) -> Option<(f32, f32)> {
+    let (x, y) = ((lparam.0 & 0xFFFF) as i16 as f32, ((lparam.0 >> 16) & 0xFFFF) as i16 as f32);
+    p.open.then(|| (x / p.scale, y / p.scale))
+}
+
+fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_TIMER if wparam.0 == TIMER => {
+            with(tick);
+        }
+        WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
+            with(close_pop);
+        }
+        WM_KEYDOWN => {
+            let vk = wparam.0 as u32;
+            with(|p| {
+                let now = Instant::now();
+                let snap = p.snap.clone();
+                if p.page.key(vk, &snap, now) {
+                    ensure_timer(p);
+                    redraw(p);
+                } else if vk == VK_ESCAPE.0 as u32 {
+                    close_pop(p);
+                }
+            });
+        }
+        WM_CHAR => {
+            if let Some(c) = char::from_u32(wparam.0 as u32) {
+                with(|p| {
+                    if p.page.char(c, Instant::now()) {
+                        ensure_timer(p);
+                    }
+                });
+            }
+        }
+        WM_MOUSEMOVE => {
+            let arm = with(|p| {
+                let now = Instant::now();
+                let snap = p.snap.clone();
+                if let Some(pt) = page_point(p, lparam) {
+                    if p.dragging {
+                        p.page.drag(pt, &snap);
+                        redraw(p);
+                    } else if p.page.hover(Some(pt), &snap, now) {
+                        ensure_timer(p);
+                    }
+                }
+                !std::mem::replace(&mut p.tracking, true)
+            });
+            if arm == Some(true) {
+                let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                // SAFETY: asks for WM_MOUSELEAVE on our own window; `t` is a local.
+                let _ = unsafe { TrackMouseEvent(&mut t) };
+            }
+        }
+        WM_MOUSELEAVE => {
+            with(|p| {
+                p.tracking = false;
+                let snap = p.snap.clone();
+                if p.page.hover(None, &snap, Instant::now()) {
+                    ensure_timer(p);
+                }
+            });
+        }
+        WM_MOUSEWHEEL => {
+            // The wheel's point is in screen px; pages only need to know a wheel turned over them.
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0;
+            with(|p| {
+                let snap = p.snap.clone();
+                if p.open && p.page.wheel((0.0, 0.0), delta, &snap, Instant::now()) {
+                    ensure_timer(p);
+                }
+            });
+        }
+        WM_LBUTTONDOWN => {
+            let grab = with(|p| {
+                let snap = p.snap.clone();
+                let now = Instant::now();
+                let grab = page_point(p, lparam).is_some_and(|pt| p.page.down(pt, &snap, now));
+                p.dragging = grab;
+                ensure_timer(p);
+                grab
+            });
+            if grab == Some(true) {
+                // SAFETY: keeps mouse input on our window while dragging.
+                unsafe { SetCapture(hwnd) };
+            }
+        }
+        WM_LBUTTONUP => {
+            let dragged = with(|p| std::mem::replace(&mut p.dragging, false)) == Some(true);
+            // SAFETY: reads and ends the capture taken on button down; also when Esc or focus
+            // loss already ended the drag, or the bar (same thread) would lose its mouse input.
+            if unsafe { GetCapture() } == hwnd {
+                let _ = unsafe { ReleaseCapture() };
+            }
+            let action = with(|p| {
+                let snap = p.snap.clone();
+                let now = Instant::now();
+                let action = match page_point(p, lparam) {
+                    Some(pt) if !dragged => p.page.up(pt, &snap, now),
+                    _ => Action::None,
+                };
+                ensure_timer(p);
+                action
+            });
+            if let Some(a) = action {
+                act(a);
+            }
+        }
+        WM_CAPTURECHANGED => {
+            with(|p| p.dragging = false);
+        }
+        // SAFETY: default handling with the arguments we were given.
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+    LRESULT(0)
+}
+
+fn create(send: fn(Command), on_close: fn()) -> windows::core::Result<()> {
+    let canvas = Canvas::new()?;
+    // SAFETY: class registration and window creation on this thread with static strings.
+    let hwnd = unsafe {
+        let instance = GetModuleHandleW(PCWSTR::null())?;
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance.into(),
+            lpszClassName: w!("IslandDockPopover"),
+            hCursor: crate::scene::arrow_cursor(),
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            w!("IslandDockPopover"),
+            w!("Island Dock"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            HWND::default(),
+            None,
+            instance,
+            None,
+        )?
+    };
+    let now = Instant::now();
+    POP.with(|p| {
+        *p.borrow_mut() = Some(Pop {
+            hwnd,
+            canvas,
+            scale: 1.0,
+            id: PageId::Control,
+            page: make(PageId::Control, send),
+            old: None,
+            geo: ((0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0), Tween::rest(1.0)),
+            anchor: (0.0, 0.0, (0.0, 0.0)),
+            opened: now,
+            closing: None,
+            open: false,
+            shown: false,
+            timer: false,
+            tracking: false,
+            dragging: false,
+            snap: Snapshot::default(),
+            send,
+            on_close,
+        })
+    });
+    Ok(())
+}
+
+/// Opens page `id` under `slot` (the bar item, screen px) below `bar_bottom`, kept inside
+/// `screen` (left, right px). A second click on the open page closes it; another page while
+/// open switches to it. Returns whether the popover is now open.
+pub fn toggle(id: PageId, slot: Rect, bar_bottom: f32, screen: (f32, f32), scale: f32, snap: Snapshot, send: fn(Command), on_close: fn()) -> bool {
+    if POP.with(|p| p.borrow().is_none()) && create(send, on_close).is_err() {
+        return false;
+    }
+    match with(|p| p.open.then_some(p.id)).flatten() {
+        Some(open) if open == id => {
+            close();
+            return false;
+        }
+        Some(_) => return switch(id, slot),
+        None => {}
+    }
+    let hwnd = with(|p| {
+        let now = Instant::now();
+        p.page.closed();
+        (p.id, p.page, p.old) = (id, make(id, send), None);
+        (p.scale, p.snap, p.anchor) = (scale, snap, ((slot.0 + slot.2) / 2.0, bar_bottom, screen));
+        follow_target(p, now, false);
+        (p.opened, p.closing, p.open, p.shown) = (now, None, true, true);
+        render(p, now);
+        ensure_timer(p);
+        p.hwnd
+    });
+    let Some(hwnd) = hwnd else { return false };
+    send(Command::PanelOpen(true));
+    // SAFETY: shows our own window and gives it focus, so a click elsewhere closes it.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNA);
+        let _ = SetForegroundWindow(hwnd);
+    }
+    true
+}
+
+/// Moves the open popover to page `id` under `slot`; false when closed or already there.
+pub fn switch(id: PageId, slot: Rect) -> bool {
+    with(|p| {
+        if !p.open || p.id == id {
+            return false;
+        }
+        let now = Instant::now();
+        let mut old = std::mem::replace(&mut p.page, make(id, p.send));
+        old.closed();
+        p.old = Some((old, now));
+        p.id = id;
+        p.anchor.0 = (slot.0 + slot.2) / 2.0;
+        ensure_timer(p);
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// The page that is open (not closing), if any.
+pub fn open_page() -> Option<PageId> {
+    with(|p| p.open.then_some(p.id)).flatten()
+}
+
+pub fn close() {
+    with(close_pop);
+}
+
+/// A new snapshot from the workers.
+pub fn update(snap: Snapshot) {
+    with(|p| {
+        p.snap = snap;
+        if p.shown {
+            // The page's height may follow the values (outputs, networks): slide to it.
+            if target_rect(p) != p.geo.1 {
+                ensure_timer(p);
+            }
+            redraw(p);
+        }
+    });
+}
+
+/// Closes the window and drops its canvas now, before exit (see `tray_overflow::destroy`).
+pub fn destroy() {
+    if let Some(hwnd) = with(|p| p.hwnd) {
+        // SAFETY: destroys our own window on its own thread; no borrow held.
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
+    POP.with(|p| p.borrow_mut().take());
+}

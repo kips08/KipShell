@@ -121,6 +121,11 @@ pub fn panel_left(center: f32, width: f32, screen: (f32, f32), edge: f32) -> f32
     (center - width / 2.0).min(screen.1 - edge - width).max(screen.0 + edge)
 }
 
+/// `a` moved towards `b` by `u` (0..1), each edge on its own.
+pub fn lerp_rect(a: Rect, b: Rect, u: f32) -> Rect {
+    morph(a, b, u, u)
+}
+
 pub fn contains(r: Rect, x: f32, y: f32) -> bool {
     x >= r.0 && x < r.2 && y >= r.1 && y < r.3
 }
@@ -128,6 +133,21 @@ pub fn contains(r: Rect, x: f32, y: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switch_rect_interpolates() {
+        let (a, b) = ((0.0, 10.0, 100.0, 210.0), (50.0, 10.0, 350.0, 110.0));
+        assert_eq!(lerp_rect(a, b, 0.0), a);
+        assert_eq!(lerp_rect(a, b, 1.0), b);
+        assert_eq!(lerp_rect(a, b, 0.5), (25.0, 10.0, 225.0, 160.0));
+    }
+
+    #[test]
+    fn popover_left_stays_on_screen() {
+        assert_eq!(panel_left(1900.0, 300.0, (0.0, 1920.0), 8.0), 1612.0);
+        assert_eq!(panel_left(10.0, 300.0, (0.0, 1920.0), 8.0), 8.0);
+        assert_eq!(panel_left(960.0, 300.0, (0.0, 1920.0), 8.0), 810.0);
+    }
 
     #[test]
     fn morph_grows_from_the_slot_and_contents_wait_for_045() {

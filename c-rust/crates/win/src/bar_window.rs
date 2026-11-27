@@ -8,7 +8,7 @@
 use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
 use crate::icons::Icons;
 use crate::system::{self, LyricsState, Media, Snapshot, System, WeatherState};
-use crate::{appbar, clock, control_panel, cover, dock_window, media_panel, power, scene, taskbar, tray_host, tray_overflow};
+use crate::{appbar, clock, cover, dock_window, media_panel, popover, power, scene, taskbar, tray_host, tray_overflow};
 use island_core::motion::{press_amount, press_scale, settle, HOVER_SECONDS};
 use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
 use island_core::tray_pins::{decode_mod_list, is_pinned, tray_key, TrayPins};
@@ -811,7 +811,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 lyric_tick(hwnd);
                 redraw(hwnd);
                 media_panel::update(snap.clone());
-                control_panel::update(snap);
+                popover::update(snap);
             }
             LRESULT(0)
         }
@@ -924,7 +924,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 Some(Target::Logo) if right => power::open_start(),
                 Some(Target::Logo) => power::show_menu(hwnd),
                 Some(Target::Panel(hit, slot, bottom, screen, scale, snap)) => {
-                    if control_panel::toggle(slot, bottom, screen, scale, snap, send_command, panel_closed) {
+                    if popover::toggle(popover::PageId::Control, slot, bottom, screen, scale, snap, send_command, panel_closed) {
                         with_bar(|bar| bar.panel_origin = Some(hit));
                         start_animation(hwnd);
                     }
@@ -1128,7 +1128,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     }
     crate::tray_overflow::destroy();
     crate::window_preview::destroy();
-    control_panel::destroy();
+    popover::destroy();
     media_panel::destroy();
     with_bar(|bar| bar.system.as_ref().map(System::stop));
     // Dropped here, not by the thread-local destructor at exit (that turns the exit code into garbage).
