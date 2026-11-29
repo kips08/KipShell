@@ -69,12 +69,35 @@ impl Brightness {
             let mut input = None;
             class?.GetMethod(w!("WmiSetBrightness"), 0, &mut input, std::ptr::null_mut()).ok()?;
             let args = input?.SpawnInstance(0).ok()?;
-            args.Put(w!("Timeout"), 0, &VARIANT::from(0u32), 0).ok()?;
+            // WMI takes a CIM uint32 as VT_I4 only; VT_UI4 is a type mismatch.
+            args.Put(w!("Timeout"), 0, &VARIANT::from(0i32), 0).ok()?;
             args.Put(w!("Brightness"), 0, &VARIANT::from(level.min(100)), 0).ok()?;
             self.wmi
                 .ExecMethod(&path, &BSTR::from("WmiSetBrightness"), WBEM_GENERIC_FLAG_TYPE(0), None, &args, None, None)
                 .ok()?;
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Changes the real panel's brightness and puts it back. Run by hand on a laptop:
+    /// cargo test -p island-win brightness -- --ignored
+    #[test]
+    #[ignore]
+    fn set_changes_the_panel_level() {
+        // SAFETY: COM for this test thread.
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let b = Brightness::new().expect("wmi");
+        let was = b.read().expect("a built-in panel");
+        let want = if was > 50 { was - 20 } else { was + 20 };
+        let set = b.set(want);
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let now = b.read();
+        b.set(was);
+        assert_eq!((set, now), (Some(()), Some(want)));
     }
 }
