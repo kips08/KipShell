@@ -21,6 +21,7 @@ pub mod popover;
 pub mod glass;
 pub mod settings_window;
 pub mod toast;
+pub mod store;
 
 #[cfg(test)]
 mod sqlite_check {
