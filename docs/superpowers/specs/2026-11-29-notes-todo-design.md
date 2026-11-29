@@ -49,16 +49,16 @@ Tidak ada data notes/to-do lama untuk diimpor: fitur notes mod mati secara defau
 Isi note **disimpan sebagai Markdown dan diedit sebagai teks biasa**, seperti di editor Markdown polos. Tampilan Markdown yang dirender (judul tebal, daftar berpoin) **tidak** dibuat di tahap ini. Alasannya: kotak teks bawaan Windows tidak bisa merender, dan renderer sendiri butuh editor sendiri.
 
 ### Popup bar
-- Item bar baru `todo` (ikon centang Segoe Fluent), di antara Control Center dan jam pada urutan default. Bisa diatur seperti item lain lewat `bar.items`. Badge kecil berisi jumlah to-do terlambat + hari ini yang belum selesai (kosong kalau 0).
+- Item bar baru `todo` (ikon centang Segoe Fluent), di antara Control Center dan jam pada urutan default. Bisa diatur seperti item lain lewat `bar.items`. Pengguna yang sudah punya daftar `bar.items` tersimpan mendapat `todo` disisipkan sekali sebelum `clock` *(usulan saya)*. Badge kecil berisi jumlah to-do terlambat + hari ini yang belum selesai (kosong kalau 0).
 - Isi popup (lebar seperti popover lain):
   - Judul "To-do hari ini".
   - Kotak satu baris "Tambah to-do…": Enter menambah to-do tanpa deadline di grup default ("Tugas"). Kalau teksnya diawali `#`, masuk ke Notes sebagai note baru.
-  - Bagian "Terlambat" (merah) lalu "Hari ini": maksimal 8 baris total, dengan centang dan jam. Klik centang = selesai (dengan animasi singkat). Klik baris = buka jendela pada to-do itu.
+  - Bagian "Terlambat" (merah), "Hari ini", lalu "Tanpa tanggal" (to-do tanpa deadline yang belum selesai, terbaru dulu): maksimal 8 baris total, dengan centang dan jam. Dengan begitu to-do yang baru ditambah lewat kotak cepat langsung terlihat *(usulan saya)*. Badge hanya menghitung Terlambat + Hari ini. Klik centang = selesai (dengan animasi singkat). Klik baris = buka jendela pada to-do itu.
   - Tombol "Buka Notes & To-do".
 
 ### Pengingat
 - Per to-do: Tidak ada / Saat deadline / 5 / 15 / 30 menit / 1 jam / 1 hari sebelum. Boleh lebih dari satu. To-do baru yang diberi deadline otomatis mendapat "Saat deadline" + "15 menit sebelum" (spec utama bagian 8).
-- Pengingat tampil sebagai **notifikasi Windows dari "KipShell"**: judul to-do, jam deadline, dan tombol "Selesai" serta "Tunda 10 menit". Klik notifikasi membuka jendela pada to-do itu.
+- Pengingat tampil sebagai **notifikasi Windows dari "KipShell"** saja. Spec utama menyebut banner di bar sekaligus toast; banner di bar untuk semua notifikasi adalah bagian tahap 6, jadi ditunda ke sana *(usulan saya)*. Toast Windows sendiri sudah muncul sebagai banner di layar: judul to-do, jam deadline, dan tombol "Selesai" serta "Tunda 10 menit". Klik notifikasi membuka jendela pada to-do itu.
 - Kalau KipShell tidak berjalan saat waktunya, pengingat yang terlewat (kurang dari 24 jam) muncul begitu KipShell jalan lagi, maksimal 3 sekaligus. Yang lebih lama ditandai terlewat tanpa notifikasi.
 - Mengubah deadline mengatur ulang pengingat yang belum berbunyi. To-do yang selesai tidak memunculkan pengingat.
 - Jangan Ganggu Windows dihormati oleh Windows sendiri (notifikasi masuk ke panel jam).
@@ -103,8 +103,10 @@ Pengguna menyerahkan cara membangun ke saya; A dipilih oleh saya.
 - Grup default dibuat saat database pertama kali dibuat: "Tugas" (to-do) dan "Catatan" (notes). Grup default tidak bisa dihapus.
 - Menghapus grup: isinya pindah ke grup default (tidak ikut terhapus).
 - Penulisan dari satu thread: semua akses database lewat satu thread pekerja `store` dengan perintah (`Command`) dan snapshot, seperti pola `system/mod.rs`. Thread UI tidak pernah menunggu disk.
-- `PRAGMA journal_mode=WAL; synchronous=NORMAL;` dan cek `PRAGMA integrity_check` saat start. Kalau rusak: file disalin ke `data.corrupt-<waktu>.db`, pengguna diberi tahu, dan database baru dibuat dari salinan `data.bak` terakhir.
-- Salinan harian `data.bak` lewat backup API SQLite saat start (maksimal sekali per hari), 7 salinan terakhir disimpan di `%APPDATA%\KipShell\backup\`.
+- `PRAGMA journal_mode=WAL; synchronous=NORMAL;` dan cek `PRAGMA integrity_check` saat start. Kalau rusak: file disalin ke `data.corrupt-<waktu>.db`, pengguna diberi tahu, dan data dipulihkan seperti di bawah.
+- Salinan lewat backup API SQLite ke `%APPDATA%\KipShell\backup\`: tiap jam bila ada perubahan (24 terakhir disimpan) dan satu per hari (7 terakhir). Kehilangan terburuk saat file rusak: perubahan ≤ 1 jam *(usulan saya)*.
+- Saat rusak, sebelum memulihkan dari salinan: baris yang masih terbaca dari file rusak disalin per tabel ke database baru (baris yang gagal dibaca dilewati), lalu baris dari salinan terakhir yang tidak ada di sana ditambahkan (berdasarkan `id`, ambil `updated_at` terbaru). Kalau file rusak tak bisa dibuka sama sekali: pulih dari salinan terakhir. Pengguna diberi tahu sekali lewat notifikasi *(usulan saya)*.
+- Subtask adalah baris `tasks` dengan `parent_task_id`, tetapi **hanya tampil di dalam induknya**: tidak dihitung di angka sidebar dan badge, tidak muncul sendiri di Hari ini/cari/Baru dihapus, tidak punya deadline atau pengingat sendiri. Menghapus induk ikut menghapus (lunak) subtasknya *(usulan saya)*.
 - Aturan murni yang dites di `core`: tampilan Hari ini/Terlambat/Akan datang dari waktu sekarang (zona waktu lokal), urutan to-do dan notes, waktu pengingat dari deadline + offset, pengingat terlewat (< 24 jam, maks 3), penyaringan cari, penghapusan setelah 30 hari, parse input cepat (`#` = note).
 
 ### Jendela (`win::notes_window`)
@@ -120,6 +122,7 @@ Pengguna menyerahkan cara membangun ke saya; A dipilih oleh saya.
 - Thread `store` menghitung pengingat berikutnya dan memeriksa tiap 30 dtk (atau tepat saat waktunya, mana yang lebih dulu).
 - Notifikasi lewat `ToastNotificationManager::CreateToastNotifierWithId(AUMID)` dengan AUMID `KipShell`. Windows mewajibkan aplikasi tanpa paket punya shortcut Start Menu dengan AUMID itu: KipShell membuat/memperbarui `%APPDATA%\Microsoft\Windows\Start Menu\Programs\KipShell.lnk` (IShellLink + `PKEY_AppUserModel_ID`) saat start bila belum ada. **Ini risiko pertama: di-spike lebih dulu** (toast muncul dari exe di `%LOCALAPPDATA%\Programs\KipShell` yang dijalankan elevated oleh Task Scheduler).
 - Tombol "Selesai"/"Tunda" dan klik: aktivasi toast lewat argumen di XML dan event `Activated` pada `ToastNotification` yang masih hidup di proses. Kalau proses sudah tidak memegang objeknya (setelah restart), klik cukup membuka jendela lewat argumen baris perintah `kipshell.exe --open-todo <id>` yang diteruskan ke instance berjalan. *(Detail diserahkan ke pembangun setelah spike.)*
+- **Spike lulus** bila, dari exe yang dijalankan elevated oleh Task Scheduler: (1) toast muncul dengan nama KipShell, (2) saat KipShell masih berjalan, klik toast membuka jendela pada to-do itu dan tombol Selesai/Tunda bekerja. Klik pada toast lama setelah KipShell di-restart boleh hanya membuka jendela Notes & To-do (atau tidak melakukan apa-apa kalau penerusan ke instance elevated diblokir Windows); itu tidak menggagalkan spike. Penerusan dari salinan non-elevated ke instance berjalan memakai `WM_COPYDATA` yang diizinkan lewat `ChangeWindowMessageFilterEx` *(usulan saya)*.
 - Rencana cadangan kalau toast gagal: banner KipShell sendiri di bawah bar (layered window kecil, 6 dtk) — lebih banyak pekerjaan, hanya kalau spike gagal.
 
 ## 8. Yang diserahkan ke pembangun
