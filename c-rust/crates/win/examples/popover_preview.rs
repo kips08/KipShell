@@ -21,6 +21,7 @@ fn sample() -> Snapshot {
         outputs: vec![("a".into(), "Speakers (Realtek Audio)".into(), true), ("b".into(), "Headphones".into(), false)],
         wifi: Some(Wifi { on: true, connected: true, ssid: "Rumah".into(), signal: 80 }),
         bluetooth: Some(false),
+        dnd: Some(true),
         brightness: Some(60),
         weather: WeatherState::Ready(Weather {
             temp_c: 27.4,

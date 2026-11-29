@@ -10,6 +10,7 @@
 
 mod audio;
 mod brightness;
+mod dnd;
 mod http;
 mod lyrics;
 mod media;
@@ -88,6 +89,8 @@ pub struct Snapshot {
     pub battery_secs: Option<u32>,
     /// Windows' notifications, newest first; None when they can't be read (no access).
     pub notices: Option<Vec<Notice>>,
+    /// Windows' Do Not Disturb; None when it can't be read here.
+    pub dnd: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +115,7 @@ pub enum Command {
     /// Remove one notification (by its id), or all of them.
     NoticeDismiss(u32),
     NoticeClear,
+    SetDnd(bool),
 }
 
 pub struct Config {
@@ -389,6 +393,11 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
                     shared.update(|s| s.notices.iter_mut().for_each(|list| list.retain(|x| x.id != id)));
                     next_notices = Instant::now();
                 }
+                Command::SetDnd(on) => {
+                    if dnd::set(on).is_some() {
+                        shared.update(|s| s.dnd = Some(on));
+                    }
+                }
                 Command::NoticeClear => {
                     if let Some(n) = &notices {
                         n.clear();
@@ -442,9 +451,11 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
         if now >= next_radios {
             next_radios = now + Duration::from_secs(if panel_open { 5 } else { 60 });
             let bt = radios::state(radios::Kind::Bluetooth);
+            let quiet = dnd::read();
             let level = screen.as_ref().and_then(|s| s.read());
             shared.update(|s| {
                 s.bluetooth = bt;
+                s.dnd = quiet;
                 s.brightness = level.or(s.brightness);
             });
         }

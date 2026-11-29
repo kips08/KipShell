@@ -27,7 +27,8 @@ pub struct Layout {
     pub connectivity: Rect,
     pub wifi: Rect,
     pub bluetooth: Rect,
-    /// 2x2 beside it.
+    /// Do Not Disturb (2x1) over the weather (2x1), beside it.
+    pub focus: Rect,
     pub weather: Rect,
     pub display: Rect,
     pub display_slider: Rect,
@@ -69,7 +70,8 @@ impl Layout {
             connectivity,
             wifi: (connectivity.0, connectivity.1, connectivity.2, mid),
             bluetooth: (connectivity.0, mid, connectivity.2, connectivity.3),
-            weather: cell(2.0, 0.0, 2.0, 2.0),
+            focus: cell(2.0, 0.0, 2.0, 1.0),
+            weather: cell(2.0, 1.0, 2.0, 1.0),
             display,
             display_slider: slider_in(display),
             sound,
@@ -259,10 +261,18 @@ mod tests {
     }
 
     #[test]
+    fn focus_sits_over_weather_beside_connectivity() {
+        let l = Layout::new(true);
+        assert_eq!(l.focus, cell(2.0, 0.0, 2.0, 1.0));
+        assert_eq!(l.weather, cell(2.0, 1.0, 2.0, 1.0));
+        assert_eq!((l.focus.1, l.weather.3), (l.connectivity.1, l.connectivity.3), "together as tall as connectivity");
+    }
+
+    #[test]
     fn modules_never_overlap_and_the_height_covers_them() {
         for battery in [true, false] {
             let l = Layout::new(battery);
-            let mut all = vec![l.connectivity, l.weather, l.display, l.sound, l.cpu, l.ram, l.settings];
+            let mut all = vec![l.connectivity, l.focus, l.weather, l.display, l.sound, l.cpu, l.ram, l.settings];
             all.extend(l.battery);
             for (i, a) in all.iter().enumerate() {
                 assert!(a.0 >= EDGE && a.2 <= WIDTH - EDGE, "{a:?}");

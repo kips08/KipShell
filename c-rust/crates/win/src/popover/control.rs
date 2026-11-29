@@ -20,6 +20,7 @@ const WISH_RADIO: Duration = Duration::from_secs(4);
 const BLUETOOTH: &str = "\u{E702}";
 const BRIGHTNESS: &str = "\u{E706}";
 const GEAR: &str = "\u{E713}";
+const MOON: &str = "\u{E708}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Spot {
@@ -27,6 +28,7 @@ enum Spot {
     WifiTile,
     BtCircle,
     BtTile,
+    Dnd,
     Brightness,
     Mute,
     Volume,
@@ -88,6 +90,7 @@ pub struct Control {
     send: fn(Command),
     wifi: Wish<bool>,
     bluetooth: Wish<bool>,
+    dnd: Wish<bool>,
     brightness: Wish<u8>,
     sound: SoundWishes,
     /// Showing the sound output list instead of the sections.
@@ -102,6 +105,7 @@ impl Control {
             send,
             wifi: Wish(None),
             bluetooth: Wish(None),
+            dnd: Wish(None),
             brightness: Wish(None),
             sound: SoundWishes::default(),
             devices: false,
@@ -119,6 +123,9 @@ impl Control {
         }
         if let (Some(_), Some(on)) = (s.bluetooth, self.bluetooth.get(WISH_RADIO)) {
             s.bluetooth = Some(on);
+        }
+        if let (Some(_), Some(on)) = (s.dnd, self.dnd.get(WISH_RADIO)) {
+            s.dnd = Some(on);
         }
         if let (Some(_), Some(b)) = (s.brightness, self.brightness.get(WISH_SLIDER)) {
             s.brightness = Some(b);
@@ -146,6 +153,7 @@ impl Control {
             (l.wifi, Spot::WifiTile, true),
             (circle(l.bluetooth), Spot::BtCircle, v.bluetooth.is_some()),
             (l.bluetooth, Spot::BtTile, true),
+            (l.focus, Spot::Dnd, v.dnd.is_some()),
             (l.display_slider, Spot::Brightness, v.brightness.is_some()),
             ((l.sound_slider.0, l.sound_slider.1, l.sound_slider.0 + SLIDER, l.sound_slider.3), Spot::Mute, v.volume.is_some()),
             (l.sound_slider, Spot::Volume, v.volume.is_some()),
@@ -213,7 +221,19 @@ impl Control {
         self.radio_row(ui, l.wifi, (self.lit(Spot::WifiTile, now), self.lit(Spot::WifiCircle, now)), &wifi_glyph_s, wifi_on, "Wi-Fi", &wifi_sub);
         self.radio_row(ui, l.bluetooth, (self.lit(Spot::BtTile, now), self.lit(Spot::BtCircle, now)), BLUETOOTH, v.bluetooth, "Bluetooth", bt_sub);
 
-        // Weather: a big emoji, the temperature large, then the condition and the place.
+        // Do Not Disturb: the whole module toggles it; the lit circle says it's on (macOS Focus).
+        let dnd_lit = self.lit(Spot::Dnd, now);
+        ui.module(l.focus, MODULE_RADIUS, dnd_lit.min(1.0));
+        let f = l.focus;
+        let (cx, cy, rad) = (f.0 + INSET + 18.0, (f.1 + f.3) / 2.0, 18.0);
+        let fill = if v.dnd == Some(true) { (ACCENT, 1.0) } else { (WHITE, 0.14) };
+        ui.canvas.circle(ui.point(cx, cy), rad * ui.scale, fill.0, fill.1 * ui.alpha);
+        ui.centered(MOON, Font::Icon, (cx - rad, cy - rad, cx + rad, cy + rad), WHITE, if v.dnd.is_some() { 1.0 } else { 0.4 });
+        let text = (cx + rad + 10.0, f.2 - 10.0);
+        ui.label("Jangan", Font::Text, (text.0, cy - 17.0, text.1, cy), false, 0.95);
+        ui.label("Ganggu", Font::Text, (text.0, cy, text.1, cy + 17.0), false, 0.95);
+
+        // Weather, compact: the emoji, the temperature, then the condition and the place.
         let r = l.weather;
         ui.module(r, MODULE_RADIUS, 0.0);
         let (icon, temp, cond, place) = match &v.weather {
@@ -222,17 +242,16 @@ impl Control {
             WeatherState::Failed(e) => ("🌐", String::new(), "Cuaca".to_owned(), e.clone()),
             WeatherState::Off => ("🌤️", String::new(), "Cuaca".to_owned(), "Dimatikan".to_owned()),
         };
-        let (ex, ey) = (r.0 + INSET + 14.0, r.1 + INSET + 14.0);
+        let (ex, ey) = (r.0 + INSET + 14.0, (r.1 + r.3) / 2.0);
         let center = ui.point(ex, ey);
-        ui.canvas.scale_around(center, 1.9);
+        ui.canvas.scale_around(center, 1.6);
         ui.centered(icon, Font::Emoji, (ex - 12.0, ey - 12.0, ex + 12.0, ey + 12.0), WHITE, 1.0);
         ui.canvas.scale_around(center, 1.0);
-        let text = (r.0 + INSET, r.2 - INSET);
-        if !temp.is_empty() {
-            ui.label(&temp, Font::Sized(crate::canvas::Face::Display, true, 280), (text.0, r.1 + 50.0, text.1, r.1 + 86.0), false, 0.95);
-        }
-        ui.label(&cond, Font::Value, (text.0, r.3 - 46.0, text.1, r.3 - 30.0), false, 0.9);
-        ui.label(&place, Font::Value, (text.0, r.3 - 30.0, text.1, r.3 - 14.0), false, 0.55);
+        let (left, right, mid) = (r.0 + INSET + 40.0, r.2 - 10.0, (r.1 + r.3) / 2.0);
+        let big = if temp.is_empty() { cond.clone() } else { temp };
+        let small = if big == cond { place } else { cond };
+        ui.label(&big, Font::Sized(crate::canvas::Face::Display, true, 180), (left, mid - 21.0, right, mid + 2.0), false, 0.95);
+        ui.label(&small, Font::Sized(crate::canvas::Face::Text, true, 95), (left, mid + 2.0, right, mid + 17.0), false, 0.6);
 
         ui.module(l.display, MODULE_RADIUS, 0.0);
         ui.label("Layar", Font::Text, (l.display.0 + INSET, l.display.1 + 4.0, l.display.2 - INSET, l.display.1 + 26.0), false, 0.95);
@@ -365,6 +384,11 @@ impl Page for Control {
                 let on = v.bluetooth != Some(true);
                 self.bluetooth.set(on);
                 (self.send)(Command::SetBluetooth(on));
+            }
+            Spot::Dnd => {
+                let on = v.dnd != Some(true);
+                self.dnd.set(on);
+                (self.send)(Command::SetDnd(on));
             }
             Spot::WifiTile => return Action::Uri("ms-settings:network-wifi"),
             Spot::BtTile => return Action::Uri("ms-settings:bluetooth"),
