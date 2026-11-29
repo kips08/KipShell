@@ -385,6 +385,47 @@ impl Canvas {
         }
     }
 
+    /// Liquid Glass light on a rounded shape: a soft sheen over its top and a 1 px rim that is
+    /// bright along the top edge, faint at the sides and catches a little light at the bottom.
+    /// `strength` scales it (panels 1, modules inside them less).
+    pub fn glass_edge(&mut self, rect: (f32, f32, f32, f32), radius: f32, strength: f32) {
+        use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
+        use windows::Win32::Graphics::Direct2D::{D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES};
+        let white = |a: f32| color(Rgb(255, 255, 255), a * strength);
+        let (top, bottom) = (rect.1, rect.3);
+        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F { x: rect.0, y: top },
+            endPoint: D2D_POINT_2F { x: rect.0, y: bottom },
+        };
+        let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: white(a) };
+        let sheen = [stop(0.0, 0.10), stop(0.42, 0.0), stop(1.0, 0.0)];
+        // Bright within the corner radius at the top, so the curve itself seems to catch light.
+        let bend = (radius / (bottom - top).max(1.0)).clamp(0.02, 0.4);
+        let rim = [stop(0.0, 0.60), stop(bend, 0.30), stop(0.5, 0.08), stop(1.0 - bend, 0.12), stop(1.0, 0.28)];
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: rect.0, top, right: rect.2, bottom },
+            radiusX: radius,
+            radiusY: radius,
+        };
+        let inner = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: rect.0 + 0.5, top: top + 0.5, right: rect.2 - 0.5, bottom: bottom - 0.5 },
+            ..rr
+        };
+        // SAFETY: draws inside an open BeginDraw; the stop arrays and brushes live for the calls.
+        unsafe {
+            if let Ok(stops) = self.target.CreateGradientStopCollection(&sheen, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                if let Ok(brush) = self.target.CreateLinearGradientBrush(&line, None, &stops) {
+                    self.target.FillRoundedRectangle(&rr, &brush);
+                }
+            }
+            if let Ok(stops) = self.target.CreateGradientStopCollection(&rim, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                if let Ok(brush) = self.target.CreateLinearGradientBrush(&line, None, &stops) {
+                    self.target.DrawRoundedRectangle(&inner, &brush, 1.0, None);
+                }
+            }
+        }
+    }
+
     pub fn circle(&mut self, center: (f32, f32), radius: f32, rgb: Rgb, alpha: f32) {
         let e = D2D1_ELLIPSE { point: D2D_POINT_2F { x: center.0, y: center.1 }, radiusX: radius, radiusY: radius };
         // SAFETY: draws inside an open BeginDraw; the brush lives for the call.

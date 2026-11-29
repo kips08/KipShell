@@ -188,7 +188,7 @@ fn render(w: &mut Win, now: Instant) {
     w.canvas.scale_around((width / 2.0, height / 2.0), k);
     let shape = (0.0, 0.0, width, height);
     glass_clip(w, (width, height), k);
-    w.canvas.rounded(shape, RADIUS * s, BG, crate::glass::fill_alpha(), Some((WHITE, 0.12)));
+    crate::glass::panel(&mut w.canvas, shape, RADIUS * s, BG);
     w.canvas.line((form::SIDEBAR * s, 0.0), (form::SIDEBAR * s, height), WHITE, 0.08, 1.0);
 
     // Close button, macOS red; its x shows on hover.

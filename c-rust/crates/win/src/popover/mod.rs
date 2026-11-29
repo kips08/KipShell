@@ -219,7 +219,7 @@ fn render(p: &mut Pop, now: Instant) {
     let shape = (0.0, 0.0, w, h);
     let radius = p.page.radius() * s;
     glass_clip(p, (w, h), k, radius);
-    p.canvas.rounded(shape, radius, BG, crate::glass::fill_alpha(), Some((ui::WHITE, 0.12)));
+    crate::glass::panel(&mut p.canvas, shape, radius, BG);
     p.canvas.clip(shape);
     let (out, fade) = p.old.as_ref().map_or((0.0, 1.0), |(_, at, start)| crossfade(*start, (now - *at).as_secs_f32()));
     let snap = p.snap.clone();

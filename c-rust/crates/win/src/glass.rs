@@ -7,6 +7,7 @@
 //! SetWindowCompositionAttribute is undocumented but stable since Windows 10; looked up at run
 //! time, and a missing export just leaves the windows solid.
 
+use island_core::bar::Rgb;
 use std::cell::Cell;
 use std::ffi::c_void;
 use windows::core::{s, w, PCWSTR};
@@ -18,13 +19,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_HIDE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-/// Tint on the blur (AABBGGRR): a little of the panels' dark grey.
-const TINT: u32 = 0x40201c1c;
+/// Tint on the blur (AABBGGRR): a breath of dark, so the glass stays clear (Tahoe).
+const TINT: u32 = 0x22141010;
 const ACCENT_DISABLED: u32 = 0;
 const ACCENT_ACRYLIC: u32 = 4;
 const WCA_ACCENT_POLICY: u32 = 19;
 /// How see-through the panels' own fill is over the blur.
-pub const FILL_ALPHA: f32 = 0.62;
+pub const FILL_ALPHA: f32 = 0.34;
 
 thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
@@ -42,6 +43,16 @@ pub fn set_enabled(on: bool) {
 /// The panels' fill alpha: solid, or see-through over the blur.
 pub fn fill_alpha() -> f32 {
     if enabled() { FILL_ALPHA } else { 1.0 }
+}
+
+/// A panel's background: solid with a faint border, or thin glass with its specular edge.
+pub fn panel(canvas: &mut crate::canvas::Canvas, shape: (f32, f32, f32, f32), radius: f32, bg: Rgb) {
+    if enabled() {
+        canvas.rounded(shape, radius, bg, FILL_ALPHA, None);
+        canvas.glass_edge(shape, radius, 1.0);
+    } else {
+        canvas.rounded(shape, radius, bg, 1.0, Some((Rgb(255, 255, 255), 0.12)));
+    }
 }
 
 #[repr(C)]

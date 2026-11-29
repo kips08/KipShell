@@ -250,7 +250,13 @@ fn render(hwnd: HWND, d: &mut Dock) {
         let w = rect_to_window(edge, dep, r);
         (w.0 * s, w.1 * s, w.2 * s, w.3 * s)
     };
-    d.canvas.rounded(px(f.shelf), d.m.radius * s, SHELF, SHELF_ALPHA, Some((Rgb(255, 255, 255), BORDER_ALPHA)));
+    if crate::glass::enabled() {
+        // Over its blur backdrop the shelf is mostly clear glass.
+        d.canvas.rounded(px(f.shelf), d.m.radius * s, SHELF, SHELF_ALPHA * 0.5, None);
+        d.canvas.glass_edge(px(f.shelf), d.m.radius * s, 1.0);
+    } else {
+        d.canvas.rounded(px(f.shelf), d.m.radius * s, SHELF, SHELF_ALPHA, Some((Rgb(255, 255, 255), BORDER_ALPHA)));
+    }
     // SAFETY: reads the foreground window handle.
     let front = unsafe { GetForegroundWindow() }.0 as isize;
     let now = Instant::now();

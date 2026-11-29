@@ -42,14 +42,19 @@ impl Ui<'_> {
     }
 
     pub fn card(&mut self, r: Rect, hover: f32) {
-        let rr = self.at(r);
-        self.canvas.rounded(rr, CARD_RADIUS * self.scale, WHITE, (0.07 + 0.05 * hover) * self.alpha, None);
+        self.module(r, CARD_RADIUS, hover);
     }
 
-    /// A Control Center module: a rounded card with its own corner radius.
+    /// A Control Center module: a rounded card with its own corner radius. On glass it is a
+    /// lens of its own: a touch lighter, with the panel's specular edge, softer.
     pub fn module(&mut self, r: Rect, radius: f32, hover: f32) {
         let rr = self.at(r);
-        self.canvas.rounded(rr, radius * self.scale, WHITE, (0.08 + 0.05 * hover) * self.alpha, None);
+        let glass = crate::glass::enabled();
+        let base = if glass { 0.10 } else { 0.08 };
+        self.canvas.rounded(rr, radius * self.scale, WHITE, (base + 0.05 * hover) * self.alpha, None);
+        if glass {
+            self.canvas.glass_edge(rr, radius * self.scale, 0.55 * self.alpha);
+        }
     }
 
     /// A progress ring from twelve o'clock, clockwise: a faint full track and `value` 0..1 of it lit.
