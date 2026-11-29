@@ -1,0 +1,621 @@
+//! Notes and to-dos: the model, the edits the UI sends, and the view, sort and reminder rules.
+//! Times are unix seconds (UTC); `offset` is local seconds east of UTC.
+//! The `Debug` derives are for tests only: note and to-do text is never logged.
+
+use crate::calendar;
+use std::cmp::Reverse;
+
+/// The braced UUID text `tray_pins::guid_string` makes.
+pub type Id = String;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Note,
+    Task,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default)]
+pub enum Priority {
+    #[default]
+    None = 0,
+    Low = 1,
+    Medium = 2,
+    High = 3,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub id: Id,
+    pub kind: Kind,
+    pub parent: Option<Id>,
+    pub name: String,
+    pub sort: i64,
+    pub builtin: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub id: Id,
+    pub group: Id,
+    pub title: String,
+    pub body: String,
+    pub pinned: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Task {
+    pub id: Id,
+    pub group: Id,
+    pub parent: Option<Id>,
+    pub title: String,
+    pub description: String,
+    pub due: Option<i64>,
+    pub priority: Priority,
+    pub done_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reminder {
+    pub id: Id,
+    pub task: Id,
+    pub offset_min: i64,
+    pub fired_at: Option<i64>,
+    pub snoozed_until: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Board {
+    pub groups: Vec<Group>,
+    pub notes: Vec<Note>,
+    pub tasks: Vec<Task>,
+    pub reminders: Vec<Reminder>,
+}
+
+/// What the UI asks the store to change.
+pub enum Edit {
+    AddGroup { id: Id, kind: Kind, parent: Option<Id>, name: String },
+    RenameGroup { id: Id, name: String },
+    /// Contents move to the builtin group of its kind.
+    DeleteGroup { id: Id },
+    AddTask { id: Id, group: Id, parent: Option<Id>, title: String, due: Option<i64> },
+    UpdateTask { id: Id, title: String, description: String, due: Option<i64>, priority: Priority, group: Id },
+    SetDone { id: Id, done: bool },
+    SetReminders { task: Id, offsets: Vec<i64> },
+    AddNote { id: Id, group: Id, title: String, body: String },
+    UpdateNote { id: Id, title: String, body: String, pinned: bool, group: Id },
+    /// A note or a task (a task takes its subtasks).
+    Delete { id: Id },
+    Restore { id: Id },
+    ReminderFired { id: Id },
+    Snooze { reminder: Id, until: i64 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bucket {
+    Overdue,
+    Today,
+    Upcoming,
+    Undated,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum View {
+    Today,
+    Overdue,
+    Upcoming,
+    All,
+    Group(Id),
+    Deleted,
+}
+
+/// What the bar's one-line box adds.
+pub enum Quick {
+    Task(String),
+    Note(String),
+    Nothing,
+}
+
+/// Reminder ids: `fire` shows a toast, `missed` is only marked fired.
+pub struct Due {
+    pub fire: Vec<Id>,
+    pub missed: Vec<Id>,
+}
+
+pub const DEFAULT_OFFSETS: [i64; 2] = [0, 15];
+pub const OFFSET_CHOICES: [i64; 6] = [0, 5, 15, 30, 60, 1440];
+pub const PURGE_SECS: i64 = 30 * 86_400;
+pub const MISSED_WINDOW_SECS: i64 = 86_400;
+pub const MAX_CATCH_UP: usize = 3;
+pub const POPUP_ROWS: usize = 8;
+pub const TITLE_MAX: usize = 300;
+
+fn local_day(t: i64, offset: i64) -> i64 {
+    (t + offset).div_euclid(86_400)
+}
+
+pub fn bucket(t: &Task, now: i64, offset: i64) -> Bucket {
+    let Some(due) = t.due else { return Bucket::Undated };
+    let (day, today) = (local_day(due, offset), local_day(now, offset));
+    if (due < now && t.done_at.is_none()) || day < today {
+        Bucket::Overdue
+    } else if day == today {
+        Bucket::Today
+    } else {
+        Bucket::Upcoming
+    }
+}
+
+/// Top-level tasks of a view: undone first (overdue, then due, priority, age), done ones after.
+pub fn tasks_in<'a>(b: &'a Board, view: &View, now: i64, offset: i64, query: &str) -> Vec<&'a Task> {
+    let mut out: Vec<&Task> = b
+        .tasks
+        .iter()
+        .filter(|t| t.parent.is_none() && t.deleted_at.is_some() == (*view == View::Deleted))
+        .filter(|t| match view {
+            View::Today => bucket(t, now, offset) == Bucket::Today,
+            View::Overdue => bucket(t, now, offset) == Bucket::Overdue,
+            View::Upcoming => bucket(t, now, offset) == Bucket::Upcoming,
+            View::All | View::Deleted => true,
+            View::Group(id) => t.group == *id,
+        })
+        .filter(|t| matches(query, &t.title, &t.description))
+        .collect();
+    if *view == View::Deleted {
+        out.sort_by_key(|t| Reverse(t.deleted_at));
+    } else {
+        out.sort_by_key(|t| {
+            let undone = (bucket(t, now, offset) != Bucket::Overdue, t.due.is_none(), t.due, Reverse(t.priority), t.created_at);
+            (t.done_at.is_some(), Reverse(t.done_at), undone)
+        });
+    }
+    out
+}
+
+/// Undone top-level tasks in a view.
+pub fn count(b: &Board, view: &View, now: i64, offset: i64) -> usize {
+    tasks_in(b, view, now, offset, "").iter().filter(|t| t.done_at.is_none()).count()
+}
+
+pub fn badge(b: &Board, now: i64, offset: i64) -> usize {
+    count(b, &View::Overdue, now, offset) + count(b, &View::Today, now, offset)
+}
+
+/// Live notes (all groups for `None`), pinned first, then last changed.
+pub fn notes_in<'a>(b: &'a Board, group: Option<&str>, query: &str) -> Vec<&'a Note> {
+    let mut out: Vec<&Note> = b
+        .notes
+        .iter()
+        .filter(|n| n.deleted_at.is_none() && group.is_none_or(|g| n.group == g) && matches(query, &n.title, &n.body))
+        .collect();
+    out.sort_by_key(|n| (Reverse(n.pinned), Reverse(n.updated_at)));
+    out
+}
+
+/// Live subtasks, in the order they were made.
+pub fn subtasks<'a>(b: &'a Board, parent: &str) -> Vec<&'a Task> {
+    let mut out: Vec<&Task> =
+        b.tasks.iter().filter(|t| t.deleted_at.is_none() && t.parent.as_deref() == Some(parent)).collect();
+    out.sort_by_key(|t| t.created_at);
+    out
+}
+
+/// The bar popup: undone overdue, today, then undated (newest first), at most `POPUP_ROWS`.
+pub fn popup_rows<'a>(b: &'a Board, now: i64, offset: i64) -> Vec<(Bucket, &'a Task)> {
+    let undone = |view| tasks_in(b, &view, now, offset, "").into_iter().filter(|t| t.done_at.is_none());
+    let mut undated: Vec<&Task> = undone(View::All).filter(|t| t.due.is_none()).collect();
+    undated.sort_by_key(|t| Reverse(t.created_at));
+    undone(View::Overdue)
+        .map(|t| (Bucket::Overdue, t))
+        .chain(undone(View::Today).map(|t| (Bucket::Today, t)))
+        .chain(undated.into_iter().map(|t| (Bucket::Undated, t)))
+        .take(POPUP_ROWS)
+        .collect()
+}
+
+/// Every word of `query` appears in the title or body, ignoring case; an empty query matches.
+pub fn matches(query: &str, title: &str, body: &str) -> bool {
+    let text = format!("{title}\n{body}").to_lowercase();
+    query.to_lowercase().split_whitespace().all(|w| text.contains(w))
+}
+
+pub fn parse_quick(s: &str) -> Quick {
+    let s = s.trim();
+    match s.strip_prefix('#') {
+        _ if s.is_empty() => Quick::Nothing,
+        Some(rest) if rest.trim().is_empty() => Quick::Nothing,
+        Some(rest) => Quick::Note(rest.trim().to_owned()),
+        None => Quick::Task(s.chars().take(TITLE_MAX).collect()),
+    }
+}
+
+pub fn remind_at(due: i64, r: &Reminder) -> i64 {
+    r.snoozed_until.unwrap_or(due - r.offset_min * 60)
+}
+
+/// Unfired reminders of live, undone tasks with a deadline, with the time they go off.
+fn armed(b: &Board) -> impl Iterator<Item = (i64, &Reminder)> {
+    b.reminders.iter().filter(|r| r.fired_at.is_none()).filter_map(|r| {
+        let t = b.tasks.iter().find(|t| t.id == r.task)?;
+        let due = t.due.filter(|_| t.deleted_at.is_none() && t.done_at.is_none())?;
+        Some((remind_at(due, r), r))
+    })
+}
+
+/// Reminders whose time has come: the latest `MAX_CATCH_UP` of the last day fire, the rest are
+/// missed (marked fired without a toast).
+pub fn due_reminders(b: &Board, now: i64) -> Due {
+    let mut ready: Vec<(i64, &Reminder)> = armed(b).filter(|(at, _)| *at <= now).collect();
+    ready.sort_by_key(|(at, _)| Reverse(*at));
+    let mut due = Due { fire: Vec::new(), missed: Vec::new() };
+    for (at, r) in ready {
+        if now - at < MISSED_WINDOW_SECS && due.fire.len() < MAX_CATCH_UP {
+            due.fire.push(r.id.clone());
+        } else {
+            due.missed.push(r.id.clone());
+        }
+    }
+    due
+}
+
+pub fn next_wake(b: &Board, now: i64) -> Option<i64> {
+    armed(b).map(|(at, _)| at).filter(|at| *at > now).min()
+}
+
+/// After a task's deadline moves: reminders whose new time is still ahead go off again.
+pub fn rearm(rs: &mut [Reminder], new_due: i64, now: i64) {
+    for r in rs.iter_mut().filter(|r| new_due - r.offset_min * 60 > now) {
+        r.fired_at = None;
+        r.snoozed_until = None;
+    }
+}
+
+pub fn expired(deleted_at: i64, now: i64) -> bool {
+    now - deleted_at >= PURGE_SECS
+}
+
+/// (year, month, day) of a day count since 1970-01-01 (Howard Hinnant's civil_from_days).
+fn civil(days: i64) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    ((yoe + era * 400 + i64::from(month <= 2)) as i32, month, day)
+}
+
+/// A deadline in a row: "14.00" today, "Besok 09.30", else "Kam 3 Des 14.00".
+pub fn due_text(due: i64, now: i64, offset: i64) -> String {
+    let secs = (due + offset).rem_euclid(86_400);
+    let time = format!("{:02}.{:02}", secs / 3600, secs % 3600 / 60);
+    let (day, today) = (local_day(due, offset), local_day(now, offset));
+    if day == today {
+        return time;
+    }
+    if day == today + 1 {
+        return format!("Besok {time}");
+    }
+    let (y, m, d) = civil(day);
+    let weekday = &calendar::DAYS[calendar::weekday(y, m, d) as usize][..3];
+    format!("{weekday} {d} {} {time}", &calendar::MONTHS[m as usize - 1][..3])
+}
+
+/// The shape `tray_pins::guid_string` writes ("{8-4-4-4-12}" hex, either case). Ids reach file
+/// names and toast arguments, so anything else is refused.
+pub fn is_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 38
+        && b[0] == b'{'
+        && b[37] == b'}'
+        && b[1..37].iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// Groups of a kind in sidebar order, children right under their parent, with their depth.
+pub fn group_tree(b: &Board, kind: Kind) -> Vec<(usize, &Group)> {
+    fn walk<'a>(all: &[&'a Group], parent: Option<&str>, depth: usize, out: &mut Vec<(usize, &'a Group)>) {
+        // A group whose parent is gone sits at the top, so it never disappears from the sidebar.
+        let orphan = |g: &Group| !all.iter().any(|p| Some(p.id.as_str()) == g.parent.as_deref());
+        let mut level: Vec<&Group> = all
+            .iter()
+            .copied()
+            .filter(|g| g.parent.as_deref() == parent || (parent.is_none() && orphan(g)))
+            .collect();
+        level.sort_by_key(|g| g.sort);
+        for g in level {
+            out.push((depth, g));
+            walk(all, Some(&g.id), depth + 1, out);
+        }
+    }
+    let all: Vec<&Group> = b.groups.iter().filter(|g| g.kind == kind).collect();
+    let mut out = Vec::new();
+    walk(&all, None, 0, &mut out);
+    out
+}
+
+/// Whether the edited text needs saving.
+pub fn differs(t: &Task, title: &str, description: &str) -> bool {
+    t.title != title || t.description != description
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIB: i64 = 7 * 3600;
+    /// 2026-11-29 10:00 WIB (a Sunday).
+    const NOW: i64 = 1_795_921_200;
+    const H: i64 = 3600;
+
+    fn task(id: &str, due: Option<i64>) -> Task {
+        Task {
+            id: id.into(),
+            group: "g".into(),
+            parent: None,
+            title: id.into(),
+            description: String::new(),
+            due,
+            priority: Priority::None,
+            done_at: None,
+            created_at: 0,
+            updated_at: 0,
+            deleted_at: None,
+        }
+    }
+
+    fn note(id: &str, pinned: bool, updated_at: i64) -> Note {
+        Note {
+            id: id.into(),
+            group: "n".into(),
+            title: id.into(),
+            body: String::new(),
+            pinned,
+            created_at: 0,
+            updated_at,
+            deleted_at: None,
+        }
+    }
+
+    fn reminder(id: &str, task: &str, offset_min: i64) -> Reminder {
+        Reminder { id: id.into(), task: task.into(), offset_min, fired_at: None, snoozed_until: None }
+    }
+
+    fn group(id: &str, kind: Kind, parent: Option<&str>, sort: i64) -> Group {
+        Group { id: id.into(), kind, parent: parent.map(Into::into), name: id.into(), sort, builtin: false }
+    }
+
+    fn ids(ts: &[&Task]) -> Vec<String> {
+        ts.iter().map(|t| t.id.clone()).collect()
+    }
+
+    #[test]
+    fn buckets_follow_local_day() {
+        assert_eq!(bucket(&task("a", Some(NOW - H)), NOW, WIB), Bucket::Overdue);
+        assert_eq!(bucket(&task("a", Some(NOW + 13 * H + 59 * 60)), NOW, WIB), Bucket::Today);
+        assert_eq!(bucket(&task("a", Some(NOW + 14 * H)), NOW, WIB), Bucket::Upcoming);
+        assert_eq!(bucket(&task("a", None), NOW, WIB), Bucket::Undated);
+        let done = Task { done_at: Some(NOW), ..task("a", Some(NOW - H)) };
+        assert_eq!(bucket(&done, NOW, WIB), Bucket::Today);
+    }
+
+    #[test]
+    fn tasks_sort_overdue_then_due_then_priority() {
+        let b = Board {
+            tasks: vec![
+                Task { done_at: Some(NOW), ..task("done", Some(NOW - 2 * H)) },
+                task("undated", None),
+                Task { priority: Priority::Low, ..task("today_low", Some(NOW + H)) },
+                Task { priority: Priority::High, ..task("overdue", Some(NOW - H)) },
+                Task { priority: Priority::High, ..task("today_high", Some(NOW + H)) },
+            ],
+            ..Board::default()
+        };
+        assert_eq!(ids(&tasks_in(&b, &View::All, NOW, WIB, "")), ["overdue", "today_high", "today_low", "undated", "done"]);
+    }
+
+    #[test]
+    fn subtasks_and_deleted_stay_out_of_views_and_counts() {
+        let b = Board {
+            tasks: vec![
+                Task { parent: Some("x".into()), ..task("sub", Some(NOW + H)) },
+                Task { deleted_at: Some(NOW), ..task("gone", Some(NOW + H)) },
+            ],
+            ..Board::default()
+        };
+        assert!(tasks_in(&b, &View::Today, NOW, WIB, "").is_empty());
+        assert_eq!(badge(&b, NOW, WIB), 0);
+        assert_eq!(ids(&tasks_in(&b, &View::Deleted, NOW, WIB, "")), ["gone"]);
+    }
+
+    #[test]
+    fn badge_counts_overdue_and_today_only() {
+        let b = Board {
+            tasks: vec![
+                task("o", Some(NOW - H)),
+                task("t", Some(NOW + H)),
+                task("u", Some(NOW + 48 * H)),
+                task("n", None),
+            ],
+            ..Board::default()
+        };
+        assert_eq!(badge(&b, NOW, WIB), 2);
+        assert_eq!(count(&b, &View::All, NOW, WIB), 4);
+    }
+
+    #[test]
+    fn notes_pinned_first_then_recent() {
+        let mut gone = note("gone", true, 9);
+        gone.deleted_at = Some(1);
+        let b = Board { notes: vec![note("old", false, 1), note("pin", true, 0), note("new", false, 5), gone], ..Board::default() };
+        let got: Vec<&str> = notes_in(&b, None, "").iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(got, ["pin", "new", "old"]);
+        assert!(notes_in(&b, Some("other"), "").is_empty());
+    }
+
+    #[test]
+    fn search_needs_every_word_case_insensitive() {
+        assert!(matches("laporan KANTOR", "Kirim laporan", "untuk kantor pusat"));
+        assert!(!matches("laporan rumah", "Kirim laporan", "untuk kantor pusat"));
+        assert!(matches("  ", "x", ""));
+    }
+
+    #[test]
+    fn popup_rows_order_and_limit() {
+        let mut tasks = Vec::new();
+        for i in 0..3 {
+            tasks.push(task(&format!("o{i}"), Some(NOW - H - i)));
+        }
+        for i in 0..4 {
+            tasks.push(task(&format!("t{i}"), Some(NOW + H + i)));
+        }
+        for i in 0..5 {
+            tasks.push(Task { created_at: i, ..task(&format!("n{i}"), None) });
+        }
+        let b = Board { tasks, ..Board::default() };
+        let rows = popup_rows(&b, NOW, WIB);
+        assert_eq!(rows.len(), POPUP_ROWS);
+        let kinds: Vec<Bucket> = rows.iter().map(|r| r.0).collect();
+        assert_eq!(kinds[..3], [Bucket::Overdue; 3]);
+        assert_eq!(kinds[3..7], [Bucket::Today; 4]);
+        assert_eq!((rows[7].0, rows[7].1.id.as_str()), (Bucket::Undated, "n4"));
+    }
+
+    #[test]
+    fn quick_add_parses_hash_as_note() {
+        assert!(matches!(parse_quick("  beli kopi "), Quick::Task(s) if s == "beli kopi"));
+        assert!(matches!(parse_quick("#ide baru"), Quick::Note(s) if s == "ide baru"));
+        assert!(matches!(parse_quick("#"), Quick::Nothing));
+        assert!(matches!(parse_quick("   "), Quick::Nothing));
+        assert!(matches!(parse_quick(&"é".repeat(400)), Quick::Task(s) if s.chars().count() == TITLE_MAX));
+    }
+
+    fn reminder_board(n: usize, ago: i64) -> Board {
+        let mut b = Board::default();
+        for i in 0..n {
+            let t = format!("t{i}");
+            // Due `ago` minus i minutes before now, reminder at the deadline.
+            b.tasks.push(task(&t, Some(NOW - ago - i as i64 * 60)));
+            b.reminders.push(reminder(&format!("r{i}"), &t, 0));
+        }
+        b
+    }
+
+    #[test]
+    fn due_reminders_fire_once_and_catch_up_three() {
+        let mut b = reminder_board(5, 60);
+        let due = due_reminders(&b, NOW);
+        assert_eq!(due.fire, ["r0", "r1", "r2"]);
+        assert_eq!(due.missed.len(), 2);
+        b.tasks.push(task("old", Some(NOW - 48 * H)));
+        b.reminders.push(reminder("rold", "old", 0));
+        assert!(due_reminders(&b, NOW).missed.contains(&"rold".to_owned()));
+    }
+
+    #[test]
+    fn fired_reminder_does_not_fire_again() {
+        let mut b = reminder_board(1, 60);
+        b.reminders[0].fired_at = Some(NOW - 30);
+        let due = due_reminders(&b, NOW);
+        assert!(due.fire.is_empty() && due.missed.is_empty());
+    }
+
+    #[test]
+    fn done_task_does_not_remind() {
+        let mut b = reminder_board(1, 60);
+        b.tasks[0].done_at = Some(NOW - 100);
+        let due = due_reminders(&b, NOW);
+        assert!(due.fire.is_empty() && due.missed.is_empty());
+        assert_eq!(next_wake(&b, NOW - 3 * H), None);
+    }
+
+    #[test]
+    fn snooze_overrides_offset() {
+        let r = Reminder { snoozed_until: Some(NOW + 600), ..reminder("r", "t", 15) };
+        assert_eq!(remind_at(NOW, &r), NOW + 600);
+        assert_eq!(remind_at(NOW, &reminder("r", "t", 15)), NOW - 900);
+    }
+
+    #[test]
+    fn moving_due_later_rearms() {
+        let mut rs = vec![Reminder { fired_at: Some(NOW - 10), snoozed_until: Some(NOW - 5), ..reminder("r", "t", 0) }];
+        rearm(&mut rs, NOW - H, NOW);
+        assert!(rs[0].fired_at.is_some(), "a time in the past stays fired");
+        rearm(&mut rs, NOW + H, NOW);
+        assert_eq!((rs[0].fired_at, rs[0].snoozed_until), (None, None));
+    }
+
+    #[test]
+    fn next_wake_is_earliest_future_reminder() {
+        let mut b = Board::default();
+        b.tasks.push(task("a", Some(NOW + 2 * H)));
+        b.reminders.push(reminder("a0", "a", 0));
+        b.reminders.push(reminder("a15", "a", 15));
+        b.tasks.push(task("past", Some(NOW - H)));
+        b.reminders.push(reminder("p", "past", 0));
+        assert_eq!(next_wake(&b, NOW), Some(NOW + 2 * H - 900));
+    }
+
+    #[test]
+    fn purge_after_thirty_days() {
+        assert!(expired(NOW - PURGE_SECS, NOW));
+        assert!(!expired(NOW - PURGE_SECS + 1, NOW));
+    }
+
+    #[test]
+    fn due_text_is_short_and_local() {
+        assert_eq!(due_text(NOW + 4 * H, NOW, WIB), "14.00");
+        assert_eq!(due_text(NOW + 23 * H + 30 * 60, NOW, WIB), "Besok 09.30");
+        // Thursday 2026-12-03 14:00 WIB.
+        assert_eq!(due_text(NOW + 4 * 86_400 + 4 * H, NOW, WIB), "Kam 3 Des 14.00");
+        assert_eq!(due_text(NOW - 86_400 - H, NOW, WIB), "Sab 28 Nov 09.00");
+    }
+
+    #[test]
+    fn ids_are_uuid_shaped_only() {
+        let g = crate::tray_pins::guid_string(&[0xDC, 0xE2, 0x82, 0xBA, 0x05, 0xF4, 0xAD, 0x47, 0xB0, 0x32, 0xCF, 0x0F, 0xAA, 0x0E, 0x39, 0x33]);
+        assert!(is_id(&g));
+        assert!(is_id(&g.to_lowercase()));
+        assert!(!is_id("BA82E2DC-F405-47AD-B032-CF0FAA0E3933"));
+        assert!(!is_id("{BA82E2DC-F405-47AD-B032-CF0FAA0E393G}"));
+        assert!(!is_id("{BA82E2DCF-405-47AD-B032-CF0FAA0E3933}"));
+        assert!(!is_id(""));
+        assert!(!is_id("../data.db"));
+    }
+
+    #[test]
+    fn group_tree_orders_children_under_parents() {
+        let b = Board {
+            groups: vec![
+                group("child_b", Kind::Note, Some("ide"), 2),
+                group("ide", Kind::Note, None, 1),
+                group("catatan", Kind::Note, None, 0),
+                group("child_a", Kind::Note, Some("ide"), 1),
+                group("grand", Kind::Note, Some("child_a"), 0),
+                group("tugas", Kind::Task, None, 0),
+                group("lost", Kind::Note, Some("gone"), 5),
+            ],
+            ..Board::default()
+        };
+        let got: Vec<(usize, &str)> = group_tree(&b, Kind::Note).iter().map(|(d, g)| (*d, g.id.as_str())).collect();
+        assert_eq!(got, [(0, "catatan"), (0, "ide"), (1, "child_a"), (2, "grand"), (1, "child_b"), (0, "lost")]);
+        assert_eq!(group_tree(&b, Kind::Task).len(), 1);
+    }
+
+    #[test]
+    fn differs_only_on_real_change() {
+        let t = Task { description: "isi".into(), ..task("Judul", None) };
+        assert!(!differs(&t, "Judul", "isi"));
+        assert!(differs(&t, "Judul!", "isi"));
+        assert!(differs(&t, "Judul", "isi baru"));
+    }
+}
