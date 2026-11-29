@@ -49,8 +49,14 @@ impl Notices {
         let _ = self.listener.RemoveNotification(id);
     }
 
+    /// One by one: ClearNotifications does nothing for an unpackaged app, while removing each works.
     pub fn clear(&self) {
-        let _ = self.listener.ClearNotifications();
+        let Some(list) = self.listener.GetNotificationsAsync(NotificationKinds::Toast).ok().and_then(|op| wait_async(op, WAIT_SECS)) else { return };
+        for n in list {
+            if let Ok(id) = n.Id() {
+                self.remove(id);
+            }
+        }
     }
 }
 
