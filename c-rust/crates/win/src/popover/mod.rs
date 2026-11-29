@@ -125,7 +125,7 @@ fn make(id: PageId, send: fn(Command)) -> Box<dyn Page> {
         PageId::Weather => Box::new(weather::WeatherPage),
         PageId::Wifi => Box::new(wifi::Wifi::new(send)),
         PageId::Control => Box::new(control::Control::new(send)),
-        PageId::Calendar => Box::new(calendar::Calendar::new()),
+        PageId::Calendar => Box::new(calendar::Calendar::new(send)),
         PageId::Media(view) => Box::new(media::MediaPage::new(send, view, LYRICS.with(Cell::get))),
     }
 }

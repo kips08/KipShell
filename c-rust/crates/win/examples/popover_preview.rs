@@ -3,12 +3,13 @@
 
 use island_core::weather::Weather;
 use island_win::popover::{self, PageId};
-use island_win::system::{Command, Snapshot, WeatherState, Wifi};
+use island_win::system::{Command, Notice, Snapshot, WeatherState, Wifi};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetSystemMetrics, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, SM_CXSCREEN};
 
 fn sample() -> Snapshot {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
     let history: Vec<f32> = (0..60).map(|i| 0.2 + 0.15 * ((i as f32) / 6.0).sin().abs()).collect();
     Snapshot {
         battery: Some((76, false)),
@@ -33,6 +34,10 @@ fn sample() -> Snapshot {
             low_c: None,
             updated: "10.00".into(),
         }),
+        notices: Some(vec![
+            Notice { id: 1, app: "Pesan".into(), aumid: String::new(), title: "Contoh pengirim".into(), body: "Ini contoh isi notifikasi yang cukup panjang untuk terpotong".into(), time: now - 120 },
+            Notice { id: 2, app: "Kalender".into(), aumid: String::new(), title: "Rapat mingguan".into(), body: "Mulai 15 menit lagi".into(), time: now - 3 * 3600 },
+        ]),
         ..Snapshot::default()
     }
 }

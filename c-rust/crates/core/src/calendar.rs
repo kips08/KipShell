@@ -53,6 +53,19 @@ pub fn long_date(year: i32, month: u32, day: u32) -> String {
     format!("{day} {} {year}", MONTHS[month as usize - 1])
 }
 
+/// How long ago a notification came, Notification Center style ("5 mnt lalu"); times are unix
+/// seconds.
+pub fn ago(now: i64, then: i64) -> String {
+    let secs = (now - then).max(0);
+    match secs {
+        0..60 => "Baru saja".to_owned(),
+        60..3600 => format!("{} mnt lalu", secs / 60),
+        3600..86_400 => format!("{} jam lalu", secs / 3600),
+        86_400..172_800 => "Kemarin".to_owned(),
+        _ => format!("{} hari lalu", secs / 86_400),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +110,21 @@ mod tests {
     #[test]
     fn long_date_is_indonesian() {
         assert_eq!(long_date(2026, 11, 29), "29 November 2026");
+    }
+}
+
+#[cfg(test)]
+mod ago_tests {
+    use super::ago;
+
+    #[test]
+    fn ago_reads_like_notification_center() {
+        let now = 1_800_000_000;
+        assert_eq!(ago(now, now - 20), "Baru saja");
+        assert_eq!(ago(now, now - 5 * 60), "5 mnt lalu");
+        assert_eq!(ago(now, now - 3 * 3600 - 10), "3 jam lalu");
+        assert_eq!(ago(now, now - 30 * 3600), "Kemarin");
+        assert_eq!(ago(now, now - 4 * 86400), "4 hari lalu");
+        assert_eq!(ago(now, now + 90), "Baru saja", "a clock that ran back never says the future");
     }
 }

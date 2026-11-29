@@ -1,6 +1,6 @@
 //! System status on worker threads, never on the UI thread (spec section 7):
 //! - `fast`: battery, CPU/RAM, volume and outputs; volume commands land here so sliders stay live.
-//! - `slow`: Wi-Fi, radios and brightness (WlanAPI, WinRT, WMI can stall for seconds).
+//! - `slow`: Wi-Fi, radios, brightness and notifications (WlanAPI, WinRT, WMI can stall for seconds).
 //! - `weather`: Open-Meteo every 30 minutes.
 //! - `media`: the media session (GSMTC), replaced by a watchdog if a WinRT call hangs.
 //! - `lyrics`: lrclib.net for the song the media worker reports.
@@ -13,12 +13,14 @@ mod brightness;
 mod http;
 mod lyrics;
 mod media;
+mod notices;
 mod radios;
 mod weather;
 mod wifi;
 
 pub use audio::Output;
 pub use media::Media;
+pub use notices::Notice;
 pub use wifi::{ListError, Wifi};
 pub use island_core::wifi::{ConnectState, Network, Secret};
 
@@ -84,6 +86,8 @@ pub struct Snapshot {
     pub connect: Option<(String, ConnectState)>,
     /// Battery time left in seconds, when Windows knows it.
     pub battery_secs: Option<u32>,
+    /// Windows' notifications, newest first; None when they can't be read (no access).
+    pub notices: Option<Vec<Notice>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +109,9 @@ pub enum Command {
     WifiList(bool),
     /// Connect to the SSID from the last list, with a password for a new or changed one.
     WifiConnect(String, Option<Arc<Secret>>),
+    /// Remove one notification (by its id), or all of them.
+    NoticeDismiss(u32),
+    NoticeClear,
 }
 
 pub struct Config {
@@ -344,13 +351,15 @@ fn fast_loop(shared: &Shared, rx: &Receiver<Command>) {
 fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
     let wlan = wifi::Wlan::open();
     let screen = brightness::Brightness::new();
+    let notices = notices::Notices::open();
+    let mut next_notices = Instant::now();
     let mut panel_open = false;
     let (mut next_wifi, mut next_radios) = (Instant::now(), Instant::now());
     // While the Wi-Fi popover is open: when to list (and scan) next.
     let mut listing: Option<Instant> = None;
     let attempts = Arc::new(AtomicU64::new(0));
     while !shared.stopped() {
-        let Some(cmds) = wait(rx, next_wifi.min(next_radios).min(listing.unwrap_or(next_radios))) else { return };
+        let Some(cmds) = wait(rx, next_wifi.min(next_radios).min(next_notices).min(listing.unwrap_or(next_radios))) else { return };
         for c in cmds {
             match c {
                 Command::SetBrightness(b) => {
@@ -370,8 +379,22 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
                 Command::PanelOpen(open) => {
                     panel_open = open;
                     if open {
-                        (next_wifi, next_radios) = (Instant::now(), Instant::now());
+                        (next_wifi, next_radios, next_notices) = (Instant::now(), Instant::now(), Instant::now());
                     }
+                }
+                Command::NoticeDismiss(id) => {
+                    if let Some(n) = &notices {
+                        n.remove(id);
+                    }
+                    shared.update(|s| s.notices.iter_mut().for_each(|list| list.retain(|x| x.id != id)));
+                    next_notices = Instant::now();
+                }
+                Command::NoticeClear => {
+                    if let Some(n) = &notices {
+                        n.clear();
+                    }
+                    shared.update(|s| s.notices.iter_mut().for_each(Vec::clear));
+                    next_notices = Instant::now();
                 }
                 Command::WifiList(open) => {
                     listing = open.then(Instant::now);
@@ -409,6 +432,12 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
             next_wifi = now + Duration::from_secs(if panel_open { 3 } else { 10 });
             let w = wlan.as_ref().and_then(|w| w.read());
             shared.update(|s| s.wifi = w);
+        }
+        if now >= next_notices {
+            next_notices = now + Duration::from_secs(if panel_open { 3 } else { 30 });
+            if let Some(list) = notices.as_ref().and_then(notices::Notices::list) {
+                shared.update(|s| s.notices = Some(list));
+            }
         }
         if now >= next_radios {
             next_radios = now + Duration::from_secs(if panel_open { 5 } else { 60 });
