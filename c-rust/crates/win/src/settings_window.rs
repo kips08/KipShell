@@ -58,9 +58,6 @@ struct Win {
     editing: Option<String>,
     save_failed: bool,
     timer: bool,
-    /// Glass as last applied, and the blur's clip (window px, radius).
-    glass: bool,
-    clip: Option<((i32, i32, i32, i32), i32)>,
 }
 
 thread_local! {
@@ -91,6 +88,8 @@ pub fn open() {
 
 fn create(path: PathBuf) -> windows::core::Result<()> {
     let canvas = Canvas::new()?;
+    // The glass behind it, before it shows.
+    crate::glass::capture(crate::bar_window::metrics().2, &[]);
     let (scale, _, screen) = crate::bar_window::metrics();
     let (w, h) = ((form::WIDTH * scale).round() as i32, (form::HEIGHT * scale).round() as i32);
     let (x, y) = (screen.left + (screen.right - screen.left - w) / 2, screen.top + (screen.bottom - screen.top - h) / 2);
@@ -128,8 +127,6 @@ fn create(path: PathBuf) -> windows::core::Result<()> {
             editing: None,
             save_failed: false,
             timer: false,
-            glass: false,
-            clip: None,
         })
     });
     with(|w| {
@@ -187,8 +184,10 @@ fn render(w: &mut Win, now: Instant) {
     let k = 0.96 + 0.04 * p;
     w.canvas.scale_around((width / 2.0, height / 2.0), k);
     let shape = (0.0, 0.0, width, height);
-    glass_clip(w, (width, height), k);
-    crate::glass::panel(&mut w.canvas, shape, RADIUS * s, BG);
+    let mut at = RECT::default();
+    // SAFETY: reads our own window's rect into a local (it moves when dragged by its title strip).
+    let _ = unsafe { GetWindowRect(w.hwnd, &mut at) };
+    crate::glass::panel(&mut w.canvas, shape, RADIUS * s, BG, (at.left, at.top));
     w.canvas.line((form::SIDEBAR * s, 0.0), (form::SIDEBAR * s, height), WHITE, 0.08, 1.0);
 
     // Close button, macOS red; its x shows on hover.
@@ -231,33 +230,7 @@ fn render(w: &mut Win, now: Instant) {
         w.canvas.text_in("Pengaturan tidak bisa disimpan; berlaku sampai KipShell ditutup.", Font::Value, px(s, r), false, ERROR, 1.0);
     }
     w.canvas.scale_around((0.0, 0.0), 1.0);
-    let mut at = RECT::default();
-    // SAFETY: reads our own window's rect into a local (it moves when dragged by its title strip).
-    let _ = unsafe { GetWindowRect(w.hwnd, &mut at) };
     let _ = w.canvas.present(w.hwnd, at.left, at.top, p);
-}
-
-/// Glass on or off as the setting says (it changes live from this window), the blur clipped to
-/// the window's shape scaled by `k` around its centre.
-fn glass_clip(w: &mut Win, size: (f32, f32), k: f32) {
-    let on = crate::glass::enabled();
-    if on != w.glass {
-        w.glass = on;
-        w.clip = None;
-        crate::glass::apply(w.hwnd, on);
-        if !on {
-            crate::glass::clip(w.hwnd, None, 0);
-        }
-    }
-    if on {
-        let (dx, dy) = (size.0 * (1.0 - k) / 2.0, size.1 * (1.0 - k) / 2.0);
-        let r = (dx.round() as i32, dy.round() as i32, (size.0 - dx).round() as i32, (size.1 - dy).round() as i32);
-        let clip = (r, (RADIUS * w.scale * k).round() as i32);
-        if w.clip != Some(clip) {
-            w.clip = Some(clip);
-            crate::glass::clip(w.hwnd, Some(clip.0), clip.1);
-        }
-    }
 }
 
 /// A rounded card behind each run of setting rows, with hairlines between them (macOS grouped rows).
@@ -590,6 +563,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     }
     if let Some(s) = changed {
         crate::bar_window::apply_settings(&s);
+        // Glass may have just been turned on here: take the picture behind this window now.
+        if s.glass {
+            crate::glass::capture(crate::bar_window::metrics().2, &[hwnd]);
+        }
     }
     LRESULT(0)
 }

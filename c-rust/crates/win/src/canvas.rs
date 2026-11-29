@@ -82,6 +82,8 @@ pub struct Canvas {
     sized: std::collections::HashMap<(Face, bool, u16), IDWriteTextFormat>,
     /// Draws a soft dark shadow under text: on a see-through bar it keeps text readable on light wallpaper.
     pub text_shadow: bool,
+    /// The glass capture as a bitmap of this target, and the capture it was made from.
+    backdrop: Option<(u64, ID2D1Bitmap)>,
 }
 
 fn color(rgb: Rgb, alpha: f32) -> D2D1_COLOR_F {
@@ -121,6 +123,7 @@ impl Canvas {
                 title: None,
                 sized: std::collections::HashMap::new(),
                 text_shadow: false,
+                backdrop: None,
             })
         }
     }
@@ -381,6 +384,25 @@ impl Canvas {
                 if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
                     self.target.DrawRoundedRectangle(&inner, &brush, 1.0, None);
                 }
+            }
+        }
+    }
+
+    /// The glass capture filling a rounded shape: capture pixel (i, j) lands at
+    /// (dx + i * k, dy + j * k) window px, smoothly scaled up (that scaling is the blur).
+    pub fn backdrop(&mut self, shot: &crate::glass::Shot, k: f32, dx: f32, dy: f32, rect: (f32, f32, f32, f32), radius: f32) {
+        if self.backdrop.as_ref().map(|(g, _)| *g) != Some(shot.generation) {
+            self.backdrop = self.bitmap(shot.w, shot.h, &shot.px).map(|b| (shot.generation, b));
+        }
+        let Some((_, bitmap)) = &self.backdrop else { return };
+        let rr = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 }, radiusX: radius, radiusY: radius };
+        let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: dx, M32: dy };
+        // SAFETY: a brush over a bitmap of this render target, filled inside an open BeginDraw.
+        unsafe {
+            if let Ok(brush) = self.target.CreateBitmapBrush(bitmap, None, None) {
+                brush.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                brush.SetTransform(&m);
+                self.target.FillRoundedRectangle(&rr, &brush);
             }
         }
     }

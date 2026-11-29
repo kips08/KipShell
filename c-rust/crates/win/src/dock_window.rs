@@ -127,8 +127,6 @@ struct Dock {
     interval: u32,
     /// Something changed since the last frame.
     dirty: bool,
-    /// The blur under the shelf in glass mode.
-    backdrop: Option<crate::glass::Backdrop>,
 }
 
 thread_local! {
@@ -233,9 +231,6 @@ fn render(hwnd: HWND, d: &mut Dock) {
     let (edge, dep, icon_dip) = (d.edge, depth(d), d.icon);
     if d.shown <= 0.0 && d.slide.is_none() {
         // Parked off-screen: nothing to draw, nothing to hit.
-        if let Some(b) = d.backdrop.as_mut() {
-            b.hide();
-        }
         if d.canvas.begin(1, 1, s).is_ok() {
             let _ = d.canvas.present(hwnd, OFFSCREEN, OFFSCREEN, 0.0);
         }
@@ -250,10 +245,10 @@ fn render(hwnd: HWND, d: &mut Dock) {
         let w = rect_to_window(edge, dep, r);
         (w.0 * s, w.1 * s, w.2 * s, w.3 * s)
     };
+    // Slide: fully shown sits on the edge; hidden is one window-depth past it.
+    let (_, (x, y)) = placement(d, d.shown);
     if crate::glass::enabled() {
-        // Over its blur backdrop the shelf is mostly clear glass.
-        d.canvas.rounded(px(f.shelf), d.m.radius * s, SHELF, SHELF_ALPHA * 0.5, None);
-        d.canvas.glass_edge(px(f.shelf), d.m.radius * s, 1.0);
+        crate::glass::panel(&mut d.canvas, px(f.shelf), d.m.radius * s, SHELF, (x, y));
     } else {
         d.canvas.rounded(px(f.shelf), d.m.radius * s, SHELF, SHELF_ALPHA, Some((Rgb(255, 255, 255), BORDER_ALPHA)));
     }
@@ -308,20 +303,6 @@ fn render(hwnd: HWND, d: &mut Dock) {
         d.canvas.rounded(r, 6.0 * s, SHELF, 0.85 * alpha, Some((Rgb(255, 255, 255), BORDER_ALPHA * alpha)));
         d.canvas.centered(&name, Font::Text, r, Rgb(255, 255, 255), 0.95 * alpha);
     }
-    // Slide: fully shown sits on the edge; hidden is one window-depth past it.
-    let (_, (x, y)) = placement(d, d.shown);
-    if crate::glass::enabled() {
-        if d.backdrop.is_none() {
-            d.backdrop = crate::glass::Backdrop::new();
-        }
-        let r = px(f.shelf);
-        let screen = (x + r.0.round() as i32, y + r.1.round() as i32, x + r.2.round() as i32, y + r.3.round() as i32);
-        if let Some(b) = d.backdrop.as_mut() {
-            b.place(screen, (d.m.radius * s).round() as i32, hwnd);
-        }
-    } else {
-        d.backdrop = None;
-    }
     if d.canvas.present(hwnd, x, y, 1.0).is_err() {
         // A lost render target invalidates every bitmap made from it.
         d.icons.clear();
@@ -364,6 +345,10 @@ fn tick(hwnd: HWND) {
     let Some(wants_reveal) = fullscreen_check else { return };
     // Read outside the borrow: the fullscreen check walks other apps' windows.
     let reveal = wants_reveal && !scene::fullscreen_now();
+    if reveal {
+        // The glass behind the shelf, while the dock is still parked off-screen.
+        crate::glass::capture(crate::bar_window::metrics().2, &[hwnd]);
+    }
     with_dock(|d| {
         let now = Instant::now();
         let dt = (now - d.last_tick).as_secs_f32().min(0.1);
@@ -752,7 +737,6 @@ pub fn create(state_dir: &std::path::Path, settings: &Settings) -> windows::core
             last_tick: Instant::now(),
             interval: 0,
             dirty: true,
-            backdrop: None,
         })
     });
     NOTIFY.store(hwnd.0 as isize, Ordering::Relaxed);
@@ -791,7 +775,7 @@ pub fn apply_settings(s: &Settings) {
     let hwnd = HWND(NOTIFY.load(Ordering::Relaxed) as *mut _);
     with_dock(|d| {
         if (d.edge, d.icon, d.max_scale) == (s.dock_edge, icon, max_scale) {
-            // Glass may have changed: the next frame adds or drops the shelf's blur.
+            // Glass may have changed: the next frame draws the shelf the new way.
             d.dirty = true;
             render(hwnd, d);
             return;
