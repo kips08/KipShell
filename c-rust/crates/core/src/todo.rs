@@ -293,6 +293,25 @@ fn civil(days: i64) -> (i32, u32, u32) {
     ((yoe + era * 400 + i64::from(month <= 2)) as i32, month, day)
 }
 
+/// Local (year, month, day, hour, minute) of `t`, for the date and time pickers.
+pub fn local_parts(t: i64, offset: i64) -> (i32, u32, u32, u32, u32) {
+    let (y, m, d) = civil(local_day(t, offset));
+    let secs = (t + offset).rem_euclid(86_400);
+    (y, m, d, (secs / 3600) as u32, (secs % 3600 / 60) as u32)
+}
+
+/// The unix time of a local (year, month, day, hour, minute).
+pub fn from_local((y, m, d, h, min): (i32, u32, u32, u32, u32), offset: i64) -> i64 {
+    // Days from civil (Howard Hinnant), the inverse of `civil`.
+    let y = i64::from(y) - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (i64::from(m) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(d) - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    days * 86_400 + i64::from(h) * 3600 + i64::from(min) * 60 - offset
+}
+
 /// A deadline in a row: "14.00" today, "Besok 09.30", else "Kam 3 Des 14.00".
 pub fn due_text(due: i64, now: i64, offset: i64) -> String {
     let secs = (due + offset).rem_euclid(86_400);
@@ -663,5 +682,15 @@ mod tests {
         assert_eq!(parse_link("kipshell:open/../data.db"), None);
         assert_eq!(parse_link("kipshell:open/"), None);
         assert_eq!(parse_link(""), None);
+    }
+
+    #[test]
+    fn local_parts_round_trip() {
+        // 2026-11-29 10:00 WIB.
+        assert_eq!(local_parts(NOW, WIB), (2026, 11, 29, 10, 0));
+        assert_eq!(from_local((2026, 11, 29, 10, 0), WIB), NOW);
+        assert_eq!(from_local((2024, 2, 29, 23, 59), WIB), from_local((2024, 3, 1, 0, 0), WIB) - 60);
+        let t = from_local((1999, 12, 31, 7, 5), -5 * H);
+        assert_eq!(local_parts(t, -5 * H), (1999, 12, 31, 7, 5));
     }
 }

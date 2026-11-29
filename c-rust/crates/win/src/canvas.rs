@@ -22,7 +22,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
+    BitBlt, CreateCompatibleDC, CreateDIBSection, SRCCOPY, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
     BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
 };
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
@@ -544,6 +544,17 @@ impl Canvas {
                 Some(&blend),
                 ULW_ALPHA,
             )
+        }
+    }
+}
+
+impl Canvas {
+    /// Ends the frame and copies it onto a normal (not layered) window's DC, from WM_PAINT.
+    pub fn paint(&mut self, hdc: HDC, width: i32, height: i32) -> Result<()> {
+        // SAFETY: ends the open frame, then copies our DIB onto the caller's paint DC.
+        unsafe {
+            self.target.EndDraw(None, None)?;
+            BitBlt(hdc, 0, 0, width, height, self.dc, 0, 0, SRCCOPY)
         }
     }
 }

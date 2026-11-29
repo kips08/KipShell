@@ -22,7 +22,7 @@ mod weather;
 mod wifi;
 
 pub use audio::Output;
-pub use store_worker::snooze;
+pub use store_worker::{snooze, wait_for_store};
 pub use media::Media;
 pub use notices::Notice;
 pub use wifi::{ListError, Wifi};

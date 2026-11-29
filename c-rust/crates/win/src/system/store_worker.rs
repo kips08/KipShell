@@ -43,6 +43,18 @@ fn remind(board: &Board, reminder: &str, now: i64) {
     let _ = toast::remind(&t.id, &r.id, &t.title, &due);
 }
 
+/// At exit, after the workers were told to stop: waits (at most `limit`) until the store thread
+/// has applied the edits still queued (the window's last save) and let go of the database.
+pub fn wait_for_store(limit: Duration) {
+    let end = Instant::now() + limit;
+    while Instant::now() < end {
+        if TURN.try_lock().is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub(super) fn run(shared: &Shared, rx: &Receiver<Edit>) {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let Ok((mut store, opened)) = Store::open(&island_core::paths::data_dir(), now()) else {

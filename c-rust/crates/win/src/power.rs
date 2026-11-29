@@ -23,6 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Action {
     Settings = 1,
+    Notes,
     Sleep,
     Restart,
     ShutDown,
@@ -30,8 +31,9 @@ enum Action {
     SignOut,
 }
 
-const ITEMS: [(Action, &str); 6] = [
+const ITEMS: [(Action, &str); 7] = [
     (Action::Settings, "Pengaturan KipShell…"),
+    (Action::Notes, "Notes & To-do"),
     (Action::Sleep, "Tidur"),
     (Action::Restart, "Mulai ulang"),
     (Action::ShutDown, "Matikan"),
@@ -56,7 +58,7 @@ pub fn show_menu(owner: HWND) {
     let picked = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         for (i, (action, label)) in ITEMS.iter().enumerate() {
-            if i == 1 || i == 4 {
+            if i == 2 || i == 5 {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }
             let _ = AppendMenuW(menu, MF_STRING, *action as usize, &HSTRING::from(*label));
@@ -72,6 +74,10 @@ pub fn show_menu(owner: HWND) {
     let Some((action, _)) = ITEMS.iter().find(|(a, _)| *a as usize == picked) else { return };
     if *action == Action::Settings {
         crate::settings_window::open();
+        return;
+    }
+    if *action == Action::Notes {
+        crate::notes_window::open(None);
         return;
     }
     if let Some(question) = confirmation(*action) {
@@ -107,7 +113,7 @@ fn run(action: Action) {
     // SAFETY: system power calls with constant arguments.
     unsafe {
         let _ = match action {
-            Action::Settings => Ok(()),
+            Action::Settings | Action::Notes => Ok(()),
             Action::Sleep => {
                 SetSuspendState(false, false, false);
                 Ok(())

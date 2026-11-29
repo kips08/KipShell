@@ -590,7 +590,7 @@ fn page_of(hit: &Hit, snap: &Snapshot) -> Option<popover::PageId> {
 }
 
 /// The control panel's way to the workers (called from its window, no bar borrow held).
-fn send_command(cmd: system::Command) {
+pub(crate) fn send_command(cmd: system::Command) {
     with_bar(|bar| bar.system.as_ref().map(|s| s.send(cmd)));
 }
 
@@ -944,6 +944,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 }
                 lyric_tick(hwnd);
                 redraw(hwnd);
+                if let Some(board) = &snap.board {
+                    notes_window::snapshot(board);
+                }
                 popover::update(snap);
                 // The open popover's item is gone (media stopped, Wi-Fi radio removed): close it.
                 let gone = with_bar(|bar| bar.panel_origin.as_ref().is_some_and(|o| !bar.items.iter().any(|(_, _, h)| h == o)));
@@ -1278,10 +1281,14 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     crate::tray_overflow::destroy();
     crate::window_preview::destroy();
     crate::settings_window::destroy();
+    // Saves what was typed in the last 0.5 s while the store worker still runs.
+    notes_window::destroy();
     popover::destroy();
     with_bar(|bar| bar.system.as_ref().map(System::stop));
     // Dropped here, not by the thread-local destructor at exit (that turns the exit code into garbage).
     BAR.with(|b| b.borrow_mut().take());
+    // The workers' channels are gone with the bar: the store applies what is queued, then ends.
+    system::wait_for_store(std::time::Duration::from_secs(2));
     END_SESSION.with(|s| s.borrow_mut().take());
     code
 }

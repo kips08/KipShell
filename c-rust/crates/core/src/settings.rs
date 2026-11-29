@@ -92,23 +92,39 @@ impl Settings {
         true
     }
 
-    /// Writes our keys into the file, keeping keys we don't know; through a temp file and a
-    /// rename, so a crash mid-write never leaves a half file.
+    /// Writes our keys into the file, keeping keys we don't know.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let mut map = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&t).ok())
-            .unwrap_or_default();
-        if let serde_json::Value::Object(ours) = serde_json::to_value(self)? {
-            map.extend(ours);
-        }
-        let tmp = path.with_extension("json.tmp");
-        let mut f = std::fs::File::create(&tmp)?;
-        std::io::Write::write_all(&mut f, serde_json::to_string_pretty(&map)?.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
+        let serde_json::Value::Object(ours) = serde_json::to_value(self)? else { return Ok(()) };
+        update(path, |map| map.extend(ours))
     }
+}
+
+fn read_map(path: &Path) -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Changes the file's map through a temp file and a rename, so a crash mid-write never leaves a half file.
+fn update(path: &Path, change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> std::io::Result<()> {
+    let mut map = read_map(path);
+    change(&mut map);
+    let tmp = path.with_extension("json.tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    std::io::Write::write_all(&mut f, serde_json::to_string_pretty(&map)?.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)
+}
+
+/// A key `Settings` doesn't carry (a window's place): read alone, so a stale `Settings` copy never writes over it.
+pub fn read_key<T: serde::de::DeserializeOwned>(path: &Path, key: &str) -> Option<T> {
+    serde_json::from_value(read_map(path).remove(key)?).ok()
+}
+
+pub fn write_key<T: Serialize>(path: &Path, key: &str, value: &T) -> std::io::Result<()> {
+    let value = serde_json::to_value(value)?;
+    update(path, |map| {
+        map.insert(key.to_string(), value);
+    })
 }
 
 #[cfg(test)]
@@ -234,5 +250,15 @@ mod tests {
     #[test]
     fn corrupt_file_falls_back_to_defaults() {
         assert!(!Settings::load(&tmp("bad", Some("{not json"))).hide_when_maximized);
+    }
+
+    #[test]
+    fn a_lone_key_survives_settings_saves() {
+        let p = tmp("lone-key", Some(r#"{"bar.weather": false}"#));
+        write_key(&p, "notes.window", &[1, 2, 3, 4]).unwrap();
+        Settings::load(&p).save(&p).unwrap();
+        assert_eq!(read_key::<[i32; 4]>(&p, "notes.window"), Some([1, 2, 3, 4]));
+        assert!(!Settings::load(&p).weather);
+        assert_eq!(read_key::<[i32; 4]>(&tmp("lone-missing", None), "notes.window"), None);
     }
 }

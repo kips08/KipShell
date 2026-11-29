@@ -8,7 +8,7 @@ mod calendar;
 mod control;
 mod media;
 mod sound;
-mod todo;
+pub(crate) mod todo;
 mod usage;
 mod weather;
 mod wifi;

@@ -116,7 +116,7 @@ fn page_layout(v: &Snapshot) -> Layout {
 }
 
 /// A fresh braced id for a new task or note.
-fn new_id() -> Option<String> {
+pub(crate) fn new_id() -> Option<String> {
     let g = windows::core::GUID::new().ok()?;
     let mut b = [0u8; 16];
     b[..4].copy_from_slice(&g.data1.to_le_bytes());
