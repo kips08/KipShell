@@ -58,6 +58,9 @@ struct Win {
     editing: Option<String>,
     save_failed: bool,
     timer: bool,
+    /// Glass as last applied, and the blur's clip (window px, radius).
+    glass: bool,
+    clip: Option<((i32, i32, i32, i32), i32)>,
 }
 
 thread_local! {
@@ -125,6 +128,8 @@ fn create(path: PathBuf) -> windows::core::Result<()> {
             editing: None,
             save_failed: false,
             timer: false,
+            glass: false,
+            clip: None,
         })
     });
     with(|w| {
@@ -179,9 +184,11 @@ fn render(w: &mut Win, now: Instant) {
         return;
     }
     let p = w.presence.value(now);
-    w.canvas.scale_around((width / 2.0, height / 2.0), 0.96 + 0.04 * p);
+    let k = 0.96 + 0.04 * p;
+    w.canvas.scale_around((width / 2.0, height / 2.0), k);
     let shape = (0.0, 0.0, width, height);
-    w.canvas.rounded(shape, RADIUS * s, BG, 1.0, Some((WHITE, 0.12)));
+    glass_clip(w, (width, height), k);
+    w.canvas.rounded(shape, RADIUS * s, BG, crate::glass::fill_alpha(), Some((WHITE, 0.12)));
     w.canvas.line((form::SIDEBAR * s, 0.0), (form::SIDEBAR * s, height), WHITE, 0.08, 1.0);
 
     // Close button, macOS red; its x shows on hover.
@@ -228,6 +235,29 @@ fn render(w: &mut Win, now: Instant) {
     // SAFETY: reads our own window's rect into a local (it moves when dragged by its title strip).
     let _ = unsafe { GetWindowRect(w.hwnd, &mut at) };
     let _ = w.canvas.present(w.hwnd, at.left, at.top, p);
+}
+
+/// Glass on or off as the setting says (it changes live from this window), the blur clipped to
+/// the window's shape scaled by `k` around its centre.
+fn glass_clip(w: &mut Win, size: (f32, f32), k: f32) {
+    let on = crate::glass::enabled();
+    if on != w.glass {
+        w.glass = on;
+        w.clip = None;
+        crate::glass::apply(w.hwnd, on);
+        if !on {
+            crate::glass::clip(w.hwnd, None, 0);
+        }
+    }
+    if on {
+        let (dx, dy) = (size.0 * (1.0 - k) / 2.0, size.1 * (1.0 - k) / 2.0);
+        let r = (dx.round() as i32, dy.round() as i32, (size.0 - dx).round() as i32, (size.1 - dy).round() as i32);
+        let clip = (r, (RADIUS * w.scale * k).round() as i32);
+        if w.clip != Some(clip) {
+            w.clip = Some(clip);
+            crate::glass::clip(w.hwnd, Some(clip.0), clip.1);
+        }
+    }
 }
 
 /// A rounded card behind each run of setting rows, with hairlines between them (macOS grouped rows).

@@ -145,6 +145,9 @@ struct Pop {
     timer: bool,
     tracking: bool,
     dragging: bool,
+    /// Glass as last applied, and the blur's clip (window px, radius) so it is set only on change.
+    glass: bool,
+    clip: Option<((i32, i32, i32, i32), i32)>,
     snap: Snapshot,
     send: fn(Command),
     on_close: fn(),
@@ -214,7 +217,9 @@ fn render(p: &mut Pop, now: Instant) {
     let (opacity, k) = presence(p, now);
     p.canvas.scale_around((w / 2.0, 0.0), k);
     let shape = (0.0, 0.0, w, h);
-    p.canvas.rounded(shape, p.page.radius() * s, BG, 1.0, Some((ui::WHITE, 0.12)));
+    let radius = p.page.radius() * s;
+    glass_clip(p, (w, h), k, radius);
+    p.canvas.rounded(shape, radius, BG, crate::glass::fill_alpha(), Some((ui::WHITE, 0.12)));
     p.canvas.clip(shape);
     let (out, fade) = p.old.as_ref().map_or((0.0, 1.0), |(_, at, start)| crossfade(*start, (now - *at).as_secs_f32()));
     let snap = p.snap.clone();
@@ -227,6 +232,28 @@ fn render(p: &mut Pop, now: Instant) {
     p.canvas.unclip();
     p.canvas.scale_around((0.0, 0.0), 1.0);
     let _ = p.canvas.present(p.hwnd, r.0 as i32, r.1 as i32, opacity);
+}
+
+/// Glass on or off as the setting says, the blur clipped to the shape as drawn: `size` px scaled
+/// by `k` around its top centre.
+fn glass_clip(p: &mut Pop, size: (f32, f32), k: f32, radius: f32) {
+    let on = crate::glass::enabled();
+    if on != p.glass {
+        p.glass = on;
+        p.clip = None;
+        crate::glass::apply(p.hwnd, on);
+        if !on {
+            crate::glass::clip(p.hwnd, None, 0);
+        }
+    }
+    if on {
+        let left = size.0 / 2.0 * (1.0 - k);
+        let clip = ((left.round() as i32, 0, (size.0 - left).round() as i32, (size.1 * k).round() as i32), (radius * k).round() as i32);
+        if p.clip != Some(clip) {
+            p.clip = Some(clip);
+            crate::glass::clip(p.hwnd, Some(clip.0), clip.1);
+        }
+    }
 }
 
 fn ensure_timer(p: &mut Pop) {
@@ -507,6 +534,8 @@ fn create(send: fn(Command), on_close: fn()) -> windows::core::Result<()> {
             timer: false,
             tracking: false,
             dragging: false,
+            glass: false,
+            clip: None,
             snap: Snapshot::default(),
             send,
             on_close,

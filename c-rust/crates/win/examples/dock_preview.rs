@@ -1,6 +1,6 @@
 //! Runs the dock alone (no bar, no taskbar changes) for a few seconds with pins from a temp dir.
 //! Moves the cursor to the dock's edge to reveal it, then over an icon to magnify it.
-//! Usage: dock_preview [seconds] [bottom|left|right]
+//! Usage: dock_preview [seconds] [bottom|left|right] [glass]
 
 use island_core::dock::Edge;
 use island_core::settings::Settings;
@@ -43,6 +43,7 @@ fn main() {
         Some("right") => Edge::Right,
         _ => Edge::Bottom,
     };
+    island_win::glass::set_enabled(std::env::args().nth(3).as_deref() == Some("glass"));
     let settings = Settings { dock_edge: edge, ..Settings::default() };
     let dock = dock_window::create(&dir, &settings).expect("dock");
     let (reveal, over) = match edge {
@@ -57,6 +58,15 @@ fn main() {
     // SAFETY: reads our own dock window's rect into a local.
     let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(dock, &mut r) };
     println!("revealed: dock window at {r:?}");
+    // SAFETY: finds our own backdrop window and reads its rect into a local.
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect, IsWindowVisible};
+        if let Ok(b) = FindWindowW(windows::core::w!("KipShellBackdrop"), windows::core::PCWSTR::null()) {
+            let mut br = windows::Win32::Foundation::RECT::default();
+            let _ = GetWindowRect(b, &mut br);
+            println!("backdrop at {br:?}, visible {:?}", IsWindowVisible(b));
+        }
+    }
     // Over the icons: the dock is centred, icons sit ~40 px from the edge at 100 %.
     // SAFETY: moves the cursor.
     unsafe { let _ = SetCursorPos(over.0, over.1); }

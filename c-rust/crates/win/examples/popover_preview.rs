@@ -1,5 +1,5 @@
 //! Opens one popover page under a fake bar item with sample values, for screenshots.
-//! Usage: popover_preview [control|battery|usage|weather] [seconds]
+//! Usage: popover_preview [control|battery|usage|weather] [seconds] [glass]
 
 use island_core::weather::Weather;
 use island_win::popover::{self, PageId};
@@ -48,6 +48,8 @@ fn main() {
         _ => PageId::Control,
     };
     let seconds: u64 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(4);
+    let glass = std::env::args().nth(3).as_deref() == Some("glass");
+    island_win::glass::set_enabled(glass);
     // SAFETY: one-time DPI setup; reads the screen width.
     let width = unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -55,6 +57,29 @@ fn main() {
     };
     let scale = width / 1536.0;
     let slot = (width - 200.0, 4.0, width - 170.0, 30.0);
+    // Glass: bright stripes behind the popover, so the blur shows in screenshots.
+    let mut stripes = island_win::canvas::Canvas::new().unwrap();
+    if glass {
+        use island_core::bar::Rgb;
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, RegisterClassW, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE};
+        extern "system" fn proc_(h: HWND, m: u32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+            // SAFETY: default handling.
+            unsafe { DefWindowProcW(h, m, wp, lp) }
+        }
+        // SAFETY: a plain layered window for the background.
+        let hwnd = unsafe {
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_), lpszClassName: w!("PreviewStripes"), ..Default::default() });
+            CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW, w!("PreviewStripes"), w!(""), WS_POPUP | WS_VISIBLE, 0, 0, 1, 1, HWND::default(), None, None, None).unwrap()
+        };
+        let (sw, sh) = (700, 700);
+        stripes.begin(sw, sh, 1.0).unwrap();
+        for i in 0..18 {
+            let rgb = [Rgb(255, 60, 60), Rgb(60, 200, 90), Rgb(60, 120, 255), Rgb(255, 220, 40)][i % 4];
+            stripes.fill((i as f32 * 40.0, 0.0, i as f32 * 40.0 + 20.0, sh as f32), rgb, 1.0);
+        }
+        stripes.present(hwnd, width as i32 - sw, 0, 1.0).unwrap();
+    }
     popover::toggle(page, slot, 36.0, (0.0, width), scale, sample(), ignore, closed);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     let mut msg = MSG::default();

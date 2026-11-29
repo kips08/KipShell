@@ -146,6 +146,8 @@ struct Bar {
     clock: String,
     animating: bool,
     hide_when_maximized: bool,
+    /// The blur is on behind the bar (glass mode over a solid fill).
+    glass_on: bool,
     /// What the workers were started with (weather, city, lyrics): a change restarts them.
     config: (bool, Option<String>, bool),
     tray: Vec<TrayIconData>,
@@ -229,10 +231,16 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     if c.begin(width, bar.height, s).is_err() {
         return;
     }
+    // Glass blurs behind a solid bar only; a clear bar shows the wallpaper as it is.
+    let glass = crate::glass::enabled() && matches!(bar.fill, Fill::Solid(_));
+    if glass != bar.glass_on {
+        bar.glass_on = glass;
+        crate::glass::apply(hwnd, glass);
+    }
     match bar.fill {
         Fill::Clear => c.fill((0.0, 0.0, w, h), Rgb(0, 0, 0), CLEAR_ALPHA),
         Fill::Solid(rgb) => {
-            c.fill((0.0, 0.0, w, h), rgb, 1.0);
+            c.fill((0.0, 0.0, w, h), rgb, crate::glass::fill_alpha());
             c.fill((0.0, h - 1.0, w, h), text_color(bar.fill), 0.08);
         }
     }
@@ -605,6 +613,7 @@ fn toggle_tray_pin(key: &str) {
 /// The Settings window saved `s`: apply it now, no restart (called with no borrow held).
 pub(crate) fn apply_settings(s: &Settings) {
     let hwnd = BAR_HWND.with(Cell::get);
+    crate::glass::set_enabled(s.glass);
     popover::set_lyrics_enabled(s.lyrics);
     let config = (s.weather, s.city.clone(), s.lyrics);
     let restart = with_bar(|bar| {
@@ -1104,6 +1113,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         pins
     });
     let settings = Settings::load(&Settings::file(&island_core::paths::data_dir()));
+    crate::glass::set_enabled(settings.glass);
     popover::set_lyrics_enabled(settings.lyrics);
     // Unit tests skip the workers (no network, no radio prompts).
     let system = (!cfg!(test)).then(|| System::start(hwnd, MSG_SYSTEM, system::Config { weather: settings.weather, city: settings.city.clone(), lyrics: settings.lyrics }));
@@ -1122,6 +1132,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             clock: String::new(),
             animating: false,
             hide_when_maximized: settings.hide_when_maximized,
+            glass_on: false,
             config: (settings.weather, settings.city.clone(), settings.lyrics),
             tray: Vec::new(),
             tray_keys: Vec::new(),
