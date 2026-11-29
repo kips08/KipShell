@@ -6,7 +6,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::HWND;
 
 fn main() {
-    let sys = System::start(HWND::default(), 0, Config { weather: false, city: None, lyrics: false });
+    let sys = System::start(HWND::default(), 0, Config { weather: false, city: None, lyrics: false }, Default::default());
     sys.send(Command::WifiList(true));
     for _ in 0..3 {
         std::thread::sleep(Duration::from_secs(4));

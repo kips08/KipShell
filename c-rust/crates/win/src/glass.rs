@@ -34,8 +34,9 @@ pub fn enabled() -> bool {
     ON.with(Cell::get)
 }
 
+/// On only where Windows has the blur: otherwise the panels stay solid instead of see-through.
 pub fn set_enabled(on: bool) {
-    ON.with(|c| c.set(on));
+    ON.with(|c| c.set(on && composition().is_some()));
 }
 
 /// The panels' fill alpha: solid, or see-through over the blur.
@@ -60,14 +61,21 @@ struct CompositionData {
 
 type SetComposition = unsafe extern "system" fn(HWND, *mut CompositionData) -> BOOL;
 
+fn composition() -> Option<SetComposition> {
+    // SAFETY: looks up an export of the already loaded user32; the transmute matches the
+    // function's documented-by-use signature.
+    unsafe {
+        let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
+        let f = GetProcAddress(user32, s!("SetWindowCompositionAttribute"))?;
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, SetComposition>(f))
+    }
+}
+
 /// Turns the blur behind `hwnd` on or off.
 pub fn apply(hwnd: HWND, on: bool) {
-    // SAFETY: looks up an export of the already loaded user32 and calls it with locals that
-    // outlive the call; the transmute matches the function's documented-by-use signature.
+    let Some(f) = composition() else { return };
+    // SAFETY: calls the export with locals that outlive the call.
     unsafe {
-        let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else { return };
-        let Some(f) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else { return };
-        let f: SetComposition = std::mem::transmute(f);
         let state = if on { ACCENT_ACRYLIC } else { ACCENT_DISABLED };
         let mut policy = AccentPolicy { state, flags: 2, gradient: TINT, animation: 0 };
         let mut data = CompositionData { attribute: WCA_ACCENT_POLICY, data: &mut policy as *mut _ as *mut c_void, size: std::mem::size_of::<AccentPolicy>() };

@@ -16,17 +16,30 @@ pub fn data_dir_in(base: &Path) -> PathBuf {
     if !dir.exists() && old.is_dir() {
         // The app was called Island Dock: carry its pins, settings and taskbar state over.
         // A second process racing us loses the rename and then finds the new folder in place.
-        if std::fs::rename(&old, &dir).is_err() && !dir.exists() && std::fs::create_dir_all(&dir).is_ok() {
-            // Something in it is held open: copy the files (pins, settings, taskbar state) instead.
-            for entry in std::fs::read_dir(&old).into_iter().flatten().flatten() {
-                if entry.path().is_file() {
-                    let _ = std::fs::copy(entry.path(), dir.join(entry.file_name()));
-                }
-            }
+        if std::fs::rename(&old, &dir).is_err() && !dir.exists() && !copy_over(&old, &dir) {
+            // Couldn't copy everything: keep using the old folder and try again next start.
+            return old;
         }
     }
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// Something in `old` is held open: copies its files into `dir` through a temp folder, so a copy
+/// that fails partway never leaves a half folder that would win from then on.
+fn copy_over(old: &Path, dir: &Path) -> bool {
+    let tmp = dir.with_extension("tmp");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let copied = std::fs::create_dir_all(&tmp).is_ok()
+        && std::fs::read_dir(old).is_ok_and(|entries| {
+            entries.flatten().filter(|e| e.path().is_file()).all(|e| std::fs::copy(e.path(), tmp.join(e.file_name())).is_ok())
+        });
+    if copied && (std::fs::rename(&tmp, dir).is_ok() || dir.exists()) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return true;
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    false
 }
 
 #[cfg(test)]
@@ -56,6 +69,23 @@ mod tests {
         let dir = data_dir_in(&base);
         assert_eq!(std::fs::read_to_string(dir.join("dock.json")).unwrap(), "[1]");
         assert!(!base.join("IslandDock").exists());
+    }
+
+    #[test]
+    fn a_migration_that_cannot_finish_keeps_using_the_old_folder() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = fresh("held");
+        let old = base.join("IslandDock");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("dock.json"), "[1]").unwrap();
+        // Held with no sharing at all: the folder can't be renamed and the file can't be copied.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(old.join("dock.json")).unwrap();
+        assert_eq!(data_dir_in(&base), old);
+        assert!(!base.join("KipShell").exists(), "no half-migrated folder that would win next time");
+        drop(held);
+        let dir = data_dir_in(&base);
+        assert_eq!(dir, base.join("KipShell"), "tried again on the next start");
+        assert_eq!(std::fs::read_to_string(dir.join("dock.json")).unwrap(), "[1]");
     }
 
     #[test]

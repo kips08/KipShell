@@ -623,9 +623,9 @@ pub(crate) fn apply_settings(s: &Settings) {
         std::mem::replace(&mut bar.config, config.clone()) != config
     });
     if restart == Some(true) && !cfg!(test) {
-        // Pages show the old workers' values: close before swapping them.
-        popover::close();
-        let fresh = System::start(hwnd, MSG_SYSTEM, system::Config { weather: s.weather, city: s.city.clone(), lyrics: s.lyrics });
+        // The new workers start from the old values, so open pages keep showing them.
+        let seed = with_bar(|bar| bar.system.as_ref().map(System::latest)).flatten().unwrap_or_default();
+        let fresh = System::start(hwnd, MSG_SYSTEM, system::Config { weather: s.weather, city: s.city.clone(), lyrics: s.lyrics }, seed);
         if let Some(Some(old)) = with_bar(|bar| bar.system.replace(fresh)) {
             old.stop();
         }
@@ -1116,7 +1116,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     crate::glass::set_enabled(settings.glass);
     popover::set_lyrics_enabled(settings.lyrics);
     // Unit tests skip the workers (no network, no radio prompts).
-    let system = (!cfg!(test)).then(|| System::start(hwnd, MSG_SYSTEM, system::Config { weather: settings.weather, city: settings.city.clone(), lyrics: settings.lyrics }));
+    let system = (!cfg!(test)).then(|| System::start(hwnd, MSG_SYSTEM, system::Config { weather: settings.weather, city: settings.city.clone(), lyrics: settings.lyrics }, Snapshot::default()));
     BAR.with(|b| {
         *b.borrow_mut() = Some(Bar {
             canvas,

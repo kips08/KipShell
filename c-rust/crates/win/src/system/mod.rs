@@ -482,11 +482,12 @@ fn weather_loop(shared: &Shared, city: Option<&str>) {
 }
 
 impl System {
-    /// Starts the workers; `msg` is posted to `notify` whenever the snapshot changes.
-    pub fn start(notify: HWND, msg: u32, config: Config) -> System {
+    /// Starts the workers from `seed` (the values so far); `msg` is posted to `notify` whenever
+    /// the snapshot changes.
+    pub fn start(notify: HWND, msg: u32, config: Config, seed: Snapshot) -> System {
         let state = Arc::new(Mutex::new(Snapshot {
             weather: if config.weather { WeatherState::Waiting } else { WeatherState::Off },
-            ..Default::default()
+            ..seed
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let media = Arc::new(MediaSlot::default());

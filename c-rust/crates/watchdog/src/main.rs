@@ -19,6 +19,9 @@ fn main() {
     let Some(_instance) = single_instance::acquire("Local\\KipShell.Watchdog") else {
         return;
     };
+    let Some(_old) = single_instance::acquire("Local\\IslandDock.Watchdog") else {
+        return; // the old-named watchdog still runs
+    };
     let dir = paths::data_dir();
     let state_file = TaskbarState::file(&dir);
     let log = Log(dir.join("logs").join("watchdog.log"));

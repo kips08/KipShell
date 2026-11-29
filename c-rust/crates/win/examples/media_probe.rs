@@ -8,7 +8,7 @@ use windows::Win32::Foundation::HWND;
 
 fn main() {
     let secs: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(20);
-    let sys = System::start(HWND::default(), 0, Config { weather: false, city: None, lyrics: true });
+    let sys = System::start(HWND::default(), 0, Config { weather: false, city: None, lyrics: true }, Default::default());
     let commands = std::env::args().nth(2).is_some();
     for i in 0..secs {
         std::thread::sleep(Duration::from_secs(1));

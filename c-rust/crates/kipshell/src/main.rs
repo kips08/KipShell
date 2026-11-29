@@ -7,6 +7,10 @@ fn main() {
     let Some(_instance) = single_instance::acquire("Local\\KipShell.Shell") else {
         return; // another copy is running: leave everything alone
     };
+    // An Island Dock build (the old name) still running would fight us over the taskbar.
+    let Some(_old) = single_instance::acquire("Local\\IslandDock.Island") else {
+        return;
+    };
     let state_file = TaskbarState::file(&paths::data_dir());
     // Undo a hide a crash left behind, so the saved auto-hide setting is the user's own.
     taskbar::recover_if_needed(&state_file);

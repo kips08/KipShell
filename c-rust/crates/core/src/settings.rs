@@ -55,9 +55,22 @@ impl Settings {
         dir.join("settings.json")
     }
 
-    /// Missing or unreadable file: defaults.
+    /// Missing or unreadable file: defaults. Key by key, so one bad value resets only itself
+    /// (and the next save doesn't write defaults over the rest).
     pub fn load(path: &Path) -> Settings {
-        std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        use serde_json::{Map, Value};
+        let Ok(Value::Object(mut map)) = serde_json::to_value(Settings::default()) else { return Settings::default() };
+        let file = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Map<String, Value>>(&t).ok()).unwrap_or_default();
+        for (key, value) in file {
+            if map.contains_key(&key) {
+                let mut trial = map.clone();
+                trial.insert(key, value);
+                if serde_json::from_value::<Settings>(Value::Object(trial.clone())).is_ok() {
+                    map = trial;
+                }
+            }
+        }
+        serde_json::from_value(Value::Object(map)).unwrap_or_default()
     }
 
     /// Dock icon size and magnification inside their ranges (hand-edited files can hold anything).
@@ -77,7 +90,10 @@ impl Settings {
             map.extend(ours);
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&map)?)?;
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, serde_json::to_string_pretty(&map)?.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
         std::fs::rename(&tmp, path)
     }
 }
@@ -171,6 +187,15 @@ mod tests {
         let p = tmp("corrupt-save", Some("{not json"));
         Settings::default().save(&p).unwrap();
         assert!(serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&p).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn one_bad_value_resets_only_its_own_key() {
+        let p = tmp("one-bad", Some(r#"{"dock.position": "top", "weather.city": "Bandung", "bar.usage": false, "dock.iconSize": "big"}"#));
+        let s = Settings::load(&p);
+        assert_eq!(s.city.as_deref(), Some("Bandung"));
+        assert!(!s.usage);
+        assert_eq!((s.dock_edge, s.dock_icon), (crate::dock::Edge::Bottom, 32.0));
     }
 
     #[test]

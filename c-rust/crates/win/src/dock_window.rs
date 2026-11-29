@@ -437,7 +437,7 @@ fn tick(hwnd: HWND) {
             render(hwnd, d);
         }
         let busy = d.slide.is_some() || !d.bounces.is_empty() || d.shown > 0.0;
-        let near = edge_point(d, p).0 <= NEAR_EDGE_PX;
+        let near = (0..=NEAR_EDGE_PX).contains(&edge_point(d, p).0);
         set_interval(hwnd, d, if busy || near { FAST_MS } else { SLOW_MS });
     });
 }
