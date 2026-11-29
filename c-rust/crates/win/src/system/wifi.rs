@@ -20,6 +20,8 @@ use windows::Win32::NetworkManagement::WiFi::{
 };
 
 const ATTEMPT: Duration = Duration::from_secs(15);
+/// One connect at a time: a second attempt must not read the first one's temporary profile as its backup.
+static CONNECTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListError {
@@ -63,20 +65,24 @@ fn connect_then(ops: &impl WlanOps, name: &str, wait: impl FnOnce() -> Outcome) 
 /// otherwise its saved XML goes back as it was. A profile made for a new network is removed again
 /// when it fails. `wait` gives the result of the connect request.
 pub fn connect_flow(ops: &impl WlanOps, net: &Network, pw: Option<Secret>, wait: impl FnOnce() -> Outcome) -> ConnectState {
-    match (&net.profile, pw) {
-        (Some(name), None) => connect_then(ops, name, wait),
+    let _one = CONNECTING.lock().unwrap_or_else(|e| e.into_inner());
+    // Windows drops the scan's has-profile flag when a saved profile no longer matches the network
+    // (WPA2 -> WPA3): a profile named after the SSID is still the user's, never a new one.
+    let saved_name = net.profile.clone().or_else(|| ops.profile(&net.ssid).map(|_| net.ssid.clone()));
+    match (saved_name, pw) {
+        (Some(name), None) => connect_then(ops, &name, wait),
         (Some(name), Some(pw)) => {
-            let saved = ops.profile(name);
-            let flags = saved.as_ref().map_or(WLAN_PROFILE_USER, |s| s.1);
-            let Some(xml) = profile_xml(name, &net.ssid, net.security, net.sae, Some(&pw)) else { return ConnectState::Failed };
+            // No backup, no replace: there would be nothing to put back.
+            let Some((old, old_flags)) = ops.profile(&name) else { return ConnectState::Failed };
+            let Some(xml) = profile_xml(&name, &net.ssid, net.security, net.sae, Some(&pw)) else { return ConnectState::Failed };
             drop(pw);
-            if ops.set_profile(name, &xml, flags).is_err() {
+            if ops.set_profile(&name, xml.as_str(), old_flags).is_err() {
                 return ConnectState::Failed;
             }
-            let state = connect_then(ops, name, wait);
+            let state = connect_then(ops, &name, wait);
             if state != ConnectState::Connected {
-                if let Some((old, old_flags)) = saved {
-                    let _ = ops.set_profile(name, &old, old_flags);
+                if let Err(code) = ops.set_profile(&name, &old, old_flags).or_else(|_| ops.set_profile(&name, &old, old_flags)) {
+                    eprintln!("wifi: restoring the saved profile failed ({code})");
                 }
             }
             state
@@ -88,7 +94,7 @@ pub fn connect_flow(ops: &impl WlanOps, net: &Network, pw: Option<Secret>, wait:
             let name = net.ssid.as_str();
             let Some(xml) = profile_xml(name, &net.ssid, net.security, net.sae, pw.as_ref()) else { return ConnectState::Failed };
             drop(pw);
-            if ops.set_profile(name, &xml, WLAN_PROFILE_USER).is_err() {
+            if ops.set_profile(name, xml.as_str(), WLAN_PROFILE_USER).is_err() {
                 return ConnectState::Failed;
             }
             let state = connect_then(ops, name, wait);
@@ -317,8 +323,15 @@ impl WlanOps for Wlan {
     fn set_profile(&self, _name: &str, xml: &str, flags: u32) -> Result<(), u32> {
         let g = self.interface().ok_or(0u32)?;
         let mut reason = 0u32;
-        // SAFETY: writes a profile from our XML string; reason is a local.
-        let err = unsafe { WlanSetProfile(self.0, &g, flags, &HSTRING::from(xml), PCWSTR::null(), BOOL(1), None, &mut reason) };
+        // The XML can hold the key: its UTF-16 copy is wiped after the call (UTF-16 never needs
+        // more units than UTF-8 bytes, so the buffer does not grow).
+        let mut wide: Vec<u16> = Vec::with_capacity(xml.len() + 1);
+        wide.extend(xml.encode_utf16());
+        wide.push(0);
+        // SAFETY: writes a profile from our NUL-terminated buffer, alive for the call; reason is a local.
+        let err = unsafe { WlanSetProfile(self.0, &g, flags, PCWSTR(wide.as_ptr()), PCWSTR::null(), BOOL(1), None, &mut reason) };
+        wide.fill(0);
+        std::hint::black_box(&wide);
         if err == 0 { Ok(()) } else { Err(err) }
     }
 
@@ -356,11 +369,16 @@ mod tests {
     struct Fake {
         profiles: RefCell<Vec<(String, String, u32)>>, // name, xml, flags
         connect_ok: bool,
+        /// WlanGetProfile fails (the backup can't be read).
+        unreadable: bool,
         log: RefCell<Vec<String>>,
     }
 
     impl WlanOps for Fake {
         fn profile(&self, name: &str) -> Option<(String, u32)> {
+            if self.unreadable {
+                return None;
+            }
             self.profiles.borrow().iter().find(|p| p.0 == name).map(|p| (p.1.clone(), p.2))
         }
         fn set_profile(&self, name: &str, xml: &str, flags: u32) -> Result<(), u32> {
@@ -422,6 +440,36 @@ mod tests {
         f.profiles.borrow_mut().push(("Home".into(), "<old/>".into(), 0));
         assert_eq!(connect_flow(&f, &net("Home", Some("Home")), pw(), || Outcome::Connected), ConnectState::Connected);
         assert!(f.profiles.borrow()[0].1.contains("newpassword"));
+    }
+
+    #[test]
+    fn unflagged_network_with_a_saved_profile_is_restored_not_deleted() {
+        // Windows drops the has-profile flag when the saved profile no longer matches (WPA2 -> WPA3).
+        let f = Fake { connect_ok: true, ..Default::default() };
+        f.profiles.borrow_mut().push(("Home".into(), "<user's own/>".into(), 2));
+        let r = connect_flow(&f, &net("Home", None), pw(), || Outcome::WrongPassword);
+        assert_eq!(r, ConnectState::WrongPassword);
+        assert_eq!(*f.profiles.borrow(), [("Home".to_string(), "<user's own/>".to_string(), 2)]);
+        assert!(!f.log.borrow().iter().any(|l| l.starts_with("delete")));
+    }
+
+    #[test]
+    fn unreadable_backup_leaves_the_saved_profile_alone() {
+        let f = Fake { connect_ok: true, unreadable: true, ..Default::default() };
+        f.profiles.borrow_mut().push(("Home".into(), "<old/>".into(), 0));
+        assert_eq!(connect_flow(&f, &net("Home", Some("Home")), pw(), || Outcome::Connected), ConnectState::Failed);
+        assert!(f.log.borrow().is_empty());
+    }
+
+    #[test]
+    fn attempts_run_one_at_a_time() {
+        let f = Fake { connect_ok: true, ..Default::default() };
+        f.profiles.borrow_mut().push(("Home".into(), "<old/>".into(), 0));
+        let r = connect_flow(&f, &net("Home", Some("Home")), pw(), || {
+            assert!(CONNECTING.try_lock().is_err(), "another attempt could read this one's profile as its backup");
+            Outcome::Failed
+        });
+        assert_eq!(r, ConnectState::Failed);
     }
 
     #[test]

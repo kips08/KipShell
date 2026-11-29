@@ -33,7 +33,7 @@ Spec: `docs/superpowers/specs/2026-11-28-bar-popovers-design.md`. Commits 2b9edf
   - the label hides on click and while the menu is open;
   - show/hide eased over 0.25/0.2 s instead of a spring.
 
-## Measurements (release build, 1920 px screen, 125 % scale not used: 100 %)
+## Measurements (release build, 1920 px screen at 100 % scale)
 
 | | Working set | Private |
 |---|---|---|

@@ -75,6 +75,13 @@ impl Tween {
     }
 }
 
+/// Page switch `t` s in: (outgoing alpha, incoming alpha). The outgoing page fades from `start`,
+/// the alpha it had when the switch began (below 1 when it was still fading in itself).
+pub fn crossfade(start: f32, t: f32) -> (f32, f32) {
+    let u = linear(t / CROSSFADE);
+    (start * (1.0 - u), u)
+}
+
 /// Popover (opacity, scale) `t` s after it began opening.
 pub fn pop_open(t: f32) -> (f32, f32) {
     let o = ease_out_cubic(t / OPEN_FADE);
@@ -144,6 +151,14 @@ mod tests {
         }
         assert_eq!(pop_open(0.0), (0.0, 0.94));
         assert_eq!(pop_open(OPEN_SCALE), (1.0, 1.0));
+    }
+
+    #[test]
+    fn crossfade_starts_the_outgoing_page_where_it_was() {
+        // Switched again while the last page was only half in: no jump to full alpha.
+        assert_eq!(crossfade(0.5, 0.0), (0.5, 0.0));
+        assert_eq!(crossfade(0.5, CROSSFADE), (0.0, 1.0));
+        assert_eq!(crossfade(1.0, CROSSFADE / 2.0), (0.5, 0.5));
     }
 
     #[test]

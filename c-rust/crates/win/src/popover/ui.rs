@@ -170,7 +170,7 @@ impl<K: Copy + Eq + Hash> Hovers<K> {
     }
 }
 
-/// The clipboard's text, newlines removed; None when it holds no text.
+/// The clipboard's text, control characters (newlines, tabs) removed; None when it holds no text.
 pub fn clipboard_text(owner: windows::Win32::Foundation::HWND) -> Option<String> {
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
@@ -195,6 +195,13 @@ pub fn clipboard_text(owner: windows::Win32::Foundation::HWND) -> Option<String>
             Some(s)
         })();
         let _ = CloseClipboard();
-        text.map(|t| t.chars().filter(|c| *c != '\r' && *c != '\n').collect())
+        // The text may be a password: wipe the unfiltered copy once the filtered one is made.
+        text.map(|t| {
+            let kept = t.chars().filter(|c| !c.is_control()).collect();
+            let mut bytes = t.into_bytes();
+            bytes.fill(0);
+            std::hint::black_box(&bytes);
+            kept
+        })
     }
 }

@@ -378,6 +378,9 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
                     if let (true, Some(w)) = (open, &wlan) {
                         w.scan();
                     }
+                    if !open {
+                        shared.update(|s| s.connect = island_core::wifi::pending_only(s.connect.take()));
+                    }
                 }
                 Command::WifiConnect(ssid, pw) => {
                     let found = shared.state.lock().ok().and_then(|s| match &s.networks {

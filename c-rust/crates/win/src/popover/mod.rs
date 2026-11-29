@@ -19,7 +19,7 @@ use crate::power;
 use crate::system::{Command, Snapshot};
 use island_core::bar::Rgb;
 use island_core::control_layout::{lerp_rect, panel_left, Rect};
-use island_core::motion::{ease_out_cubic, linear, pop_close, pop_open, Tween, CLOSE, CROSSFADE, SWITCH};
+use island_core::motion::{crossfade, ease_out_cubic, pop_close, pop_open, Tween, CLOSE, CROSSFADE, SWITCH};
 use std::cell::{Cell, RefCell};
 use std::time::Instant;
 use ui::Ui;
@@ -127,7 +127,8 @@ struct Pop {
     scale: f32,
     page: Box<dyn Page>,
     /// The page crossfading out after a switch, and when the switch began.
-    old: Option<(Box<dyn Page>, Instant)>,
+    /// The page fading out: since when, and the alpha it started from.
+    old: Option<(Box<dyn Page>, Instant, f32)>,
     /// Window rect (screen px): from, to, and progress.
     geo: (Rect, Rect, Tween),
     /// The bar item's centre x, the bar's bottom, the screen's left/right (px).
@@ -211,10 +212,10 @@ fn render(p: &mut Pop, now: Instant) {
     let shape = (0.0, 0.0, w, h);
     p.canvas.rounded(shape, RADIUS * s, BG, 1.0, Some((ui::WHITE, 0.12)));
     p.canvas.clip(shape);
-    let fade = p.old.as_ref().map_or(1.0, |(_, at)| linear((now - *at).as_secs_f32() / CROSSFADE));
+    let (out, fade) = p.old.as_ref().map_or((0.0, 1.0), |(_, at, start)| crossfade(*start, (now - *at).as_secs_f32()));
     let snap = p.snap.clone();
-    if let Some((old, _)) = p.old.as_mut() {
-        let mut ui = Ui { canvas: &mut p.canvas, scale: s, origin: (0.0, 0.0), alpha: 1.0 - fade, now };
+    if let Some((old, ..)) = p.old.as_mut() {
+        let mut ui = Ui { canvas: &mut p.canvas, scale: s, origin: (0.0, 0.0), alpha: out, now };
         old.draw(&mut ui, &snap);
     }
     let mut ui = Ui { canvas: &mut p.canvas, scale: s, origin: (0.0, 0.0), alpha: fade, now };
@@ -281,7 +282,7 @@ fn tick(p: &mut Pop) {
             return;
         }
     }
-    if p.old.as_ref().is_some_and(|(_, at)| (now - *at).as_secs_f32() >= CROSSFADE) {
+    if p.old.as_ref().is_some_and(|(_, at, _)| (now - *at).as_secs_f32() >= CROSSFADE) {
         p.old = None;
     }
     render(p, now);
@@ -562,9 +563,11 @@ pub fn switch(id: PageId, slot: Rect) -> bool {
         let now = Instant::now();
         p.anchor.0 = (slot.0 + slot.2) / 2.0;
         if !p.page.retarget(id, now) {
+            // The page going out may itself still be fading in: start from where it is.
+            let start = p.old.as_ref().map_or(1.0, |(_, at, from)| crossfade(*from, (now - *at).as_secs_f32()).1);
             let mut old = std::mem::replace(&mut p.page, make(id, p.send));
             old.closed();
-            p.old = Some((old, now));
+            p.old = Some((old, now, start));
         }
         ensure_timer(p);
         arm_live(p);

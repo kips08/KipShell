@@ -123,41 +123,78 @@ pub fn password_ok(security: Security, pw: &str) -> bool {
     }
 }
 
-fn escape(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            '&' => "&amp;".to_string(),
-            '<' => "&lt;".to_string(),
-            '>' => "&gt;".to_string(),
-            '"' => "&quot;".to_string(),
-            '\'' => "&apos;".to_string(),
-            c => c.to_string(),
-        })
-        .collect()
+/// Room for every fixed part of the profile XML below (about 570 bytes).
+const XML_FIXED: usize = 640;
+
+/// The profile XML's exact buffer size: escaping is at most 6 bytes per byte, the hex 2.
+fn xml_capacity(name: &str, ssid: &str, pw: Option<&Secret>) -> usize {
+    XML_FIXED + 6 * (name.len() + ssid.len() + pw.map_or(0, |p| p.0.len())) + 2 * ssid.len()
+}
+
+fn push_escaped(out: &mut String, s: &str) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c => out.push(c),
+        }
+    }
 }
 
 /// A WLAN profile named `name` for an open or Personal network; None for Enterprise or a missing
-/// password.
-pub fn profile_xml(name: &str, ssid: &str, security: Security, sae: bool, pw: Option<&Secret>) -> Option<String> {
-    let security_xml = match (security, pw) {
-        (Security::Open, _) => "<authEncryption><authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX></authEncryption>".to_string(),
-        (Security::Personal, Some(pw)) => format!(
-            "<authEncryption><authentication>{}</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>",
-            if sae { "WPA3SAE" } else { "WPA2PSK" },
-            escape(pw.as_str())
-        ),
+/// password. It holds the key, so it is a `Secret`, written into one buffer sized up front so no
+/// partial copy of the key is left behind by a reallocation.
+pub fn profile_xml(name: &str, ssid: &str, security: Security, sae: bool, pw: Option<&Secret>) -> Option<Secret> {
+    use std::fmt::Write;
+    let key = match (security, pw) {
+        (Security::Open, _) => None,
+        (Security::Personal, Some(pw)) => Some(pw),
         _ => return None,
     };
-    let hex: String = ssid.bytes().map(|b| format!("{b:02X}")).collect();
-    let (name, ssid_name) = (escape(name), escape(ssid));
-    Some(format!(
-        "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name><SSIDConfig><SSID><hex>{hex}</hex><name>{ssid_name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>{security_xml}</security></MSM></WLANProfile>"
-    ))
+    let mut x = String::with_capacity(xml_capacity(name, ssid, key));
+    x.push_str("<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>");
+    push_escaped(&mut x, name);
+    x.push_str("</name><SSIDConfig><SSID><hex>");
+    for b in ssid.bytes() {
+        let _ = write!(x, "{b:02X}");
+    }
+    x.push_str("</hex><name>");
+    push_escaped(&mut x, ssid);
+    x.push_str("</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode><MSM><security>");
+    match key {
+        None => x.push_str("<authEncryption><authentication>open</authentication><encryption>none</encryption><useOneX>false</useOneX></authEncryption>"),
+        Some(pw) => {
+            x.push_str("<authEncryption><authentication>");
+            x.push_str(if sae { "WPA3SAE" } else { "WPA2PSK" });
+            x.push_str("</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>");
+            push_escaped(&mut x, pw.as_str());
+            x.push_str("</keyMaterial></sharedKey>");
+        }
+    }
+    x.push_str("</security></MSM></WLANProfile>");
+    Some(Secret::new(x))
+}
+
+/// What a connect result becomes when the Wi-Fi page closes: an attempt still running stays,
+/// a finished one ("Password salah", "Tidak bisa tersambung") is forgotten.
+pub fn pending_only(c: Option<(String, ConnectState)>) -> Option<(String, ConnectState)> {
+    c.filter(|(_, state)| *state == ConnectState::Connecting)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_the_page_forgets_finished_results_only() {
+        let wrong = Some(("Rumah".to_string(), ConnectState::WrongPassword));
+        assert_eq!(pending_only(wrong), None);
+        let busy = Some(("Rumah".to_string(), ConnectState::Connecting));
+        assert_eq!(pending_only(busy.clone()), busy);
+    }
 
     fn net(ssid: &str, signal: u32, connected: bool, profile: Option<&str>) -> Network {
         Network { ssid: ssid.into(), signal, security: Security::Personal, sae: false, profile: profile.map(Into::into), connected }
@@ -219,18 +256,28 @@ mod tests {
     fn profile_xml_escapes_and_hexes() {
         let pw = Secret::new("p&ss<word".to_string());
         let x = profile_xml("a&b<\"", "a&b<\"", Security::Personal, false, Some(&pw)).unwrap();
+        let x = x.as_str();
         assert!(x.contains("<name>a&amp;b&lt;&quot;</name>"));
         assert!(x.contains("<hex>6126623C22</hex>"));
         assert!(x.contains("<keyMaterial>p&amp;ss&lt;word</keyMaterial>"));
         assert!(x.contains("WPA2PSK"));
-        assert!(profile_xml("x", "x", Security::Personal, true, Some(&pw)).unwrap().contains("WPA3SAE"));
+        assert!(profile_xml("x", "x", Security::Personal, true, Some(&pw)).unwrap().as_str().contains("WPA3SAE"));
         let open = profile_xml("x", "x", Security::Open, false, None).unwrap();
-        assert!(open.contains("<authentication>open</authentication>") && !open.contains("sharedKey"));
+        assert!(open.as_str().contains("<authentication>open</authentication>") && !open.as_str().contains("sharedKey"));
+    }
+
+    #[test]
+    fn profile_xml_holds_the_key_as_a_secret() {
+        let pw = Secret::new("hunter2hunter2".to_string());
+        let x = profile_xml("x", "x", Security::Personal, false, Some(&pw)).unwrap();
+        assert_eq!(format!("{x:?}"), "Secret(***)");
+        // Built in place: the buffer never grew, so no copy of the key was left behind.
+        assert_eq!(x.0.capacity(), xml_capacity("x", "x", Some(&pw)));
     }
 
     #[test]
     fn enterprise_has_no_profile() {
-        assert_eq!(profile_xml("x", "x", Security::Enterprise, false, None), None);
-        assert_eq!(profile_xml("x", "x", Security::Personal, false, None), None);
+        assert!(profile_xml("x", "x", Security::Enterprise, false, None).is_none());
+        assert!(profile_xml("x", "x", Security::Personal, false, None).is_none());
     }
 }

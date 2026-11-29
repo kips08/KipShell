@@ -48,8 +48,9 @@ pub struct Wifi {
     field: Option<Field>,
     scroll: Tween,
     hovers: Hovers<Spot>,
-    /// The last connect result seen, so a new "wrong password" opens the field once.
-    seen: Option<(String, ConnectState)>,
+    /// The last connect result seen (None until the first snapshot), so only a new
+    /// "wrong password" opens the field, once.
+    seen: Option<Option<(String, ConnectState)>>,
 }
 
 struct Layout {
@@ -263,9 +264,22 @@ impl Page for Wifi {
             let (input, cancel, connect_r) = field_parts(f);
             let ir = ui.at(input);
             ui.canvas.rounded(ir, 6.0 * ui.scale, WHITE, 0.1 * ui.alpha, Some((ACCENT, 0.8 * ui.alpha)));
-            let shown = if field.show { field.text.as_str().to_string() } else { "•".repeat(field.text.chars()) };
-            let text = if shown.is_empty() { "Password".to_string() } else { format!("{shown}|") };
-            ui.label(&text, Font::Value, (input.0 + 10.0, input.1, input.2 - 34.0, input.3), false, if shown.is_empty() { 0.4 } else { 0.95 });
+            // Shown, the password is drawn straight from the Secret (no copy); hidden, as dots.
+            let dots;
+            let shown = if field.show {
+                field.text.as_str()
+            } else {
+                dots = "•".repeat(field.text.chars());
+                dots.as_str()
+            };
+            let text_r = (input.0 + 10.0, input.1, input.2 - 34.0, input.3);
+            if shown.is_empty() {
+                ui.label("Password", Font::Value, text_r, false, 0.4);
+            } else {
+                ui.label(shown, Font::Value, text_r, false, 0.95);
+                let caret = (text_r.0 + ui.canvas.measure(shown, Font::Value) / ui.scale).min(text_r.2);
+                ui.label("|", Font::Value, (caret, text_r.1, text_r.2 + 8.0, text_r.3), false, 0.95);
+            }
             let eye = (input.2 - 30.0, input.1, input.2, input.3);
             ui.hover_box(eye, self.hovers.lit(Spot::Show, now));
             ui.centered(if field.show { HIDE } else { SHOW }, Font::Icon, eye, WHITE, 0.8);
@@ -388,9 +402,10 @@ impl Page for Wifi {
 
     fn snapshot(&mut self, v: &Snapshot) -> bool {
         // A saved network whose password no longer works: ask for the new one, once per result.
-        if v.connect != self.seen {
-            self.seen = v.connect.clone();
-            if let Some((ssid, ConnectState::WrongPassword)) = &v.connect {
+        let first = self.seen.is_none();
+        if self.seen.as_ref() != Some(&v.connect) {
+            self.seen = Some(v.connect.clone());
+            if let (false, Some((ssid, ConnectState::WrongPassword))) = (first, &v.connect) {
                 self.open_field(ssid);
             }
         }
@@ -430,12 +445,22 @@ mod tests {
     fn wrong_password_opens_field_once() {
         let mut p = page();
         let mut v = on();
+        p.snapshot(&v);
         v.connect = Some(("Rumah".into(), ConnectState::WrongPassword));
         p.snapshot(&v);
         assert_eq!(p.field.as_ref().map(|f| f.ssid.as_str()), Some("Rumah"));
         p.field = None;
         p.snapshot(&v);
         assert!(p.field.is_none(), "the same result must not reopen the field");
+    }
+
+    #[test]
+    fn an_old_result_does_not_reopen_the_field() {
+        let mut p = page();
+        let mut v = on();
+        v.connect = Some(("Rumah".into(), ConnectState::WrongPassword));
+        p.snapshot(&v);
+        assert!(p.field.is_none(), "a result from before this page opened");
     }
 
     #[test]
