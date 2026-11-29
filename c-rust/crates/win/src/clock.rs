@@ -49,3 +49,14 @@ pub fn now() -> (String, u32) {
         (format!("{}  {}", wide(&date, dn), wide(&clock, tn)), 1000 - time.wMilliseconds as u32 + 15)
     }
 }
+
+/// Local time's seconds east of UTC, daylight saving included.
+pub fn local_offset() -> i64 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut tz = TIME_ZONE_INFORMATION::default();
+    // SAFETY: fills a local struct.
+    let kind = unsafe { GetTimeZoneInformation(&mut tz) };
+    // 2 = TIME_ZONE_ID_DAYLIGHT; UTC = local + bias (minutes).
+    let bias = tz.Bias + if kind == 2 { tz.DaylightBias } else { 0 };
+    -i64::from(bias) * 60
+}

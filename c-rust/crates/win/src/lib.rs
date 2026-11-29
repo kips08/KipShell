@@ -22,6 +22,7 @@ pub mod glass;
 pub mod settings_window;
 pub mod toast;
 pub mod store;
+pub mod notes_window;
 
 #[cfg(test)]
 mod sqlite_check {

@@ -1,24 +1,56 @@
 //! Windows notifications from "KipShell" (to-do reminders). An unpackaged app may only send them
 //! with an AppUserModelID that a Start Menu shortcut carries, so `ensure_shortcut` makes that
-//! shortcut once. The texts shown are the user's own: never logged.
+//! shortcut once. Clicks come back as `kipshell:` links (protocol activation, see
+//! `register_protocol`): a fresh kipshell.exe forwards them to the running bar, so they work even
+//! though KipShell runs elevated and after a restart. The texts shown are the user's own: never logged.
 
-use std::sync::Mutex;
-use windows::core::{Interface, HSTRING, IInspectable};
+use windows::core::{w, Interface, HSTRING, PCWSTR};
 use windows::Data::Xml::Dom::XmlDocument;
-use windows::Foundation::TypedEventHandler;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::Com::StructuredStorage::{PropVariantChangeType, PROPVAR_CHANGE_FLAGS};
-use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, STGM_READ};
+use windows::Win32::System::Registry::{RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ};
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
-use windows::UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager};
+use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
 pub const AUMID: &str = "KipShell";
-/// Toasts kept alive so their buttons still reach us (the oldest are dropped).
-const KEEP: usize = 16;
 
-static LIVE: Mutex<Vec<ToastNotification>> = Mutex::new(Vec::new());
+/// Off the UI thread (COM, file and registry work): the Start Menu shortcut and the `kipshell:`
+/// protocol, both pointed at this exe.
+pub fn install() {
+    let _ = std::thread::Builder::new().name("toast-install".into()).spawn(|| {
+        // SAFETY: joins this short-lived thread to the multithreaded apartment.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let _ = ensure_shortcut();
+        let _ = register_protocol();
+    });
+}
+
+/// `HKCU\Software\Classes\kipshell` opening `"<this exe>" "%1"`; rewritten only when it differs.
+pub fn register_protocol() -> Option<()> {
+    let exe = std::env::current_exe().ok()?;
+    let command = format!("\"{}\" \"%1\"", exe.display());
+    let key = w!("Software\\Classes\\kipshell\\shell\\open\\command");
+    let mut buf = [0u16; 1024];
+    let mut size = std::mem::size_of_val(&buf) as u32;
+    // SAFETY: reads a string into a local buffer of the stated byte size.
+    let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut size)) };
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    if read.is_ok() && String::from_utf16_lossy(&buf[..end]) == command {
+        return Some(());
+    }
+    let set = |key: PCWSTR, name: PCWSTR, value: &str| {
+        let wide: Vec<u16> = value.encode_utf16().chain([0]).collect();
+        // SAFETY: writes a NUL-terminated string from a local vector of the stated byte size.
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ.0, Some(wide.as_ptr().cast()), (wide.len() * 2) as u32) }.ok().ok()
+    };
+    let root = w!("Software\\Classes\\kipshell");
+    set(root, PCWSTR::null(), "URL:KipShell")?;
+    set(root, w!("URL Protocol"), "")?;
+    set(key, PCWSTR::null(), &command)
+}
 
 fn shortcut_path() -> Option<std::path::PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
@@ -76,31 +108,36 @@ pub fn xml_escape(s: &str) -> String {
     out
 }
 
-/// Shows a toast from `xml`; `on` gets the activation argument (the toast's `launch` or a
-/// button's `arguments`) on a WinRT thread.
-pub fn show(xml: &str, on: impl Fn(String) + Send + 'static) -> Option<()> {
+/// Shows a toast from `xml` (its clicks are protocol links, nothing comes back to this process).
+pub fn show(xml: &str) -> Option<()> {
     let doc = XmlDocument::new().ok()?;
     doc.LoadXml(&HSTRING::from(xml)).ok()?;
     let toast = ToastNotification::CreateToastNotification(&doc).ok()?;
-    toast
-        .Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, args| {
-            if let Some(a) = args.as_ref().and_then(|a| a.cast::<ToastActivatedEventArgs>().ok()) {
-                if let Ok(arg) = a.Arguments() {
-                    on(arg.to_string());
-                }
-            }
-            Ok(())
-        }))
-        .ok()?;
     let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID)).ok()?;
-    notifier.Show(&toast).ok()?;
-    if let Ok(mut live) = LIVE.lock() {
-        if live.len() >= KEEP {
-            live.remove(0);
-        }
-        live.push(toast);
-    }
-    Some(())
+    notifier.Show(&toast).ok()
+}
+
+/// The reminder toast XML: `title`, "Tenggat <due_text>", buttons "Selesai" and "Tunda 10 menit".
+fn remind_xml(task_id: &str, reminder_id: &str, title: &str, due_text: &str) -> String {
+    let (t, r) = (xml_escape(task_id), xml_escape(reminder_id));
+    format!(
+        r#"<toast launch="kipshell:open/{t}" activationType="protocol"><visual><binding template="ToastGeneric"><text>{}</text><text>Tenggat {}</text></binding></visual><actions><action content="Selesai" activationType="protocol" arguments="kipshell:done/{t}"/><action content="Tunda 10 menit" activationType="protocol" arguments="kipshell:snooze/{r}"/></actions></toast>"#,
+        xml_escape(title),
+        xml_escape(due_text)
+    )
+}
+
+pub fn remind(task_id: &str, reminder_id: &str, title: &str, due_text: &str) -> Option<()> {
+    show(&remind_xml(task_id, reminder_id, title, due_text))
+}
+
+/// A plain one-off message (e.g. "Data Notes & To-do dipulihkan").
+pub fn notice(title: &str, body: &str) -> Option<()> {
+    show(&format!(
+        r#"<toast><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual></toast>"#,
+        xml_escape(title),
+        xml_escape(body)
+    ))
 }
 
 #[cfg(test)]
@@ -111,5 +148,27 @@ mod tests {
     fn xml_escape_covers_markup_and_controls() {
         assert_eq!(xml_escape("a<b>&\"c'\u{1}"), "a&lt;b&gt;&amp;&quot;c&apos;");
         assert_eq!(xml_escape("baris\nkedua"), "baris\nkedua");
+    }
+
+    #[test]
+    fn remind_xml_escapes_the_title_and_links_back() {
+        let id = "{BA82E2DC-F405-47AD-B032-CF0FAA0E3933}";
+        let xml = remind_xml(id, id, "a<b>\"", "14.00");
+        assert!(xml.contains("<text>a&lt;b&gt;&quot;</text>"));
+        assert!(xml.contains(&format!(r#"launch="kipshell:open/{id}""#)));
+        assert!(xml.contains(&format!(r#"arguments="kipshell:done/{id}""#)));
+        assert!(xml.contains(&format!(r#"arguments="kipshell:snooze/{id}""#)));
+        let doc = XmlDocument::new().unwrap();
+        doc.LoadXml(&HSTRING::from(xml)).unwrap();
+    }
+
+    /// Manual: shows a real toast from "KipShell" (makes the Start Menu shortcut if missing).
+    #[test]
+    #[ignore]
+    fn toast_shows_with_kipshell_name() {
+        // SAFETY: COM for this test thread.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        ensure_shortcut().unwrap();
+        notice("KipShell", "Tes notifikasi").unwrap();
     }
 }

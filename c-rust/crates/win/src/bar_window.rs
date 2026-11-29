@@ -8,7 +8,7 @@
 use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
 use crate::icons::Icons;
 use crate::system::{self, LyricsState, Media, Snapshot, System, WeatherState};
-use crate::{appbar, clock, cover, dock_window, popover, power, scene, taskbar, tray_host, tray_overflow};
+use crate::{appbar, clock, cover, dock_window, notes_window, popover, power, scene, taskbar, toast, tray_host, tray_overflow};
 use island_core::bar_items::{items as bar_items, ItemId, PageKind};
 use island_core::motion::{ease_out_cubic, linear, Tween, APPEAR, DISAPPEAR, HOVER_ALPHA, HOVER_FADE, PRESS_ALPHA, TEXT_CHANGE};
 use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
@@ -24,6 +24,8 @@ use island_core::tray_protocol::TrayIconData;
 use std::path::PathBuf;
 use island_core::bar::{app_label, look, text_color, Fill, Look, Rgb};
 use island_core::settings::Settings;
+use island_core::todo::{Edit, Link};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use std::cell::{Cell, RefCell};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -32,8 +34,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetTimer, TranslateMessage, MSG,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
+    IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW, SetTimer, TranslateMessage, MSG,
+    SMTO_ABORTIFHUNG, WM_COPYDATA,
     MSGFLT_ALLOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, MA_NOACTIVATE,
@@ -75,6 +78,8 @@ const MSG_SYSTEM: u32 = WM_APP + 5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// The popover started closing.
 const MSG_POPOVER_CLOSED: u32 = WM_APP + 6;
+/// `WM_COPYDATA` tag of a `kipshell:` toast link forwarded by a second kipshell.exe ("KT").
+const COPYDATA_LINK: usize = 0x4B54;
 // macOS menu bar hover: a 22 px rounded rectangle (radius 5) under the item.
 const PILL_HEIGHT: f32 = 22.0;
 const PILL_RADIUS: f32 = 5.0;
@@ -569,6 +574,37 @@ fn send_command(cmd: system::Command) {
     with_bar(|bar| bar.system.as_ref().map(|s| s.send(cmd)));
 }
 
+/// A toast link from a second kipshell.exe (protocol launch): checked again here, it crossed a process boundary.
+fn follow_link(lparam: LPARAM) {
+    // SAFETY: during WM_COPYDATA, lparam points at a COPYDATASTRUCT whose lpData holds cbData
+    // bytes, valid until we return; we copy them out before that.
+    let text = unsafe {
+        let Some(cds) = (lparam.0 as *const COPYDATASTRUCT).as_ref() else { return };
+        if cds.dwData != COPYDATA_LINK || cds.lpData.is_null() || cds.cbData > 512 {
+            return;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2))
+    };
+    match island_core::todo::parse_link(&text) {
+        Some(Link::Done(id)) => send_command(system::Command::Todo(Edit::SetDone { id, done: true })),
+        Some(Link::Snooze(id)) => send_command(system::Command::Todo(system::snooze(id))),
+        Some(Link::Open(id)) => notes_window::open(Some(id)),
+        None => {}
+    }
+}
+
+/// From a second kipshell.exe: hands `link` to the running bar, if there is one.
+pub fn forward_link(link: &str) {
+    let wide: Vec<u16> = link.encode_utf16().collect();
+    let cds = COPYDATASTRUCT { dwData: COPYDATA_LINK, cbData: (wide.len() * 2) as u32, lpData: wide.as_ptr() as *mut _ };
+    // SAFETY: finds the bar by its class, then sends it a COPYDATASTRUCT pointing at a local
+    // buffer that outlives the (synchronous) send.
+    unsafe {
+        let Ok(bar) = FindWindowW(w!("KipShellBar"), PCWSTR::null()) else { return };
+        SendMessageTimeoutW(bar, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, 5000, None);
+    }
+}
+
 fn popover_closed() {
     // SAFETY: posts a plain message to our own bar.
     BAR_HWND.with(|h| unsafe { PostMessageW(h.get(), MSG_POPOVER_CLOSED, WPARAM(0), LPARAM(0)) }).ok();
@@ -1040,6 +1076,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             call(&END_SESSION);
             LRESULT(0)
         }
+        WM_COPYDATA => {
+            follow_link(lparam);
+            LRESULT(1)
+        }
         WM_CLOSE => {
             // SAFETY: destroys our own window on its own thread.
             let _ = unsafe { DestroyWindow(hwnd) };
@@ -1102,6 +1142,8 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         // We run elevated; Explorer's TaskbarCreated broadcast comes from medium integrity.
         let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_created_msg, MSGFLT_ALLOW, None);
         let _ = ChangeWindowMessageFilterEx(hwnd, MSG_APPBAR, MSGFLT_ALLOW, None);
+        // Toast links come from a kipshell.exe that Windows starts without elevation.
+        let _ = ChangeWindowMessageFilterEx(hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
         hwnd
     };
 
@@ -1124,7 +1166,10 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     }
     crate::glass::set_enabled(settings.glass);
     popover::set_lyrics_enabled(settings.lyrics);
-    // Unit tests skip the workers (no network, no radio prompts).
+    // Unit tests skip the workers (no network, no radio prompts) and leave the shortcut and registry alone.
+    if !cfg!(test) {
+        toast::install();
+    }
     let system = (!cfg!(test)).then(|| System::start(hwnd, MSG_SYSTEM, system::Config { weather: settings.weather, city: settings.city.clone(), lyrics: settings.lyrics }, Snapshot::default()));
     BAR.with(|b| {
         *b.borrow_mut() = Some(Bar {

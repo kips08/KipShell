@@ -4,6 +4,7 @@
 //! - `weather`: Open-Meteo every 30 minutes.
 //! - `media`: the media session (GSMTC), replaced by a watchdog if a WinRT call hangs.
 //! - `lyrics`: lrclib.net for the song the media worker reports.
+//! - `store`: the notes and to-do database and reminder toasts (`store_worker`).
 //!
 //! Each thread writes its part of one shared `Snapshot` and posts `msg` to the bar when something
 //! changed; the bar copies it with `latest()`. A panicking thread is started again.
@@ -16,10 +17,12 @@ mod lyrics;
 mod media;
 mod notices;
 mod radios;
+mod store_worker;
 mod weather;
 mod wifi;
 
 pub use audio::Output;
+pub use store_worker::snooze;
 pub use media::Media;
 pub use notices::Notice;
 pub use wifi::{ListError, Wifi};
@@ -91,6 +94,8 @@ pub struct Snapshot {
     pub notices: Option<Vec<Notice>>,
     /// Windows' Do Not Disturb; None when it can't be read here.
     pub dnd: Option<bool>,
+    /// Notes and to-dos; None until loaded, or when `data.db` could not be opened.
+    pub board: Option<Arc<island_core::todo::Board>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -116,6 +121,8 @@ pub enum Command {
     NoticeDismiss(u32),
     NoticeClear,
     SetDnd(bool),
+    /// A change to notes and to-dos, for the store thread.
+    Todo(island_core::todo::Edit),
 }
 
 pub struct Config {
@@ -127,6 +134,7 @@ pub struct Config {
 pub struct System {
     fast: Sender<Command>,
     slow: Sender<Command>,
+    store: Sender<island_core::todo::Edit>,
     state: Arc<Mutex<Snapshot>>,
     stop: Arc<AtomicBool>,
     media: Arc<MediaSlot>,
@@ -536,6 +544,8 @@ impl System {
         let (slow, slow_rx) = channel();
         spawn("system-fast", shared.clone(), move |s| fast_loop(s, &fast_rx));
         spawn("system-slow", shared.clone(), move |s| slow_loop(s, &slow_rx));
+        let (store, store_rx) = channel();
+        spawn("system-store", shared.clone(), move |s| store_worker::run(s, &store_rx));
         if config.weather {
             let city = config.city.clone();
             spawn("system-weather", shared.clone(), move |s| weather_loop(s, city.as_deref()));
@@ -547,10 +557,14 @@ impl System {
         }
         start_media(&shared, lyrics.clone());
         spawn("system-media-watch", shared, move |s| media_watchdog(s, &lyrics));
-        System { fast, slow, state, stop, media }
+        System { fast, slow, store, state, stop, media }
     }
 
     pub fn send(&self, cmd: Command) {
+        if let Command::Todo(e) = cmd {
+            let _ = self.store.send(e);
+            return;
+        }
         if matches!(cmd, Command::MediaToggle | Command::MediaNext | Command::MediaPrev | Command::MediaSeek(_)) {
             if let Some(tx) = self.media.tx.lock().ok().and_then(|t| t.clone()) {
                 let _ = tx.send(media::Msg::Command(cmd));

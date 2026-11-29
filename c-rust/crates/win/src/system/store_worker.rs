@@ -1,0 +1,92 @@
+//! `system-store`: owns `data.db`, applies the UI's edits, publishes the whole `Board` and fires
+//! reminder toasts. Each reminder is marked fired in the database before its toast is shown, so a
+//! crash never repeats one. Nothing here logs note or to-do text.
+
+use super::Shared;
+use crate::store::{Opened, Store};
+use crate::{clock, toast};
+use island_core::todo::{self, Board, Edit};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// One store thread at a time: a settings change starts new workers while the old one finishes.
+static TURN: Mutex<()> = Mutex::new(());
+
+const BACKUP_EVERY: Duration = Duration::from_secs(3600);
+/// Longest sleep, so a clock change or a resume from sleep is noticed soon.
+const MAX_WAIT_SECS: i64 = 30;
+const SNOOZE_SECS: i64 = 600;
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A toast's "Tunda 10 menit": the reminder goes off again in 10 minutes.
+pub fn snooze(reminder: String) -> Edit {
+    Edit::Snooze { reminder, until: now() + SNOOZE_SECS }
+}
+
+/// Reloads the board and publishes it; on a read error the last board stays.
+fn publish(shared: &Shared, store: &Store, board: &mut Arc<Board>) {
+    if let Ok(b) = store.load() {
+        *board = Arc::new(b);
+        let b = board.clone();
+        shared.update(|s| s.board = Some(b));
+    }
+}
+
+fn remind(board: &Board, reminder: &str, now: i64) {
+    let Some(r) = board.reminders.iter().find(|r| r.id == reminder) else { return };
+    let Some(t) = board.tasks.iter().find(|t| t.id == r.task) else { return };
+    let due = t.due.map(|d| todo::due_text(d, now, clock::local_offset())).unwrap_or_default();
+    let _ = toast::remind(&t.id, &r.id, &t.title, &due);
+}
+
+pub(super) fn run(shared: &Shared, rx: &Receiver<Edit>) {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let Ok((mut store, opened)) = Store::open(&island_core::paths::data_dir(), now()) else {
+        eprintln!("system: data.db could not be opened");
+        return;
+    };
+    if opened == Opened::Recovered {
+        let _ = toast::notice("Data Notes & To-do dipulihkan", "File yang rusak disimpan sebagai salinan, isinya diambil kembali.");
+    }
+    let _ = store.purge(now());
+    let mut board = Arc::new(Board::default());
+    publish(shared, &store, &mut board);
+    let (mut changed, mut next_backup) = (false, Instant::now() + BACKUP_EVERY);
+    while !shared.stopped() {
+        let t = now();
+        let due = todo::due_reminders(&board, t);
+        if !due.fire.is_empty() || !due.missed.is_empty() {
+            for id in due.missed {
+                changed |= store.apply(&Edit::ReminderFired { id }, t).is_ok();
+            }
+            for id in due.fire {
+                // Fired first: without that mark no toast, so it can never show twice.
+                if store.apply(&Edit::ReminderFired { id: id.clone() }, t).is_ok() {
+                    changed = true;
+                    remind(&board, &id, t);
+                }
+            }
+            publish(shared, &store, &mut board);
+        }
+        if Instant::now() >= next_backup {
+            store.backup(t, changed);
+            (changed, next_backup) = (false, Instant::now() + BACKUP_EVERY);
+        }
+        let wake = todo::next_wake(&board, t).map_or(MAX_WAIT_SECS, |w| (w - t).clamp(1, MAX_WAIT_SECS));
+        let wait = Duration::from_secs(wake as u64).min(next_backup.saturating_duration_since(Instant::now()));
+        match rx.recv_timeout(wait) {
+            Ok(first) => {
+                for e in std::iter::once(first).chain(rx.try_iter()) {
+                    changed |= store.apply(&e, now()).is_ok();
+                }
+                publish(shared, &store, &mut board);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}

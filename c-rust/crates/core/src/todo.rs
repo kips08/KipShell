@@ -78,6 +78,7 @@ pub struct Board {
 }
 
 /// What the UI asks the store to change.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Edit {
     AddGroup { id: Id, kind: Kind, parent: Option<Id>, name: String },
     RenameGroup { id: Id, name: String },
@@ -319,6 +320,37 @@ pub fn is_id(s: &str) -> bool {
             8 | 13 | 18 | 23 => *c == b'-',
             _ => c.is_ascii_hexdigit(),
         })
+}
+
+/// What a toast click asks for (`kipshell:<verb>/<id>`, from Windows' protocol launch).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Link {
+    /// Show this task.
+    Open(Id),
+    /// Mark this task done.
+    Done(Id),
+    /// Snooze this reminder.
+    Snooze(Id),
+}
+
+/// Reads a toast link; None for anything else. Windows may percent-encode the braces or add a
+/// trailing slash, so both are undone before the id check.
+pub fn parse_link(s: &str) -> Option<Link> {
+    let (scheme, rest) = s.split_once(':')?;
+    if !scheme.eq_ignore_ascii_case("kipshell") {
+        return None;
+    }
+    let (verb, id) = rest.split_once('/')?;
+    let id = id.strip_suffix('/').unwrap_or(id).replace("%7B", "{").replace("%7b", "{").replace("%7D", "}").replace("%7d", "}");
+    if !is_id(&id) {
+        return None;
+    }
+    match verb {
+        "open" => Some(Link::Open(id)),
+        "done" => Some(Link::Done(id)),
+        "snooze" => Some(Link::Snooze(id)),
+        _ => None,
+    }
 }
 
 /// Groups of a kind in sidebar order, children right under their parent, with their depth.
@@ -617,5 +649,19 @@ mod tests {
         assert!(!differs(&t, "Judul", "isi"));
         assert!(differs(&t, "Judul!", "isi"));
         assert!(differs(&t, "Judul", "isi baru"));
+    }
+
+    #[test]
+    fn links_parse_and_reject_garbage() {
+        let id = "{BA82E2DC-F405-47AD-B032-CF0FAA0E3933}";
+        assert_eq!(parse_link(&format!("kipshell:open/{id}")), Some(Link::Open(id.into())));
+        assert_eq!(parse_link(&format!("kipshell:done/{id}")), Some(Link::Done(id.into())));
+        assert_eq!(parse_link(&format!("KipShell:snooze/{id}/")), Some(Link::Snooze(id.into())));
+        assert_eq!(parse_link("kipshell:done/%7BBA82E2DC-F405-47AD-B032-CF0FAA0E3933%7d"), Some(Link::Done(id.into())));
+        assert_eq!(parse_link(&format!("kipshell:delete/{id}")), None);
+        assert_eq!(parse_link(&format!("other:done/{id}")), None);
+        assert_eq!(parse_link("kipshell:open/../data.db"), None);
+        assert_eq!(parse_link("kipshell:open/"), None);
+        assert_eq!(parse_link(""), None);
     }
 }

@@ -4,6 +4,14 @@ use island_core::{paths, TaskbarState};
 use island_win::{bar_window, single_instance, taskbar};
 
 fn main() {
+    // A toast click (Windows starts us with the `kipshell:` link): hand it to the running copy and
+    // leave, without the instance mutex or the taskbar.
+    if let Some(link) = std::env::args().nth(1).filter(|a| a.get(..9).is_some_and(|s| s.eq_ignore_ascii_case("kipshell:"))) {
+        if island_core::todo::parse_link(&link).is_some() {
+            bar_window::forward_link(&link);
+        }
+        return;
+    }
     let Some(_instance) = single_instance::acquire("Local\\KipShell.Shell") else {
         return; // another copy is running: leave everything alone
     };
