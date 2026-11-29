@@ -27,6 +27,9 @@ pub struct Settings {
     /// Right-side bar items, left to right (ids in `bar_items`); None: the default order.
     #[serde(rename = "bar.items")]
     pub items: Option<Vec<String>>,
+    /// Which new items `items` has been given (2: the to-do item); see `upgrade_items`.
+    #[serde(rename = "bar.itemsVersion")]
+    pub items_version: u32,
     /// Bar, popovers and dock on blurred glass (true) or solid (false, the original look).
     #[serde(rename = "appearance.glass")]
     pub glass: bool,
@@ -46,7 +49,7 @@ pub const DOCK_MAGNIFY: (f32, f32) = (1.0, 2.5);
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, glass: false, dock_edge: crate::dock::Edge::Bottom, dock_icon: 32.0, dock_magnify: 1.7 }
+        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, items_version: 0, glass: false, dock_edge: crate::dock::Edge::Bottom, dock_icon: 32.0, dock_magnify: 1.7 }
     }
 }
 
@@ -77,6 +80,16 @@ impl Settings {
     pub fn dock_sizes(&self) -> (f32, f32) {
         let clamp = |v: f32, (lo, hi): (f32, f32), def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
         (clamp(self.dock_icon, DOCK_ICON, 32.0), clamp(self.dock_magnify, DOCK_MAGNIFY, 1.7))
+    }
+
+    /// Adds items newer than the saved `bar.items` once; true when something changed (save it).
+    pub fn upgrade_items(&mut self) -> bool {
+        if self.items_version >= 2 {
+            return false;
+        }
+        self.items = self.items.take().map(crate::bar_items::with_new_items);
+        self.items_version = 2;
+        true
     }
 
     /// Writes our keys into the file, keeping keys we don't know; through a temp file and a
@@ -145,6 +158,26 @@ mod tests {
     }
 
     #[test]
+    fn items_version_defaults_to_zero_and_round_trips() {
+        assert_eq!(Settings::load(&tmp("version-missing", None)).items_version, 0);
+        let p = tmp("version", None);
+        Settings { items_version: 2, ..Settings::default() }.save(&p).unwrap();
+        assert_eq!(Settings::load(&p).items_version, 2);
+    }
+
+    #[test]
+    fn saved_items_get_todo_once() {
+        let mut s = Settings { items: Some(vec!["wifi".into(), "clock".into()]), ..Settings::default() };
+        assert!(s.upgrade_items());
+        assert_eq!(s.items, Some(vec!["wifi".to_string(), "todo".to_string(), "clock".to_string()]));
+        assert_eq!(s.items_version, 2);
+        // Removed by the user afterwards: stays removed.
+        s.items = Some(vec!["clock".into()]);
+        assert!(!s.upgrade_items());
+        assert_eq!(s.items, Some(vec!["clock".to_string()]));
+    }
+
+    #[test]
     fn glass_is_off_by_default_and_read_from_its_key() {
         assert!(!Settings::load(&tmp("glass-missing", None)).glass);
         assert!(Settings::load(&tmp("glass", Some(r#"{"appearance.glass": true}"#))).glass);
@@ -153,7 +186,7 @@ mod tests {
     #[test]
     fn save_round_trips_every_key() {
         let p = tmp("roundtrip", None);
-        let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), glass: true, dock_edge: crate::dock::Edge::Left, dock_icon: 40.0, dock_magnify: 1.0 };
+        let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), items_version: 2, glass: true, dock_edge: crate::dock::Edge::Left, dock_icon: 40.0, dock_magnify: 1.0 };
         s.save(&p).unwrap();
         let back = Settings::load(&p);
         assert!(back.hide_when_maximized && !back.weather && !back.usage && !back.battery_percent && !back.lyrics && back.glass);

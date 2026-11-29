@@ -88,6 +88,8 @@ const USAGE_SLOT: f32 = 34.0;
 const STATUS_GAP: f32 = 5.0;
 /// Segoe Fluent Icons: the Control Center button.
 const CONTROL_GLYPH: &str = "\u{E9E9}";
+/// CheckboxComposite.
+const TODO_GLYPH: &str = "\u{E73A}";
 /// Segoe Fluent Icons chevron-down: opens the grid of every tray icon.
 const CHEVRON_GLYPH: &str = "\u{E70D}";
 // The media item, from the mod's media group: 15 px cover with radius 4, title 60..150 px
@@ -122,6 +124,7 @@ enum Hit {
     Volume,
     Battery,
     ControlCenter,
+    Todo,
     Clock,
     /// Cover and title: opens the player.
     Media,
@@ -279,6 +282,7 @@ fn draw_item(bar: &mut Bar, id: ItemId, right: f32, fg: Rgb) -> f32 {
             glyph_item(bar, Hit::Clock, &[(t, Font::Text)], right, fg)
         }
         ItemId::ControlCenter => glyph_item(bar, Hit::ControlCenter, &[(CONTROL_GLYPH.to_string(), Font::Icon)], right, fg),
+        ItemId::Todo => glyph_item(bar, Hit::Todo, &[(TODO_GLYPH.to_string(), Font::Icon)], right, fg),
         ItemId::Wifi => match &bar.snap.wifi {
             Some(w) => {
                 let g = wifi_glyph(w.connected, w.signal).to_string();
@@ -538,6 +542,7 @@ fn page_of(hit: &Hit, snap: &Snapshot) -> Option<popover::PageId> {
         Hit::Usage => ItemId::Usage,
         Hit::Weather => ItemId::Weather,
         Hit::ControlCenter => ItemId::ControlCenter,
+        Hit::Todo => ItemId::Todo,
         Hit::Media => ItemId::Media,
         Hit::Lyrics => ItemId::Lyrics,
         Hit::Clock => ItemId::Clock,
@@ -552,6 +557,7 @@ fn page_of(hit: &Hit, snap: &Snapshot) -> Option<popover::PageId> {
         PageKind::Weather => PageId::Weather,
         PageKind::Control => PageId::Control,
         PageKind::Calendar => PageId::Calendar,
+        PageKind::Todo => PageId::Todo,
         PageKind::Player if media => PageId::Media(MediaView::Player),
         PageKind::Lyrics if media => PageId::Media(MediaView::Lyrics),
         PageKind::Player | PageKind::Lyrics => return None,
@@ -1111,7 +1117,11 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         let _ = pins.save(&tray_pins_path);
         pins
     });
-    let settings = Settings::load(&Settings::file(&island_core::paths::data_dir()));
+    let settings_path = Settings::file(&island_core::paths::data_dir());
+    let mut settings = Settings::load(&settings_path);
+    if settings.upgrade_items() && !cfg!(test) {
+        let _ = settings.save(&settings_path);
+    }
     crate::glass::set_enabled(settings.glass);
     popover::set_lyrics_enabled(settings.lyrics);
     // Unit tests skip the workers (no network, no radio prompts).

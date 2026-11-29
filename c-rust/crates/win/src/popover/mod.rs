@@ -8,6 +8,7 @@ mod calendar;
 mod control;
 mod media;
 mod sound;
+mod todo;
 mod usage;
 mod weather;
 mod wifi;
@@ -56,6 +57,7 @@ pub enum PageId {
     Wifi,
     Control,
     Calendar,
+    Todo,
     Media(MediaView),
 }
 
@@ -126,6 +128,7 @@ fn make(id: PageId, send: fn(Command)) -> Box<dyn Page> {
         PageId::Wifi => Box::new(wifi::Wifi::new(send)),
         PageId::Control => Box::new(control::Control::new(send)),
         PageId::Calendar => Box::new(calendar::Calendar::new(send)),
+        PageId::Todo => Box::new(todo::Todo),
         PageId::Media(view) => Box::new(media::MediaPage::new(send, view, LYRICS.with(Cell::get))),
     }
 }
