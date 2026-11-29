@@ -200,7 +200,7 @@ Worker loop (`system-store`): open `Store` (on `Recovered` → `toast::notice`),
 
 **Files:** Create `c-rust/crates/win/src/popover/todo.rs`; Modify `popover/mod.rs` (`PageId::Todo`, `make`, `Action::OpenTodo(Option<String>)`), `bar_window.rs` (badge, `Action::OpenTodo` → `notes_window::open`), `examples/popover_preview.rs` (`todo` argument with a sample `Board`).
 
-**Interfaces — Consumes:** `popup_rows`, `badge`, `parse_quick`, `due_text`, `Snapshot.board`, `Command::Todo`, `crate::clock::local_offset`. UUIDs from the existing `guid_string` helper.
+**Interfaces — Consumes:** `popup_rows`, `badge`, `parse_quick`, `due_text`, `Snapshot.board`, `Command::Todo`, `crate::clock::local_offset`. UUIDs: `CoCreateGuid` bytes through `island_core::tray_pins::guid_string`.
 **Produces:** `Action::OpenTodo(Option<String>)` (Some = focus that task).
 
 Layout (DIP, width as other popovers): title "To-do hari ini"; one-line input "Tambah to-do…" (reuse the Wi-Fi password field's typing code: `char`/`key`, caret, no logging; Enter → `parse_quick` → `AddTask{group: builtin Tugas, due: None}` or `AddNote{group: builtin Catatan}`); sections "Terlambat" (red `Rgb(255, 99, 99)` due text), "Hari ini", "Tanpa tanggal" with rows: check circle (click → `SetDone{done:true}`, 0.2 s fill animation), title, due text right; row click → `Action::OpenTodo(Some(id))`; empty state "Tidak ada to-do hari ini"; button "Buka Notes & To-do" → `Action::OpenTodo(None)`. When `board` is None: "Notes & To-do belum siap" and only the open button. Badge: small accent circle with `badge()` on the item glyph's top-right when > 0 (9+ shows "9+").
@@ -223,7 +223,7 @@ Behaviour (spec section 2 "Jendela"): normal top-level window (`WS_OVERLAPPEDWIN
 - [ ] **Step 1:** Pure helpers into `core::todo` with tests: `group_tree(b: &Board, kind: Kind) -> Vec<(usize /*depth*/, &Group)>` (`group_tree_orders_children_under_parents`), `differs(t: &Task, title, description) -> bool` used by autosave (`differs_only_on_real_change`).
 - [ ] **Step 2:** Run `… test -p island-core todo`. Expected: FAIL; implement helpers; PASS.
 - [ ] **Step 3:** Implement the window.
-- [ ] **Step 4:** Run `powershell.exe -NoProfile -File tools/cargo.ps1 test --workspace`, `build --release`. Expected: PASS. Manual check (with a scratch data dir via `KIPSHELL_DATA_DIR` if `paths` supports it, otherwise the real one with only test items, deleted afterwards): create group, task with due + subtasks, note with multi-line body, type then close within 0.5 s and reopen (text kept), delete → Baru dihapus → Pulihkan, search finds a body word, IME/paste work.
+- [ ] **Step 4:** Run `powershell.exe -NoProfile -File tools/cargo.ps1 test --workspace`, `build --release`. Expected: PASS. Manual check (run a debug build with `APPDATA` pointed at a scratch folder, which `paths::data_dir()` reads, so the real data is untouched): create group, task with due + subtasks, note with multi-line body, type then close within 0.5 s and reopen (text kept), delete → Baru dihapus → Pulihkan, search finds a body word, IME/paste work.
 - [ ] **Step 5:** Commit `feat(todo): Notes & To-do window`.
 
 ### Task 8: Opening from toasts across restarts
