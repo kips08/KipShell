@@ -18,3 +18,4 @@ pub mod window_preview;
 pub mod system;
 pub mod cover;
 pub mod popover;
+pub mod settings_window;

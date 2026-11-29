@@ -1,0 +1,362 @@
+//! The Settings window's layout: sidebar sections, the rows of each, where a click lands and
+//! what it changes in `Settings`. Window DIP, (0, 0) at the window's top-left; drawn by the win crate.
+
+use crate::bar_items::{ItemId, DEFAULT_ITEMS};
+use crate::control_layout::Rect;
+use crate::settings::Settings;
+
+pub const WIDTH: f32 = 680.0;
+pub const HEIGHT: f32 = 560.0;
+pub const SIDEBAR: f32 = 190.0;
+/// The draggable title strip.
+pub const HEADER: f32 = 52.0;
+pub const PAD: f32 = 20.0;
+const ROW: f32 = 46.0;
+const ITEM_ROW: f32 = 30.0;
+const HEADING: f32 = 34.0;
+const NOTE: f32 = 40.0;
+const SIDE_ROW: f32 = 32.0;
+pub const CLOSE_CENTER: (f32, f32) = (22.0, 22.0);
+pub const CLOSE_RADIUS: f32 = 6.0;
+pub const CITY_MAX: usize = 60;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Section {
+    General,
+    Bar,
+    Dock,
+    Weather,
+    Lyrics,
+}
+
+/// Each section's name and Segoe Fluent Icons glyph, top to bottom in the sidebar.
+pub const SECTIONS: [(Section, &str, &str); 5] = [
+    (Section::General, "Umum", "\u{E713}"),
+    (Section::Bar, "Bar", "\u{E7F4}"),
+    (Section::Dock, "Dock", "\u{E8A9}"),
+    (Section::Weather, "Cuaca", "\u{E753}"),
+    (Section::Lyrics, "Lirik", "\u{E8D6}"),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Switch {
+    HideWhenMaximized,
+    Weather,
+    Usage,
+    BatteryPercent,
+    Lyrics,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Row {
+    Switch(Switch, &'static str, &'static str),
+    /// Solid | Kaca blur.
+    Appearance,
+    Heading(&'static str),
+    /// Position in the order, the item, and whether a switch hides it now.
+    Item(usize, ItemId, bool),
+    City,
+    Note(&'static str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Hit {
+    Close,
+    Section(Section),
+    Switch(Switch),
+    /// true: glass.
+    Appearance(bool),
+    Up(usize),
+    Down(usize),
+    City,
+    /// The title strip: drags the window.
+    Caption,
+}
+
+pub fn get(s: &Settings, w: Switch) -> bool {
+    match w {
+        Switch::HideWhenMaximized => s.hide_when_maximized,
+        Switch::Weather => s.weather,
+        Switch::Usage => s.usage,
+        Switch::BatteryPercent => s.battery_percent,
+        Switch::Lyrics => s.lyrics,
+    }
+}
+
+fn slot(s: &mut Settings, w: Switch) -> &mut bool {
+    match w {
+        Switch::HideWhenMaximized => &mut s.hide_when_maximized,
+        Switch::Weather => &mut s.weather,
+        Switch::Usage => &mut s.usage,
+        Switch::BatteryPercent => &mut s.battery_percent,
+        Switch::Lyrics => &mut s.lyrics,
+    }
+}
+
+/// Every item in `bar.items` order (or the default), switched-off ones included.
+pub fn order(s: &Settings) -> Vec<ItemId> {
+    let ids: Vec<ItemId> = match &s.items {
+        None => DEFAULT_ITEMS.to_vec(),
+        Some(l) => l.iter().filter_map(|n| ItemId::parse(n)).collect(),
+    };
+    let mut out = Vec::new();
+    for id in ids {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+pub fn rows(section: Section, s: &Settings) -> Vec<Row> {
+    match section {
+        Section::General => vec![
+            Row::Appearance,
+            Row::Switch(Switch::HideWhenMaximized, "Sembunyikan bar saat jendela penuh", "Muncul lagi saat kursor di tepi atas"),
+        ],
+        Section::Bar => {
+            let mut v = vec![
+                Row::Switch(Switch::Weather, "Cuaca", "Suhu dan kondisi dari Open-Meteo"),
+                Row::Switch(Switch::Usage, "CPU dan RAM", "Pemakaian prosesor dan memori"),
+                Row::Switch(Switch::BatteryPercent, "Persen baterai", "Angka di samping ikon baterai"),
+                Row::Heading("Urutan item, kiri ke kanan"),
+            ];
+            for (i, id) in order(s).into_iter().enumerate() {
+                let off = (id == ItemId::Weather && !s.weather) || (id == ItemId::Usage && !s.usage);
+                v.push(Row::Item(i, id, off));
+            }
+            v
+        }
+        Section::Dock => vec![Row::Note("Pengaturan dock menyusul.")],
+        Section::Weather => vec![
+            Row::City,
+            Row::Note("Kosongkan untuk memakai lokasi Windows. Tekan Enter untuk menyimpan."),
+        ],
+        Section::Lyrics => vec![
+            Row::Switch(Switch::Lyrics, "Cari lirik", "Lirik tersinkron di bar dan pemutar"),
+            Row::Note("Judul dan artis lagu dikirim ke lrclib.net untuk mencari liriknya."),
+        ],
+    }
+}
+
+fn height(r: &Row) -> f32 {
+    match r {
+        Row::Switch(..) | Row::Appearance | Row::City => ROW,
+        Row::Heading(_) => HEADING,
+        Row::Item(..) => ITEM_ROW,
+        Row::Note(_) => NOTE,
+    }
+}
+
+/// Each row's rect in the content column.
+pub fn row_rects(rows: &[Row]) -> Vec<Rect> {
+    let (l, r) = (SIDEBAR + PAD, WIDTH - PAD);
+    let mut y = HEADER + 8.0;
+    rows.iter()
+        .map(|row| {
+            let h = height(row);
+            let rect = (l, y, r, y + h);
+            y += h;
+            rect
+        })
+        .collect()
+}
+
+pub fn side_rect(i: usize) -> Rect {
+    let y = HEADER + i as f32 * SIDE_ROW;
+    (10.0, y, SIDEBAR - 10.0, y + SIDE_ROW - 4.0)
+}
+
+/// The switch at a row's right end.
+pub fn switch_rect(row: Rect) -> Rect {
+    let cy = (row.1 + row.3) / 2.0;
+    (row.2 - 14.0 - 38.0, cy - 11.0, row.2 - 14.0, cy + 11.0)
+}
+
+/// Solid and Kaca blur halves of the appearance control.
+pub fn segment_rects(row: Rect) -> (Rect, Rect) {
+    let cy = (row.1 + row.3) / 2.0;
+    let (r, w) = (row.2 - 14.0, 100.0);
+    ((r - 2.0 * w, cy - 13.0, r - w, cy + 13.0), (r - w, cy - 13.0, r, cy + 13.0))
+}
+
+/// Up and down buttons at an order row's right end.
+pub fn move_rects(row: Rect) -> (Rect, Rect) {
+    let cy = (row.1 + row.3) / 2.0;
+    let r = row.2 - 10.0;
+    ((r - 56.0, cy - 12.0, r - 30.0, cy + 12.0), (r - 26.0, cy - 12.0, r, cy + 12.0))
+}
+
+pub fn field_rect(row: Rect) -> Rect {
+    let cy = (row.1 + row.3) / 2.0;
+    (row.2 - 14.0 - 240.0, cy - 14.0, row.2 - 14.0, cy + 14.0)
+}
+
+fn inside(r: Rect, p: (f32, f32)) -> bool {
+    p.0 >= r.0 && p.0 < r.2 && p.1 >= r.1 && p.1 < r.3
+}
+
+pub fn hit(section: Section, s: &Settings, p: (f32, f32)) -> Option<Hit> {
+    let (cx, cy) = CLOSE_CENTER;
+    if inside((cx - 10.0, cy - 10.0, cx + 10.0, cy + 10.0), p) {
+        return Some(Hit::Close);
+    }
+    if let Some(i) = (0..SECTIONS.len()).find(|&i| inside(side_rect(i), p)) {
+        return Some(Hit::Section(SECTIONS[i].0));
+    }
+    let rows = rows(section, s);
+    for (row, r) in rows.iter().zip(row_rects(&rows)) {
+        if !inside(r, p) {
+            continue;
+        }
+        return match row {
+            Row::Switch(w, ..) => Some(Hit::Switch(*w)),
+            Row::Appearance => {
+                let (solid, glass) = segment_rects(r);
+                if inside(solid, p) {
+                    Some(Hit::Appearance(false))
+                } else {
+                    inside(glass, p).then_some(Hit::Appearance(true))
+                }
+            }
+            Row::Item(i, ..) => {
+                let (up, down) = move_rects(r);
+                if inside(up, p) {
+                    Some(Hit::Up(*i))
+                } else {
+                    inside(down, p).then_some(Hit::Down(*i))
+                }
+            }
+            Row::City => inside(field_rect(r), p).then_some(Hit::City),
+            Row::Heading(_) | Row::Note(_) => None,
+        };
+    }
+    (p.1 < HEADER).then_some(Hit::Caption)
+}
+
+/// What a click changes; true when `s` changed (then save and apply it).
+pub fn apply(s: &mut Settings, h: Hit) -> bool {
+    match h {
+        Hit::Switch(w) => {
+            let v = slot(s, w);
+            *v = !*v;
+            true
+        }
+        Hit::Appearance(glass) => std::mem::replace(&mut s.glass, glass) != glass,
+        Hit::Up(i) | Hit::Down(i) => {
+            let mut ids = order(s);
+            let j = if matches!(h, Hit::Up(_)) { i.checked_sub(1) } else { Some(i + 1) };
+            match j {
+                Some(j) if i < ids.len() && j < ids.len() => {
+                    ids.swap(i, j);
+                    s.items = Some(ids.iter().map(|id| id.name().to_string()).collect());
+                    true
+                }
+                _ => false,
+            }
+        }
+        Hit::Close | Hit::Section(_) | Hit::City | Hit::Caption => false,
+    }
+}
+
+/// The typed city: trimmed, empty means none (Windows location).
+pub fn set_city(s: &mut Settings, typed: &str) -> bool {
+    let city = Some(typed.trim()).filter(|c| !c.is_empty()).map(str::to_string);
+    std::mem::replace(&mut s.city, city.clone()) != city
+}
+
+/// A character the city field takes: printable, not a control.
+pub fn city_char(c: char, len: usize) -> bool {
+    !c.is_control() && len < CITY_MAX
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn center(r: Rect) -> (f32, f32) {
+        ((r.0 + r.2) / 2.0, (r.1 + r.3) / 2.0)
+    }
+
+    fn rect_of(section: Section, s: &Settings, pick: impl Fn(&Row) -> bool) -> Rect {
+        let rows = rows(section, s);
+        let rects = row_rects(&rows);
+        rects[rows.iter().position(pick).unwrap()]
+    }
+
+    #[test]
+    fn sidebar_and_close_are_hit() {
+        let s = Settings::default();
+        assert_eq!(hit(Section::General, &s, center(side_rect(3))), Some(Hit::Section(Section::Weather)));
+        assert_eq!(hit(Section::General, &s, CLOSE_CENTER), Some(Hit::Close));
+        assert_eq!(hit(Section::General, &s, (400.0, 10.0)), Some(Hit::Caption));
+    }
+
+    #[test]
+    fn a_switch_row_flips_its_setting() {
+        let mut s = Settings::default();
+        let r = rect_of(Section::Bar, &s, |r| matches!(r, Row::Switch(Switch::Weather, ..)));
+        let h = hit(Section::Bar, &s, center(r)).unwrap();
+        assert_eq!(h, Hit::Switch(Switch::Weather));
+        assert!(apply(&mut s, h));
+        assert!(!s.weather);
+        assert!(apply(&mut s, h));
+        assert!(s.weather);
+    }
+
+    #[test]
+    fn appearance_halves_pick_solid_or_glass() {
+        let mut s = Settings::default();
+        let (solid, glass) = segment_rects(rect_of(Section::General, &s, |r| *r == Row::Appearance));
+        assert_eq!(hit(Section::General, &s, center(glass)), Some(Hit::Appearance(true)));
+        assert!(apply(&mut s, Hit::Appearance(true)));
+        assert!(s.glass);
+        assert!(!apply(&mut s, Hit::Appearance(true)), "already glass");
+        assert_eq!(hit(Section::General, &s, center(solid)), Some(Hit::Appearance(false)));
+    }
+
+    #[test]
+    fn moving_items_rewrites_bar_items_by_name() {
+        let mut s = Settings::default();
+        assert!(!apply(&mut s, Hit::Up(0)), "first cannot go up");
+        assert!(!apply(&mut s, Hit::Down(DEFAULT_ITEMS.len() - 1)), "last cannot go down");
+        assert_eq!(s.items, None);
+        let (_, down) = move_rects(rect_of(Section::Bar, &s, |r| matches!(r, Row::Item(0, ..))));
+        assert_eq!(hit(Section::Bar, &s, center(down)), Some(Hit::Down(0)));
+        assert!(apply(&mut s, Hit::Down(0)));
+        assert_eq!(order(&s)[..2], [ItemId::Lyrics, ItemId::Tray]);
+        let names = s.items.clone().unwrap();
+        assert_eq!(names.len(), DEFAULT_ITEMS.len());
+        assert!(names.iter().all(|n| ItemId::parse(n).is_some()));
+    }
+
+    #[test]
+    fn switched_off_items_stay_in_the_order_list() {
+        let s = Settings { weather: false, ..Settings::default() };
+        let rows = rows(Section::Bar, &s);
+        assert!(rows.contains(&Row::Item(3, ItemId::Weather, true)));
+    }
+
+    #[test]
+    fn every_section_fits_the_window() {
+        let s = Settings::default();
+        for (section, ..) in SECTIONS {
+            let rects = row_rects(&rows(section, &s));
+            assert!(rects.last().unwrap().3 <= HEIGHT - PAD, "{section:?}");
+        }
+        assert!(side_rect(SECTIONS.len() - 1).3 <= HEIGHT);
+    }
+
+    #[test]
+    fn city_field_trims_and_empty_means_windows_location() {
+        let mut s = Settings::default();
+        let r = field_rect(rect_of(Section::Weather, &s, |r| *r == Row::City));
+        assert_eq!(hit(Section::Weather, &s, center(r)), Some(Hit::City));
+        assert!(set_city(&mut s, "  Bandung "));
+        assert_eq!(s.city.as_deref(), Some("Bandung"));
+        assert!(!set_city(&mut s, "Bandung"));
+        assert!(set_city(&mut s, "   "));
+        assert_eq!(s.city, None);
+        assert!(!city_char('\u{8}', 0) && city_char('é', 0) && !city_char('a', CITY_MAX));
+    }
+}

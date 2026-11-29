@@ -1,9 +1,9 @@
 //! `%APPDATA%\KipShell\settings.json`. Keys follow the mod's dotted names.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
     /// Hide the bar while a window is maximized; it shows again with the cursor at the top edge.
@@ -27,11 +27,14 @@ pub struct Settings {
     /// Right-side bar items, left to right (ids in `bar_items`); None: the default order.
     #[serde(rename = "bar.items")]
     pub items: Option<Vec<String>>,
+    /// Bar, popovers and dock on blurred glass (true) or solid (false, the original look).
+    #[serde(rename = "appearance.glass")]
+    pub glass: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None }
+        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, glass: false }
     }
 }
 
@@ -43,6 +46,21 @@ impl Settings {
     /// Missing or unreadable file: defaults.
     pub fn load(path: &Path) -> Settings {
         std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// Writes our keys into the file, keeping keys we don't know; through a temp file and a
+    /// rename, so a crash mid-write never leaves a half file.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let mut map = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&t).ok())
+            .unwrap_or_default();
+        if let serde_json::Value::Object(ours) = serde_json::to_value(self)? {
+            map.extend(ours);
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(&map)?)?;
+        std::fs::rename(&tmp, path)
     }
 }
 
@@ -90,6 +108,41 @@ mod tests {
         let p = tmp("items", Some(r#"{"bar.items": ["clock", "wifi"]}"#));
         assert_eq!(Settings::load(&p).items, Some(vec!["clock".to_string(), "wifi".to_string()]));
         assert_eq!(Settings::load(&tmp("items-missing", None)).items, None);
+    }
+
+    #[test]
+    fn glass_is_off_by_default_and_read_from_its_key() {
+        assert!(!Settings::load(&tmp("glass-missing", None)).glass);
+        assert!(Settings::load(&tmp("glass", Some(r#"{"appearance.glass": true}"#))).glass);
+    }
+
+    #[test]
+    fn save_round_trips_every_key() {
+        let p = tmp("roundtrip", None);
+        let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), glass: true };
+        s.save(&p).unwrap();
+        let back = Settings::load(&p);
+        assert!(back.hide_when_maximized && !back.weather && !back.usage && !back.battery_percent && !back.lyrics && back.glass);
+        assert_eq!(back.city.as_deref(), Some("Bandung"));
+        assert_eq!(back.items, Some(vec!["clock".to_string()]));
+    }
+
+    #[test]
+    fn save_keeps_keys_it_does_not_know() {
+        let p = tmp("unknown", Some(r#"{"future.key": 7, "bar.weather": true}"#));
+        let mut s = Settings::load(&p);
+        s.weather = false;
+        s.save(&p).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["future.key"], 7);
+        assert_eq!(v["bar.weather"], false);
+    }
+
+    #[test]
+    fn save_over_a_corrupt_file_writes_a_valid_one() {
+        let p = tmp("corrupt-save", Some("{not json"));
+        Settings::default().save(&p).unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&p).unwrap()).is_ok());
     }
 
     #[test]

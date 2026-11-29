@@ -145,8 +145,9 @@ struct Bar {
     label: String,
     clock: String,
     animating: bool,
-    // shortcut: read once at start; edit settings.json and restart the island to apply.
     hide_when_maximized: bool,
+    /// What the workers were started with (weather, city, lyrics): a change restarts them.
+    config: (bool, Option<String>, bool),
     tray: Vec<TrayIconData>,
     /// Each tray icon's key (see `tray_pins`), parallel to `tray`.
     tray_keys: Vec<String>,
@@ -208,7 +209,7 @@ fn with_bar<T>(f: impl FnOnce(&mut Bar) -> T) -> Option<T> {
 }
 
 /// Scale from the primary monitor, not our window: the window parks off-screen when hidden.
-fn metrics() -> (f32, i32, RECT) {
+pub(crate) fn metrics() -> (f32, i32, RECT) {
     let (mut dpi, mut unused) = (96u32, 0u32);
     // SAFETY: reads the effective DPI of the primary monitor into locals.
     unsafe {
@@ -599,6 +600,29 @@ fn toggle_tray_pin(key: &str) {
         tray_overflow::update(entries);
     }
     BAR_HWND.with(|h| redraw(h.get()));
+}
+
+/// The Settings window saved `s`: apply it now, no restart (called with no borrow held).
+pub(crate) fn apply_settings(s: &Settings) {
+    let hwnd = BAR_HWND.with(Cell::get);
+    popover::set_lyrics_enabled(s.lyrics);
+    let config = (s.weather, s.city.clone(), s.lyrics);
+    let restart = with_bar(|bar| {
+        bar.hide_when_maximized = s.hide_when_maximized;
+        bar.order = bar_items(s.items.as_deref(), s.weather, s.usage);
+        bar.battery_percent = s.battery_percent;
+        std::mem::replace(&mut bar.config, config.clone()) != config
+    });
+    if restart == Some(true) && !cfg!(test) {
+        // Pages show the old workers' values: close before swapping them.
+        popover::close();
+        let fresh = System::start(hwnd, MSG_SYSTEM, system::Config { weather: s.weather, city: s.city.clone(), lyrics: s.lyrics });
+        if let Some(Some(old)) = with_bar(|bar| bar.system.replace(fresh)) {
+            old.stop();
+        }
+    }
+    check(hwnd);
+    redraw(hwnd);
 }
 
 fn redraw(hwnd: HWND) {
@@ -1078,7 +1102,6 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         let _ = pins.save(&tray_pins_path);
         pins
     });
-    // shortcut: read once at start; edit settings.json and restart the island to apply.
     let settings = Settings::load(&Settings::file(&island_core::paths::data_dir()));
     popover::set_lyrics_enabled(settings.lyrics);
     // Unit tests skip the workers (no network, no radio prompts).
@@ -1098,6 +1121,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             clock: String::new(),
             animating: false,
             hide_when_maximized: settings.hide_when_maximized,
+            config: (settings.weather, settings.city.clone(), settings.lyrics),
             tray: Vec::new(),
             tray_keys: Vec::new(),
             tray_exes: HashMap::new(),
@@ -1167,6 +1191,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     }
     crate::tray_overflow::destroy();
     crate::window_preview::destroy();
+    crate::settings_window::destroy();
     popover::destroy();
     with_bar(|bar| bar.system.as_ref().map(System::stop));
     // Dropped here, not by the thread-local destructor at exit (that turns the exit code into garbage).

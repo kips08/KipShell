@@ -56,6 +56,38 @@ impl ItemId {
         })
     }
 
+    /// The id in `bar.items` (inverse of `parse`).
+    pub fn name(self) -> &'static str {
+        match self {
+            ItemId::Tray => "tray",
+            ItemId::Lyrics => "lyrics",
+            ItemId::Media => "media",
+            ItemId::Weather => "weather",
+            ItemId::Usage => "usage",
+            ItemId::Wifi => "wifi",
+            ItemId::Volume => "volume",
+            ItemId::Battery => "battery",
+            ItemId::ControlCenter => "controlCenter",
+            ItemId::Clock => "clock",
+        }
+    }
+
+    /// Shown in the Settings window.
+    pub fn label(self) -> &'static str {
+        match self {
+            ItemId::Tray => "Ikon tray",
+            ItemId::Lyrics => "Lirik",
+            ItemId::Media => "Pemutar",
+            ItemId::Weather => "Cuaca",
+            ItemId::Usage => "CPU dan RAM",
+            ItemId::Wifi => "Wi-Fi",
+            ItemId::Volume => "Volume",
+            ItemId::Battery => "Baterai",
+            ItemId::ControlCenter => "Pusat Kontrol",
+            ItemId::Clock => "Jam",
+        }
+    }
+
     pub fn parse(id: &str) -> Option<ItemId> {
         Some(match id {
             "tray" => ItemId::Tray,
@@ -126,6 +158,13 @@ mod tests {
         assert_eq!(Volume.page(), Some(PageKind::Sound));
         assert_eq!(Lyrics.page(), Some(PageKind::Lyrics));
         assert_eq!(ControlCenter.page(), Some(PageKind::Control));
+    }
+
+    #[test]
+    fn name_is_the_inverse_of_parse() {
+        for id in DEFAULT_ITEMS {
+            assert_eq!(ItemId::parse(id.name()), Some(id));
+        }
     }
 
     #[test]

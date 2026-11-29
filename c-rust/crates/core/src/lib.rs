@@ -9,6 +9,7 @@ pub use taskbar_state::TaskbarState;
 pub mod bar;
 pub mod bar_items;
 pub mod settings;
+pub mod settings_form;
 pub mod dock;
 pub mod dock_model;
 pub mod tray_pins;

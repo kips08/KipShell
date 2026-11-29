@@ -22,14 +22,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Action {
-    Sleep = 1,
+    Settings = 1,
+    Sleep,
     Restart,
     ShutDown,
     Lock,
     SignOut,
 }
 
-const ITEMS: [(Action, &str); 5] = [
+const ITEMS: [(Action, &str); 6] = [
+    (Action::Settings, "Pengaturan KipShell…"),
     (Action::Sleep, "Tidur"),
     (Action::Restart, "Mulai ulang"),
     (Action::ShutDown, "Matikan"),
@@ -54,7 +56,7 @@ pub fn show_menu(owner: HWND) {
     let picked = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         for (i, (action, label)) in ITEMS.iter().enumerate() {
-            if i == 3 {
+            if i == 1 || i == 4 {
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }
             let _ = AppendMenuW(menu, MF_STRING, *action as usize, &HSTRING::from(*label));
@@ -68,6 +70,10 @@ pub fn show_menu(owner: HWND) {
         cmd
     };
     let Some((action, _)) = ITEMS.iter().find(|(a, _)| *a as usize == picked) else { return };
+    if *action == Action::Settings {
+        crate::settings_window::open();
+        return;
+    }
     if let Some(question) = confirmation(*action) {
         // SAFETY: modal message box with owned strings.
         let answer = unsafe { MessageBoxW(owner, &HSTRING::from(question), w!("KipShell"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
@@ -101,6 +107,7 @@ fn run(action: Action) {
     // SAFETY: system power calls with constant arguments.
     unsafe {
         let _ = match action {
+            Action::Settings => Ok(()),
             Action::Sleep => {
                 SetSuspendState(false, false, false);
                 Ok(())
