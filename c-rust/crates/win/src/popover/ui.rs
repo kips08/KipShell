@@ -46,6 +46,28 @@ impl Ui<'_> {
         self.canvas.rounded(rr, CARD_RADIUS * self.scale, WHITE, (0.07 + 0.05 * hover) * self.alpha, None);
     }
 
+    /// A Control Center module: a rounded card with its own corner radius.
+    pub fn module(&mut self, r: Rect, radius: f32, hover: f32) {
+        let rr = self.at(r);
+        self.canvas.rounded(rr, radius * self.scale, WHITE, (0.08 + 0.05 * hover) * self.alpha, None);
+    }
+
+    /// A progress ring from twelve o'clock, clockwise: a faint full track and `value` 0..1 of it lit.
+    pub fn ring(&mut self, center: (f32, f32), radius: f32, value: f32, width: f32) {
+        let (c, r, w, a) = (self.point(center.0, center.1), radius * self.scale, width * self.scale, self.alpha);
+        let at = |t: f32| {
+            let angle = t * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            (c.0 + r * angle.cos(), c.1 + r * angle.sin())
+        };
+        const STEPS: usize = 48;
+        let lit = (value.clamp(0.0, 1.0) * STEPS as f32).round() as usize;
+        for i in 0..STEPS {
+            let (p, q) = (at(i as f32 / STEPS as f32), at((i + 1) as f32 / STEPS as f32));
+            let (rgb, alpha) = if i < lit { (GRAPH, 1.0) } else { (WHITE, 0.15) };
+            self.canvas.line(p, q, rgb, alpha * a, w);
+        }
+    }
+
     /// The hover box over `r`: `lit` 0..1 from `Hovers::lit`, pressed when `lit` > 1.
     pub fn hover_box(&mut self, r: Rect, lit: f32) {
         if lit > 0.001 {

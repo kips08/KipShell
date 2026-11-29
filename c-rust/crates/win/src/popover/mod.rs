@@ -76,6 +76,10 @@ pub trait Page {
         false
     }
     fn width(&self) -> f32;
+    /// The popover's corner radius while this page shows.
+    fn radius(&self) -> f32 {
+        RADIUS
+    }
     fn height(&self, v: &Snapshot) -> f32;
     fn draw(&mut self, ui: &mut Ui, v: &Snapshot);
     /// The cursor moved (None: it left); true when something must be redrawn.
@@ -210,7 +214,7 @@ fn render(p: &mut Pop, now: Instant) {
     let (opacity, k) = presence(p, now);
     p.canvas.scale_around((w / 2.0, 0.0), k);
     let shape = (0.0, 0.0, w, h);
-    p.canvas.rounded(shape, RADIUS * s, BG, 1.0, Some((ui::WHITE, 0.12)));
+    p.canvas.rounded(shape, p.page.radius() * s, BG, 1.0, Some((ui::WHITE, 0.12)));
     p.canvas.clip(shape);
     let (out, fade) = p.old.as_ref().map_or((0.0, 1.0), |(_, at, start)| crossfade(*start, (now - *at).as_secs_f32()));
     let snap = p.snap.clone();

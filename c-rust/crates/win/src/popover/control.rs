@@ -1,5 +1,6 @@
-//! Control Center page: Wi-Fi and Bluetooth tiles, brightness and volume sliders, the sound
-//! output list, battery, CPU/RAM graphs and the weather.
+//! Control Center page, a grid of rounded modules (macOS Tahoe style): Wi-Fi and Bluetooth,
+//! the weather, brightness and volume sliders with the sound output list, and round battery,
+//! CPU, RAM and settings buttons.
 //!
 //! Values the user just set win over the workers' snapshot for a moment ("wishes"), so a slider
 //! or toggle never jumps back while Windows catches up.
@@ -8,7 +9,7 @@ use super::ui::{Hovers, Ui, ACCENT, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, WHITE};
 use super::{Action, Page};
 use crate::canvas::Font;
 use crate::system::{Command, Snapshot, WeatherState};
-use island_core::control_layout::{contains, device_list, slider_value, Layout, Rect, PAD, SLIDER, WIDTH};
+use island_core::control_layout::{contains, device_list, slider_value, Layout, Rect, CELL, INSET, MODULE_RADIUS, PANEL_RADIUS, SLIDER, WIDTH};
 use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
 use island_core::weather;
 use std::time::{Duration, Instant};
@@ -18,6 +19,7 @@ const WISH_RADIO: Duration = Duration::from_secs(4);
 // Segoe Fluent Icons.
 const BLUETOOTH: &str = "\u{E702}";
 const BRIGHTNESS: &str = "\u{E706}";
+const GEAR: &str = "\u{E713}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Spot {
@@ -30,7 +32,8 @@ enum Spot {
     Volume,
     Devices,
     Battery,
-    Footer,
+    Usage,
+    Settings,
     Back,
     Output(usize),
 }
@@ -137,7 +140,7 @@ impl Control {
             return rows.iter().position(|r| contains(*r, x, y)).map(Spot::Output);
         }
         let l = Layout::new(v.battery.is_some());
-        let circle = |r: Rect| (r.0, r.1, r.0 + PAD + 40.0, r.3);
+        let circle = |r: Rect| (r.0, r.1, r.0 + INSET + 44.0, r.3);
         let checks = [
             (circle(l.wifi), Spot::WifiCircle, v.wifi.is_some()),
             (l.wifi, Spot::WifiTile, true),
@@ -148,7 +151,9 @@ impl Control {
             (l.sound_slider, Spot::Volume, v.volume.is_some()),
             (l.device_row, Spot::Devices, true),
             (l.battery.unwrap_or_default(), Spot::Battery, l.battery.is_some()),
-            (l.footer, Spot::Footer, true),
+            (l.cpu, Spot::Usage, true),
+            (l.ram, Spot::Usage, true),
+            (l.settings, Spot::Settings, true),
         ];
         checks.iter().find(|(r, _, ok)| *ok && contains(*r, x, y)).map(|(_, s, _)| *s)
     }
@@ -170,6 +175,26 @@ impl Control {
         }
     }
 
+    /// One row of the connectivity module: a round toggle, then title and state.
+    fn radio_row(&self, ui: &mut Ui, r: Rect, hover: (f32, f32), glyph: &str, on: Option<bool>, title: &str, sub: &str) {
+        if hover.0 > 0.001 {
+            let inner = (r.0 + 6.0, r.1 + 6.0, r.2 - 6.0, r.3 - 6.0);
+            let rr = ui.at(inner);
+            ui.canvas.rounded(rr, (MODULE_RADIUS - 6.0) * ui.scale, WHITE, 0.06 * hover.0 * ui.alpha, None);
+        }
+        let (cx, cy, rad) = (r.0 + INSET + 18.0, (r.1 + r.3) / 2.0, 18.0);
+        let center = ui.point(cx, cy);
+        let fill = if on == Some(true) { (ACCENT, 1.0) } else { (WHITE, 0.14 + 0.08 * hover.1) };
+        ui.canvas.circle(center, rad * ui.scale, fill.0, fill.1 * ui.alpha);
+        ui.centered(glyph, Font::Icon, (cx - rad, cy - rad, cx + rad, cy + rad), WHITE, if on.is_some() { 1.0 } else { 0.4 });
+        ui.two_lines((cx + rad + 10.0, r.1, r.2 - 10.0, r.3), title, sub);
+    }
+
+    /// A round 1x1 module.
+    fn round(&self, ui: &mut Ui, r: Rect, hover: f32) {
+        ui.module(r, CELL / 2.0, hover);
+    }
+
     fn draw_sections(&mut self, ui: &mut Ui, v: &Snapshot) {
         let now = ui.now;
         let l = Layout::new(v.battery.is_some());
@@ -179,23 +204,45 @@ impl Control {
             Some(_) => (Some(false), wifi_glyph(false, 0).to_string(), "Mati".to_owned()),
             None => (None, wifi_glyph(false, 0).to_string(), "Tidak ada adaptor".to_owned()),
         };
-        ui.tile(l.wifi, (self.lit(Spot::WifiTile, now), self.lit(Spot::WifiCircle, now)), &wifi_glyph_s, wifi_on, "Wi-Fi", &wifi_sub);
         let bt_sub = match v.bluetooth {
             Some(true) => "Nyala",
             Some(false) => "Mati",
             None => "Tidak tersedia",
         };
-        ui.tile(l.bluetooth, (self.lit(Spot::BtTile, now), self.lit(Spot::BtCircle, now)), BLUETOOTH, v.bluetooth, "Bluetooth", bt_sub);
+        ui.module(l.connectivity, MODULE_RADIUS, 0.0);
+        self.radio_row(ui, l.wifi, (self.lit(Spot::WifiTile, now), self.lit(Spot::WifiCircle, now)), &wifi_glyph_s, wifi_on, "Wi-Fi", &wifi_sub);
+        self.radio_row(ui, l.bluetooth, (self.lit(Spot::BtTile, now), self.lit(Spot::BtCircle, now)), BLUETOOTH, v.bluetooth, "Bluetooth", bt_sub);
 
-        ui.card(l.display, 0.0);
-        ui.label("Layar", Font::Text, (l.display.0 + PAD, l.display.1 + 8.0, l.display.2 - PAD, l.display.1 + 28.0), false, 0.95);
+        // Weather: a big emoji, the temperature large, then the condition and the place.
+        let r = l.weather;
+        ui.module(r, MODULE_RADIUS, 0.0);
+        let (icon, temp, cond, place) = match &v.weather {
+            WeatherState::Ready(w) => (weather::emoji(w.code, w.is_day), weather::degrees(w.temp_c), weather::label(w.code).to_owned(), w.place.clone()),
+            WeatherState::Waiting => ("⏳", String::new(), "Cuaca".to_owned(), "Memuat…".to_owned()),
+            WeatherState::Failed(e) => ("🌐", String::new(), "Cuaca".to_owned(), e.clone()),
+            WeatherState::Off => ("🌤️", String::new(), "Cuaca".to_owned(), "Dimatikan".to_owned()),
+        };
+        let (ex, ey) = (r.0 + INSET + 14.0, r.1 + INSET + 14.0);
+        let center = ui.point(ex, ey);
+        ui.canvas.scale_around(center, 1.9);
+        ui.centered(icon, Font::Emoji, (ex - 12.0, ey - 12.0, ex + 12.0, ey + 12.0), WHITE, 1.0);
+        ui.canvas.scale_around(center, 1.0);
+        let text = (r.0 + INSET, r.2 - INSET);
+        if !temp.is_empty() {
+            ui.label(&temp, Font::Sized(crate::canvas::Face::Display, true, 280), (text.0, r.1 + 50.0, text.1, r.1 + 86.0), false, 0.95);
+        }
+        ui.label(&cond, Font::Value, (text.0, r.3 - 46.0, text.1, r.3 - 30.0), false, 0.9);
+        ui.label(&place, Font::Value, (text.0, r.3 - 30.0, text.1, r.3 - 14.0), false, 0.55);
+
+        ui.module(l.display, MODULE_RADIUS, 0.0);
+        ui.label("Layar", Font::Text, (l.display.0 + INSET, l.display.1 + 4.0, l.display.2 - INSET, l.display.1 + 26.0), false, 0.95);
         match v.brightness {
             Some(b) => ui.slider(l.display_slider, b as f32 / 100.0, BRIGHTNESS, 0.0),
             None => ui.label("Kecerahan diatur oleh monitor", Font::Value, l.display_slider, false, 0.6),
         }
 
-        ui.card(l.sound, 0.0);
-        ui.label("Suara", Font::Text, (l.sound.0 + PAD, l.sound.1 + 8.0, l.sound.2 - PAD, l.sound.1 + 28.0), false, 0.95);
+        ui.module(l.sound, MODULE_RADIUS, 0.0);
+        ui.label("Suara", Font::Text, (l.sound.0 + INSET, l.sound.1 + 4.0, l.sound.2 - INSET, l.sound.1 + 26.0), false, 0.95);
         match v.volume {
             Some((level, muted)) => {
                 let shown = if muted { 0.0 } else { level };
@@ -204,46 +251,28 @@ impl Control {
             None => ui.label("Tidak ada output suara", Font::Value, l.sound_slider, false, 0.6),
         }
         let d = l.device_row;
-        let dr = ui.at(d);
-        ui.canvas.rounded(dr, 8.0 * ui.scale, WHITE, (0.04 + 0.08 * self.lit(Spot::Devices, now)) * ui.alpha, None);
+        ui.hover_box(d, self.hovers.lit(Spot::Devices, now));
         let name = v.outputs.iter().find(|o| o.2).map_or("Output suara", |o| o.1.as_str()).to_owned();
-        ui.label(&name, Font::Value, (d.0 + 10.0, d.1, d.2 - 30.0, d.3), false, 0.85);
-        ui.label(CHEVRON_RIGHT, Font::Icon, (d.2 - 28.0, d.1, d.2 - 8.0, d.3), true, 0.6);
+        ui.label(&name, Font::Value, (d.0 + 6.0, d.1, d.2 - 20.0, d.3), true, 0.6);
+        ui.label(CHEVRON_RIGHT, Font::Sized(crate::canvas::Face::Icons, false, 100), (d.2 - 18.0, d.1, d.2 - 4.0, d.3), true, 0.6);
 
+        // The round row.
         if let (Some(r), Some((percent, charging))) = (l.battery, v.battery) {
-            ui.card(r, self.lit(Spot::Battery, now));
-            ui.label("Baterai", Font::Text, (r.0 + PAD, r.1, r.2 - PAD, r.3), false, 0.95);
-            let text = if charging { format!("{percent}% · Mengisi daya") } else { format!("{percent}%") };
-            ui.label(&text, Font::Value, (r.0 + PAD, r.1, r.2 - PAD - 28.0, r.3), true, 0.75);
-            ui.label(&battery_glyph(percent, charging).to_string(), Font::Icon, (r.2 - PAD - 24.0, r.1, r.2 - PAD, r.3), true, 0.95);
+            self.round(ui, r, self.lit(Spot::Battery, now));
+            let cy = (r.1 + r.3) / 2.0;
+            ui.centered(&battery_glyph(percent, charging).to_string(), Font::Icon, (r.0, cy - 20.0, r.2, cy), WHITE, 0.95);
+            ui.centered(&format!("{percent}%"), Font::Value, (r.0, cy + 1.0, r.2, cy + 17.0), WHITE, 0.8);
         }
-
-        ui.card(l.usage, 0.0);
-        for (caption, value, history, g) in [("CPU", v.cpu, &v.cpu_history, l.cpu_graph), ("RAM", v.ram, &v.ram_history, l.ram_graph)] {
-            let top = (g.0, l.usage.1 + 8.0, g.2, l.usage.1 + 26.0);
-            ui.label(caption, Font::Text, top, false, 0.95);
-            ui.label(&value.map(percent_text).unwrap_or_else(|| "–".to_owned()), Font::Value, top, true, 0.75);
-            ui.graph(g, history);
+        let usage = self.lit(Spot::Usage, now);
+        for (caption, value, r) in [("CPU", v.cpu, l.cpu), ("RAM", v.ram, l.ram)] {
+            self.round(ui, r, usage);
+            let c = ((r.0 + r.2) / 2.0, (r.1 + r.3) / 2.0);
+            ui.ring(c, CELL / 2.0 - 7.0, value.unwrap_or(0.0), 3.0);
+            ui.centered(&value.map(percent_text).unwrap_or_else(|| "–".to_owned()), Font::Value, (r.0, c.1 - 11.0, r.2, c.1 + 4.0), WHITE, 0.95);
+            ui.centered(caption, Font::Small, (r.0, c.1 + 4.0, r.2, c.1 + 14.0), WHITE, 0.6);
         }
-
-        ui.card(l.weather, 0.0);
-        let r = l.weather;
-        let (icon, title, sub) = match &v.weather {
-            WeatherState::Ready(w) => (weather::emoji(w.code, w.is_day), format!("{} · {}", weather::degrees(w.temp_c), weather::label(w.code)), w.place.clone()),
-            WeatherState::Waiting => ("⏳", "Cuaca".to_owned(), "Memuat…".to_owned()),
-            WeatherState::Failed(e) => ("🌐", "Cuaca".to_owned(), e.clone()),
-            WeatherState::Off => ("🌤️", "Cuaca".to_owned(), "Dimatikan (bar.weather)".to_owned()),
-        };
-        let (cx, cy) = (r.0 + PAD + 20.0, (r.1 + r.3) / 2.0);
-        let center = ui.point(cx, cy);
-        ui.canvas.scale_around(center, 1.9);
-        ui.centered(icon, Font::Emoji, (cx - 12.0, cy - 12.0, cx + 12.0, cy + 12.0), WHITE, 1.0);
-        ui.canvas.scale_around(center, 1.0);
-        ui.two_lines((cx + 32.0, r.1, r.2 - PAD, r.3), &title, &sub);
-
-        let f = l.footer;
-        ui.hover_box(f, self.hovers.lit(Spot::Footer, now));
-        ui.centered("Pengaturan Windows lainnya", Font::Value, f, WHITE, 0.75);
+        self.round(ui, l.settings, self.lit(Spot::Settings, now));
+        ui.centered(GEAR, Font::Icon, l.settings, WHITE, 0.9);
     }
 
     fn draw_devices(&mut self, ui: &mut Ui, v: &Snapshot) {
@@ -271,6 +300,10 @@ impl Page for Control {
 
     fn width(&self) -> f32 {
         WIDTH
+    }
+
+    fn radius(&self) -> f32 {
+        if self.devices { super::RADIUS } else { PANEL_RADIUS }
     }
 
     fn height(&self, v: &Snapshot) -> f32 {
@@ -336,7 +369,8 @@ impl Page for Control {
             Spot::WifiTile => return Action::Uri("ms-settings:network-wifi"),
             Spot::BtTile => return Action::Uri("ms-settings:bluetooth"),
             Spot::Battery => return Action::Uri("ms-settings:batterysaver"),
-            Spot::Footer => return Action::QuickSettings,
+            Spot::Settings => return Action::QuickSettings,
+            Spot::Usage => return Action::Run("taskmgr.exe"),
             Spot::Mute => {
                 if let Some((_, muted)) = v.volume {
                     self.sound.muted = Some((!muted, Instant::now()));

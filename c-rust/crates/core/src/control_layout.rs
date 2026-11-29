@@ -3,84 +3,83 @@
 
 pub type Rect = (f32, f32, f32, f32);
 
-pub const WIDTH: f32 = 340.0;
+/// Padding of the plain pages (lists, Wi-Fi, sound).
 pub const PAD: f32 = 12.0;
-pub const GAP: f32 = 10.0;
-pub const TILE: f32 = 62.0;
-pub const DISPLAY: f32 = 72.0;
-pub const SOUND: f32 = 92.0;
-pub const BATTERY: f32 = 50.0;
-pub const USAGE: f32 = 100.0;
-pub const WEATHER: f32 = 64.0;
-pub const FOOTER: f32 = 30.0;
 pub const SLIDER: f32 = 26.0;
 pub const ROW: f32 = 40.0;
 
+// Control Center: a 4-column grid of rounded modules (macOS Tahoe style, our own sizes).
+pub const CELL: f32 = 64.0;
+pub const GRID_GAP: f32 = 12.0;
+/// The panel's inner margin around the grid.
+pub const EDGE: f32 = 16.0;
+pub const COLUMNS: f32 = 4.0;
+pub const WIDTH: f32 = COLUMNS * CELL + (COLUMNS - 1.0) * GRID_GAP + 2.0 * EDGE;
+/// The panel's corner radius and its modules'; 1x1 modules are round.
+pub const PANEL_RADIUS: f32 = 26.0;
+pub const MODULE_RADIUS: f32 = 20.0;
+/// A slider module's inner side margin.
+pub const INSET: f32 = 14.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
+    /// The 2x2 module holding the Wi-Fi and Bluetooth rows.
+    pub connectivity: Rect,
     pub wifi: Rect,
     pub bluetooth: Rect,
+    /// 2x2 beside it.
+    pub weather: Rect,
     pub display: Rect,
     pub display_slider: Rect,
     pub sound: Rect,
     pub sound_slider: Rect,
+    /// The output name and chevron at the sound module's top right: opens the output list.
     pub device_row: Rect,
+    /// The bottom row of round 1x1 modules.
     pub battery: Option<Rect>,
-    pub usage: Rect,
-    pub cpu_graph: Rect,
-    pub ram_graph: Rect,
-    pub weather: Rect,
-    pub footer: Rect,
+    pub cpu: Rect,
+    pub ram: Rect,
+    /// Opens Windows' Quick Settings.
+    pub settings: Rect,
     pub height: f32,
 }
 
-fn slider_in(section: Rect) -> Rect {
-    (section.0 + PAD, section.1 + 34.0, section.2 - PAD, section.1 + 34.0 + SLIDER)
+/// Grid cell (`col`, `row`) spanning `w` x `h` cells.
+pub fn cell(col: f32, row: f32, w: f32, h: f32) -> Rect {
+    let at = |i: f32| EDGE + i * (CELL + GRID_GAP);
+    let span = |n: f32| n * CELL + (n - 1.0) * GRID_GAP;
+    (at(col), at(row), at(col) + span(w), at(row) + span(h))
+}
+
+/// A slider module's label line and slider.
+fn slider_in(m: Rect) -> Rect {
+    (m.0 + INSET, m.3 - 8.0 - SLIDER, m.2 - INSET, m.3 - 8.0)
 }
 
 impl Layout {
     pub fn new(has_battery: bool) -> Layout {
-        let (l, r) = (PAD, WIDTH - PAD);
-        let half = (r - l - GAP) / 2.0;
-        let mut y = PAD;
-        let mut take = |h: f32| {
-            let top = y;
-            y += h + GAP;
-            top
-        };
-        let t = take(TILE);
-        let (wifi, bluetooth) = ((l, t, l + half, t + TILE), (r - half, t, r, t + TILE));
-        let t = take(DISPLAY);
-        let display = (l, t, r, t + DISPLAY);
-        let t = take(SOUND);
-        let sound = (l, t, r, t + SOUND);
-        let battery = has_battery.then(|| {
-            let t = take(BATTERY);
-            (l, t, r, t + BATTERY)
-        });
-        let t = take(USAGE);
-        let usage = (l, t, r, t + USAGE);
-        let t = take(WEATHER);
-        let weather = (l, t, r, t + WEATHER);
-        let t = take(FOOTER);
-        let footer = (l, t, r, t + FOOTER);
-        let sound_slider = slider_in(sound);
-        let graph_top = usage.1 + 28.0;
+        let connectivity = cell(0.0, 0.0, 2.0, 2.0);
+        let mid = (connectivity.1 + connectivity.3) / 2.0;
+        let display = cell(0.0, 2.0, 4.0, 1.0);
+        let sound = cell(0.0, 3.0, 4.0, 1.0);
+        // The round modules: battery first when there is one; settings always in the last column.
+        let first = if has_battery { 1.0 } else { 0.0 };
+        let settings = cell(3.0, 4.0, 1.0, 1.0);
         Layout {
-            wifi,
-            bluetooth,
+            connectivity,
+            wifi: (connectivity.0, connectivity.1, connectivity.2, mid),
+            bluetooth: (connectivity.0, mid, connectivity.2, connectivity.3),
+            weather: cell(2.0, 0.0, 2.0, 2.0),
             display,
             display_slider: slider_in(display),
             sound,
-            sound_slider,
-            device_row: (sound.0 + PAD, sound_slider.3 + 6.0, sound.2 - PAD, sound.3 - 6.0),
-            battery,
-            usage,
-            cpu_graph: (usage.0 + PAD, graph_top, usage.0 + (usage.2 - usage.0) / 2.0 - GAP / 2.0, usage.3 - PAD),
-            ram_graph: (usage.0 + (usage.2 - usage.0) / 2.0 + GAP / 2.0, graph_top, usage.2 - PAD, usage.3 - PAD),
-            weather,
-            footer,
-            height: footer.3 + PAD,
+            sound_slider: slider_in(sound),
+            device_row: (sound.2 - INSET - 150.0, sound.1 + 4.0, sound.2 - 6.0, sound.1 + 26.0),
+            battery: has_battery.then(|| cell(0.0, 4.0, 1.0, 1.0)),
+            cpu: cell(first, 4.0, 1.0, 1.0),
+            ram: cell(first + 1.0, 4.0, 1.0, 1.0),
+            settings,
+            height: settings.3 + EDGE,
         }
     }
 }
@@ -252,30 +251,38 @@ mod tests {
     }
 
     #[test]
-    fn sections_stack_without_overlap_and_height_covers_them() {
+    fn grid_is_four_columns_of_cells_inside_the_margin() {
+        assert_eq!(WIDTH, 4.0 * CELL + 3.0 * GRID_GAP + 2.0 * EDGE);
+        assert_eq!(cell(0.0, 0.0, 1.0, 1.0), (EDGE, EDGE, EDGE + CELL, EDGE + CELL));
+        assert_eq!(cell(0.0, 0.0, 4.0, 1.0).2, WIDTH - EDGE);
+        assert_eq!(cell(2.0, 0.0, 2.0, 2.0).0, cell(2.0, 4.0, 1.0, 1.0).0, "columns line up across rows");
+    }
+
+    #[test]
+    fn modules_never_overlap_and_the_height_covers_them() {
         for battery in [true, false] {
             let l = Layout::new(battery);
-            let mut all = vec![l.wifi, l.bluetooth, l.display, l.sound, l.usage, l.weather, l.footer];
+            let mut all = vec![l.connectivity, l.weather, l.display, l.sound, l.cpu, l.ram, l.settings];
             all.extend(l.battery);
             for (i, a) in all.iter().enumerate() {
-                assert!(a.0 >= PAD && a.2 <= WIDTH - PAD);
+                assert!(a.0 >= EDGE && a.2 <= WIDTH - EDGE, "{a:?}");
                 for b in &all[i + 1..] {
                     assert!(!overlaps(*a, *b), "{a:?} overlaps {b:?}");
                 }
             }
-            assert_eq!(l.height, l.footer.3 + PAD);
+            assert_eq!(l.height, l.settings.3 + EDGE);
         }
-        assert_eq!(Layout::new(true).height - Layout::new(false).height, BATTERY + GAP);
+        assert_eq!(Layout::new(true).height, Layout::new(false).height, "battery takes a round slot, not a row");
     }
 
     #[test]
-    fn sliders_and_rows_sit_inside_their_sections() {
+    fn rows_sliders_and_the_output_button_sit_inside_their_modules() {
         let l = Layout::new(true);
-        for (inner, outer) in [(l.display_slider, l.display), (l.sound_slider, l.sound), (l.device_row, l.sound), (l.cpu_graph, l.usage), (l.ram_graph, l.usage)] {
+        for (inner, outer) in [(l.wifi, l.connectivity), (l.bluetooth, l.connectivity), (l.display_slider, l.display), (l.sound_slider, l.sound), (l.device_row, l.sound)] {
             assert!(inner.0 >= outer.0 && inner.1 >= outer.1 && inner.2 <= outer.2 && inner.3 <= outer.3, "{inner:?} not in {outer:?}");
         }
+        assert!(!overlaps(l.wifi, l.bluetooth));
         assert!(!overlaps(l.sound_slider, l.device_row));
-        assert!(!overlaps(l.cpu_graph, l.ram_graph));
     }
 
     #[test]
