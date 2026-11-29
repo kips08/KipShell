@@ -72,6 +72,8 @@ pub enum Action {
     Activate(String),
     /// Windows' own notification panel.
     Notifications,
+    /// The Notes & To-do window, on this task when given.
+    OpenTodo(Option<String>),
 }
 
 /// One popover page. Points and rects are page DIP; (0, 0) is the popover's top-left corner.
@@ -128,7 +130,7 @@ fn make(id: PageId, send: fn(Command)) -> Box<dyn Page> {
         PageId::Wifi => Box::new(wifi::Wifi::new(send)),
         PageId::Control => Box::new(control::Control::new(send)),
         PageId::Calendar => Box::new(calendar::Calendar::new(send)),
-        PageId::Todo => Box::new(todo::Todo),
+        PageId::Todo => Box::new(todo::Todo::new(send)),
         PageId::Media(view) => Box::new(media::MediaPage::new(send, view, LYRICS.with(Cell::get))),
     }
 }
@@ -335,6 +337,10 @@ fn act(action: Action) {
         Action::Notifications => {
             close();
             power::open_notifications();
+        }
+        Action::OpenTodo(focus) => {
+            close();
+            crate::notes_window::open(focus);
         }
     }
 }

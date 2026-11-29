@@ -287,7 +287,11 @@ fn draw_item(bar: &mut Bar, id: ItemId, right: f32, fg: Rgb) -> f32 {
             glyph_item(bar, Hit::Clock, &[(t, Font::Text)], right, fg)
         }
         ItemId::ControlCenter => glyph_item(bar, Hit::ControlCenter, &[(CONTROL_GLYPH.to_string(), Font::Icon)], right, fg),
-        ItemId::Todo => glyph_item(bar, Hit::Todo, &[(TODO_GLYPH.to_string(), Font::Icon)], right, fg),
+        ItemId::Todo => {
+            let next = glyph_item(bar, Hit::Todo, &[(TODO_GLYPH.to_string(), Font::Icon)], right, fg);
+            todo_badge(bar, right);
+            next
+        }
         ItemId::Wifi => match &bar.snap.wifi {
             Some(w) => {
                 let g = wifi_glyph(w.connected, w.signal).to_string();
@@ -334,6 +338,22 @@ fn glyph_item(bar: &mut Bar, hit: Hit, parts: &[(String, Font)], right: f32, fg:
     }
     end_item(bar, r, hit);
     r.0 - ITEM_GAP * s
+}
+
+/// Overdue + today's undone to-dos in a small accent circle on the glyph's top-right corner.
+fn todo_badge(bar: &mut Bar, right: f32) {
+    let Some(board) = bar.snap.board.as_ref() else { return };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let n = island_core::todo::badge(board, now, crate::clock::local_offset());
+    if n == 0 {
+        return;
+    }
+    let s = bar.scale;
+    let text = if n > 9 { "9+".to_string() } else { n.to_string() };
+    let (cx, cy, r) = (right - PILL_PAD * s, bar.height as f32 / 2.0 - 5.0 * s, 6.0 * s);
+    let w = (bar.canvas.measure(&text, Font::Small) / 2.0 + 2.5 * s).max(r);
+    bar.canvas.rounded((cx - w, cy - r, cx + w, cy + r), r, popover::ui::ACCENT, 1.0, None);
+    bar.canvas.centered(&text, Font::Small, (cx - w, cy - r, cx + w, cy + r), Rgb(255, 255, 255), 1.0);
 }
 
 fn usage_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
