@@ -31,9 +31,9 @@ fn main() {
             // SAFETY: a hidden tool window on this thread with a default wndproc, then its message loop.
             unsafe {
                 let instance = GetModuleHandleW(None).expect("module");
-                let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("IslandDockBar"), ..Default::default() };
+                let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("KipShellBar"), ..Default::default() };
                 RegisterClassW(&class);
-                let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, w!("IslandDockBar"), w!(""), WS_POPUP, 0, 0, 0, 0, HWND::default(), None, instance, None).expect("window");
+                let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, w!("KipShellBar"), w!(""), WS_POPUP, 0, 0, 0, 0, HWND::default(), None, instance, None).expect("window");
                 println!("registered {}", appbar::register(hwnd, WM_APP + 1));
                 appbar::set_thickness(hwnd, scene::primary_rect(), 28);
                 println!("holding; work area {:?}", work_area());

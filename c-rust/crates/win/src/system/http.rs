@@ -35,7 +35,7 @@ pub fn get(url: &str, timeout_ms: i32, max_bytes: usize) -> Result<String, HttpE
     // SAFETY: WinHTTP calls on handles we own (closed by `Handle`); every out-pointer is a local
     // and the read buffer is a local Vec that WinHTTP writes at most `avail` bytes into.
     unsafe {
-        let session = Handle(WinHttpOpen(w!("IslandDock/0.1"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0));
+        let session = Handle(WinHttpOpen(w!("KipShell/0.1"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0));
         if session.0.is_null() {
             return Err(Network);
         }

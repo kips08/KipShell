@@ -31,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
-pub const CLASS_NAME: &str = "IslandDockDock";
+pub const CLASS_NAME: &str = "KipShellDock";
 /// The Start button: always the first icon, not an app.
 const START_ID: &str = "::start";
 const START_BLUE: Rgb = Rgb(0, 120, 212);
@@ -621,12 +621,12 @@ pub fn create(state_dir: &std::path::Path) -> windows::core::Result<HWND> {
     // wndproc that lives for the whole program.
     let hwnd = unsafe {
         let instance = GetModuleHandleW(PCWSTR::null())?;
-        let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("IslandDockDock"), hCursor: crate::scene::arrow_cursor(), ..Default::default() };
+        let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("KipShellDock"), hCursor: crate::scene::arrow_cursor(), ..Default::default() };
         RegisterClassW(&class);
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("IslandDockDock"),
-            w!("Island Dock"),
+            w!("KipShellDock"),
+            w!("KipShell"),
             WS_POPUP | WS_VISIBLE,
             OFFSCREEN,
             OFFSCREEN,

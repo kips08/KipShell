@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 
-//! Starts island-dock.exe and keeps it alive: restarts it after a crash or a
+//! Starts kipshell.exe and keeps it alive: restarts it after a crash or a
 //! hang, and always gives the taskbar back first.
 
 use island_core::restart_policy::{
@@ -16,7 +16,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 const PING_TIMEOUT_MS: u32 = 2000;
 
 fn main() {
-    let Some(_instance) = single_instance::acquire("Local\\IslandDock.Watchdog") else {
+    let Some(_instance) = single_instance::acquire("Local\\KipShell.Watchdog") else {
         return;
     };
     let dir = paths::data_dir();
@@ -39,7 +39,7 @@ fn main() {
             Ok(child) => child,
             Err(e) => {
                 log.write(&format!("cannot start {}: {e}", exe.display()));
-                ping::message_box("Island Dock", &format!("Island Dock tidak bisa dijalankan:\n{e}"));
+                ping::message_box("KipShell", &format!("KipShell tidak bisa dijalankan:\n{e}"));
                 return;
             }
         };
@@ -60,8 +60,8 @@ fn main() {
             Decision::Stop => return,
             Decision::GiveUp => {
                 ping::message_box(
-                    "Island Dock",
-                    "Island Dock berhenti karena crash berulang. Taskbar Windows dikembalikan.",
+                    "KipShell",
+                    "KipShell berhenti karena crash berulang. Taskbar Windows dikembalikan.",
                 );
                 return;
             }
@@ -74,7 +74,7 @@ fn island_exe() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_default()
-        .join("island-dock.exe")
+        .join("kipshell.exe")
 }
 
 /// Waits until the island exits, or kills it after `HANG_TIMEOUT` without an answer.

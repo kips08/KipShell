@@ -39,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, MA_NOACTIVATE,
 };
 
-pub const CLASS_NAME: &str = "IslandDockBar";
+pub const CLASS_NAME: &str = "KipShellBar";
 /// `run` returns this when a callback panicked (the taskbar must still be restored).
 pub const PANIC_EXIT_CODE: i32 = 101;
 
@@ -1039,15 +1039,15 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         let class = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
-            lpszClassName: w!("IslandDockBar"),
+            lpszClassName: w!("KipShellBar"),
             hCursor: scene::arrow_cursor(),
             ..Default::default()
         };
         RegisterClassW(&class);
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("IslandDockBar"),
-            w!("Island Dock"),
+            w!("KipShellBar"),
+            w!("KipShell"),
             WS_POPUP | WS_VISIBLE,
             OFFSCREEN,
             OFFSCREEN,
@@ -1069,7 +1069,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     let (scale, height, monitor) = metrics();
     BAR_HWND.with(|h| h.set(hwnd));
     // Unit tests must not read or write the user's files.
-    let state_dir = if cfg!(test) { std::env::temp_dir().join(format!("island-dock-test-{}", std::process::id())) } else { island_core::paths::data_dir() };
+    let state_dir = if cfg!(test) { std::env::temp_dir().join(format!("kipshell-test-{}", std::process::id())) } else { island_core::paths::data_dir() };
     let _ = std::fs::create_dir_all(&state_dir);
     let tray_pins_path = TrayPins::file(&state_dir);
     let tray_pins = TrayPins::load(&tray_pins_path).unwrap_or_else(|| {
@@ -1190,7 +1190,7 @@ mod tests {
         loop {
             // SAFETY: walks top-level windows by class; reads a window's thread id.
             unsafe {
-                let hwnd = FindWindowExW(HWND::default(), after, w!("IslandDockBar"), PCWSTR::null()).unwrap_or_default();
+                let hwnd = FindWindowExW(HWND::default(), after, w!("KipShellBar"), PCWSTR::null()).unwrap_or_default();
                 if hwnd.is_invalid() || GetWindowThreadProcessId(hwnd, None) == thread {
                     return hwnd;
                 }

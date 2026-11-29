@@ -4,7 +4,7 @@ use island_core::{paths, TaskbarState};
 use island_win::{bar_window, single_instance, taskbar};
 
 fn main() {
-    let Some(_instance) = single_instance::acquire("Local\\IslandDock.Island") else {
+    let Some(_instance) = single_instance::acquire("Local\\KipShell.Shell") else {
         return; // another copy is running: leave everything alone
     };
     let state_file = TaskbarState::file(&paths::data_dir());

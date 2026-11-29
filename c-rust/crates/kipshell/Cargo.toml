@@ -1,5 +1,5 @@
 [package]
-name = "island-dock"
+name = "kipshell"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

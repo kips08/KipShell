@@ -195,12 +195,12 @@ fn create(on_pin: fn(&str)) -> windows::core::Result<()> {
     // SAFETY: class registration and window creation on this thread with static strings.
     let hwnd = unsafe {
         let instance = GetModuleHandleW(PCWSTR::null())?;
-        let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("IslandDockTrayOverflow"), hCursor: crate::scene::arrow_cursor(), ..Default::default() };
+        let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("KipShellTrayOverflow"), hCursor: crate::scene::arrow_cursor(), ..Default::default() };
         RegisterClassW(&class);
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            w!("IslandDockTrayOverflow"),
-            w!("Island Dock"),
+            w!("KipShellTrayOverflow"),
+            w!("KipShell"),
             WS_POPUP,
             0,
             0,

@@ -1,4 +1,4 @@
-//! What Island Dock changed about the Windows taskbar, kept on disk so the
+//! What KipShell changed about the Windows taskbar, kept on disk so the
 //! taskbar can be put back even after a crash or a forced kill.
 
 use serde::{Deserialize, Serialize};
@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Deserialize, Default, PartialEq, Debug, Clone, Copy)]
 pub struct TaskbarState {
-    /// The taskbar's own auto-hide setting before Island Dock touched it.
+    /// The taskbar's own auto-hide setting before KipShell touched it.
     pub was_autohide: bool,
-    /// True while the taskbar is hidden by Island Dock.
+    /// True while the taskbar is hidden by KipShell.
     pub hidden_by_us: bool,
 }
 

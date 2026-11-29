@@ -70,7 +70,7 @@ pub fn show_menu(owner: HWND) {
     let Some((action, _)) = ITEMS.iter().find(|(a, _)| *a as usize == picked) else { return };
     if let Some(question) = confirmation(*action) {
         // SAFETY: modal message box with owned strings.
-        let answer = unsafe { MessageBoxW(owner, &HSTRING::from(question), w!("Island Dock"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
+        let answer = unsafe { MessageBoxW(owner, &HSTRING::from(question), w!("KipShell"), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
         if answer != IDYES {
             return;
         }

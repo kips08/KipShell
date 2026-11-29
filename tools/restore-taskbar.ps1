@@ -1,5 +1,5 @@
 # Emergency: shows the Windows taskbar again and puts back its auto-hide setting
-# as Island Dock recorded it (%APPDATA%\IslandDock\taskbar-state.json).
+# as KipShell recorded it (%APPDATA%\KipShell\taskbar-state.json, or IslandDock before the rename).
 # With no record, auto-hide is turned off.
 Add-Type -TypeDefinition @'
 using System;
@@ -13,7 +13,8 @@ public static class IslandTaskbar {
 }
 '@
 
-$stateFile = Join-Path $env:APPDATA 'IslandDock\taskbar-state.json'
+$stateFile = Join-Path $env:APPDATA 'KipShell\taskbar-state.json'
+if (-not (Test-Path $stateFile)) { $stateFile = Join-Path $env:APPDATA 'IslandDock\taskbar-state.json' }
 $wasAutohide = $false
 if (Test-Path $stateFile) {
     try { $wasAutohide = [bool](Get-Content $stateFile -Raw | ConvertFrom-Json).was_autohide } catch {}

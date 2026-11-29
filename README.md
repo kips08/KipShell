@@ -1,4 +1,4 @@
-# Island Dock
+# KipShell
 
 Bar atas ala macOS + dock untuk Windows 11, tanpa Windhawk. Ditulis dengan Rust, hemat RAM, dan diawasi watchdog supaya tidak pernah hilang tanpa pulih sendiri.
 
@@ -15,7 +15,7 @@ cargo test
 cargo build --release
 ```
 
-Hasil build: `c-rust/target/release/island-dock.exe` dan `island-watchdog.exe`.
+Hasil build: `c-rust/target/release/kipshell.exe` dan `kipshell-watchdog.exe`.
 
 ## Darurat
 

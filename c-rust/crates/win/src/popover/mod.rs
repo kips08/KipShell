@@ -466,15 +466,15 @@ fn create(send: fn(Command), on_close: fn()) -> windows::core::Result<()> {
         let class = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: instance.into(),
-            lpszClassName: w!("IslandDockPopover"),
+            lpszClassName: w!("KipShellPopover"),
             hCursor: crate::scene::arrow_cursor(),
             ..Default::default()
         };
         RegisterClassW(&class);
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            w!("IslandDockPopover"),
-            w!("Island Dock"),
+            w!("KipShellPopover"),
+            w!("KipShell"),
             WS_POPUP,
             0,
             0,

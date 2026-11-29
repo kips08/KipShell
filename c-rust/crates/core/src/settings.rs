@@ -1,4 +1,4 @@
-//! `%APPDATA%\IslandDock\settings.json`. Keys follow the mod's dotted names.
+//! `%APPDATA%\KipShell\settings.json`. Keys follow the mod's dotted names.
 
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
