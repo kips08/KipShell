@@ -540,6 +540,7 @@ fn page_of(hit: &Hit, snap: &Snapshot) -> Option<popover::PageId> {
         Hit::ControlCenter => ItemId::ControlCenter,
         Hit::Media => ItemId::Media,
         Hit::Lyrics => ItemId::Lyrics,
+        Hit::Clock => ItemId::Clock,
         _ => return None,
     };
     let media = snap.media.is_some();
@@ -550,6 +551,7 @@ fn page_of(hit: &Hit, snap: &Snapshot) -> Option<popover::PageId> {
         PageKind::Usage => PageId::Usage,
         PageKind::Weather => PageId::Weather,
         PageKind::Control => PageId::Control,
+        PageKind::Calendar => PageId::Calendar,
         PageKind::Player if media => PageId::Media(MediaView::Player),
         PageKind::Lyrics if media => PageId::Media(MediaView::Lyrics),
         PageKind::Player | PageKind::Lyrics => return None,
@@ -958,7 +960,6 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 Logo,
                 Chevron((i32, i32), f32, Vec<tray_overflow::Entry>),
                 Page(Hit, popover::PageId, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot),
-                Clock,
                 Tray(TrayIconData),
                 Nothing,
             }
@@ -975,7 +976,6 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         Some(i) => Target::Tray(bar.tray[i].clone()),
                         None => Target::Nothing,
                     },
-                    Some((_, _, Hit::Clock)) => Target::Clock,
                     Some((_, _, Hit::MediaToggle)) => {
                         if !right {
                             bar.system.as_ref().map(|s| s.send(system::Command::MediaToggle));
@@ -996,7 +996,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             });
             start_animation(hwnd);
             // Items without a page close the popover first.
-            if matches!(target, Some(Target::Logo | Target::Chevron(..) | Target::Clock | Target::Tray(_))) {
+            if matches!(target, Some(Target::Logo | Target::Chevron(..) | Target::Tray(_))) {
                 popover::close();
             }
             // Acted on with no borrow held: menus and the apps' answers can pump messages.
@@ -1009,7 +1009,6 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         start_animation(hwnd);
                     }
                 }
-                Some(Target::Clock) => power::open_notifications(),
                 Some(Target::Chevron(anchor, scale, entries)) => tray_overflow::toggle(anchor, scale, entries, toggle_tray_pin),
                 Some(Target::Tray(icon)) => tray_host::send_click(&icon, right),
                 _ => {}

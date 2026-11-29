@@ -4,6 +4,7 @@
 //! Closes on focus loss, Esc, or a second click on its item.
 
 mod battery;
+mod calendar;
 mod control;
 mod media;
 mod sound;
@@ -54,6 +55,7 @@ pub enum PageId {
     Weather,
     Wifi,
     Control,
+    Calendar,
     Media(MediaView),
 }
 
@@ -66,6 +68,8 @@ pub enum Action {
     Run(&'static str),
     /// Bring the media app forward (by its app id).
     Activate(String),
+    /// Windows' own notification panel.
+    Notifications,
 }
 
 /// One popover page. Points and rects are page DIP; (0, 0) is the popover's top-left corner.
@@ -121,6 +125,7 @@ fn make(id: PageId, send: fn(Command)) -> Box<dyn Page> {
         PageId::Weather => Box::new(weather::WeatherPage),
         PageId::Wifi => Box::new(wifi::Wifi::new(send)),
         PageId::Control => Box::new(control::Control::new(send)),
+        PageId::Calendar => Box::new(calendar::Calendar::new()),
         PageId::Media(view) => Box::new(media::MediaPage::new(send, view, LYRICS.with(Cell::get))),
     }
 }
@@ -350,6 +355,10 @@ fn act(action: Action) {
             power::open_quick_settings();
         }
         Action::Activate(aumid) => media::activate(&aumid),
+        Action::Notifications => {
+            close();
+            power::open_notifications();
+        }
     }
 }
 

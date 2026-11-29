@@ -1,5 +1,5 @@
 //! Opens one popover page under a fake bar item with sample values, for screenshots.
-//! Usage: popover_preview [control|battery|usage|weather] [seconds] [glass]
+//! Usage: popover_preview [control|battery|usage|weather|calendar] [seconds] [glass]
 
 use island_core::weather::Weather;
 use island_win::popover::{self, PageId};
@@ -45,6 +45,7 @@ fn main() {
         Some("battery") => PageId::Battery,
         Some("usage") => PageId::Usage,
         Some("weather") => PageId::Weather,
+        Some("calendar") => PageId::Calendar,
         _ => PageId::Control,
     };
     let seconds: u64 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(4);

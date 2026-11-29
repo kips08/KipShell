@@ -1,5 +1,6 @@
 //! Pure, testable logic for KipShell. No Win32 calls and no `unsafe` here.
 
+pub mod calendar;
 pub mod paths;
 pub mod restart_policy;
 pub mod taskbar_state;

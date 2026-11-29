@@ -38,10 +38,11 @@ pub enum PageKind {
     Control,
     Player,
     Lyrics,
+    Calendar,
 }
 
 impl ItemId {
-    /// None for items that act on click instead (clock, tray).
+    /// None for the tray, whose icons act on click themselves.
     pub fn page(self) -> Option<PageKind> {
         Some(match self {
             ItemId::Wifi => PageKind::Wifi,
@@ -52,7 +53,8 @@ impl ItemId {
             ItemId::ControlCenter => PageKind::Control,
             ItemId::Media => PageKind::Player,
             ItemId::Lyrics => PageKind::Lyrics,
-            ItemId::Tray | ItemId::Clock => return None,
+            ItemId::Clock => PageKind::Calendar,
+            ItemId::Tray => return None,
         })
     }
 
@@ -152,8 +154,8 @@ mod tests {
     }
 
     #[test]
-    fn clock_tray_have_no_page() {
-        assert_eq!(Clock.page(), None);
+    fn tray_has_no_page_and_the_clock_opens_the_calendar() {
+        assert_eq!(Clock.page(), Some(PageKind::Calendar));
         assert_eq!(Tray.page(), None);
         assert_eq!(Volume.page(), Some(PageKind::Sound));
         assert_eq!(Lyrics.page(), Some(PageKind::Lyrics));
