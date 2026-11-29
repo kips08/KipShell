@@ -20,3 +20,14 @@ pub mod cover;
 pub mod popover;
 pub mod glass;
 pub mod settings_window;
+pub mod toast;
+
+#[cfg(test)]
+mod sqlite_check {
+    #[test]
+    fn sqlite_opens_in_memory() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        let v: String = c.query_row("select sqlite_version()", [], |r| r.get(0)).unwrap();
+        assert!(v.starts_with('3'));
+    }
+}
