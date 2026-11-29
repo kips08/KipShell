@@ -89,6 +89,12 @@ pub fn pop_open(t: f32) -> (f32, f32) {
     (o, if t >= OPEN_SCALE { 1.0 } else { s.min(1.0) })
 }
 
+/// How far into opening the popover is when it shows `opacity`: reopening while it fades out
+/// carries on from what is on screen instead of starting from nothing.
+pub fn open_time_for(opacity: f32) -> f32 {
+    (1.0 - (1.0 - opacity.clamp(0.0, 1.0)).cbrt()) * OPEN_FADE
+}
+
 /// Popover (opacity, scale) `t` s after it began closing from `from`.
 pub fn pop_close(t: f32, from: (f32, f32)) -> (f32, f32) {
     let u = ease_out_cubic(t / CLOSE);
@@ -159,6 +165,13 @@ mod tests {
         assert_eq!(crossfade(0.5, 0.0), (0.5, 0.0));
         assert_eq!(crossfade(0.5, CROSSFADE), (0.0, 1.0));
         assert_eq!(crossfade(1.0, CROSSFADE / 2.0), (0.5, 0.5));
+    }
+
+    #[test]
+    fn reopening_mid_close_starts_from_the_opacity_shown() {
+        for o in [0.0, 0.3, 0.5, 0.9, 1.0] {
+            assert!((pop_open(open_time_for(o)).0 - o).abs() < 1e-4, "{o}");
+        }
     }
 
     #[test]

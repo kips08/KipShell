@@ -1,7 +1,7 @@
 //! Wi-Fi from WlanAPI: radio on/off, the connected network, the networks around, and connecting
 //! with a profile (the popover's password flow).
 
-use island_core::wifi::{profile_xml, ConnectState, Network, Secret, Security};
+use island_core::wifi::{patch_key, profile_xml, ConnectState, Network, Secret, Security};
 use std::ffi::c_void;
 use std::sync::mpsc::{channel, Sender};
 use std::time::{Duration, Instant};
@@ -74,7 +74,10 @@ pub fn connect_flow(ops: &impl WlanOps, net: &Network, pw: Option<Secret>, wait:
         (Some(name), Some(pw)) => {
             // No backup, no replace: there would be nothing to put back.
             let Some((old, old_flags)) = ops.profile(&name) else { return ConnectState::Failed };
-            let Some(xml) = profile_xml(&name, &net.ssid, net.security, net.sae, Some(&pw)) else { return ConnectState::Failed };
+            // Only the key changes; a saved profile without one gets a fresh profile under its name.
+            let Some(xml) = patch_key(&old, &pw, net.sae).or_else(|| profile_xml(&name, &net.ssid, net.security, net.sae, Some(&pw))) else {
+                return ConnectState::Failed;
+            };
             drop(pw);
             if ops.set_profile(&name, xml.as_str(), old_flags).is_err() {
                 return ConnectState::Failed;
@@ -211,6 +214,8 @@ impl Wlan {
                     } else if algo == DOT11_AUTH_ALGO_80211_OPEN && !a.bSecurityEnabled.as_bool() {
                         (Security::Open, false)
                     } else {
+                        // shortcut: WPA1-PSK (TKIP) and OWE also land here and open the Windows
+                        // flyout instead of the password field; add them if anyone still meets them.
                         (Security::Enterprise, false)
                     };
                     Network {
@@ -470,6 +475,25 @@ mod tests {
             Outcome::Failed
         });
         assert_eq!(r, ConnectState::Failed);
+    }
+
+    #[test]
+    fn per_user_profile_keeps_its_scope_through_replace_and_restore() {
+        let f = Fake { connect_ok: true, ..Default::default() };
+        f.profiles.borrow_mut().push(("Home".into(), "<old/>".into(), WLAN_PROFILE_USER));
+        assert_eq!(connect_flow(&f, &net("Home", Some("Home")), pw(), || Outcome::WrongPassword), ConnectState::WrongPassword);
+        assert_eq!(*f.log.borrow(), ["set Home 2", "connect Home", "set Home 2"]);
+        assert_eq!(*f.profiles.borrow(), [("Home".to_string(), "<old/>".to_string(), WLAN_PROFILE_USER)]);
+    }
+
+    #[test]
+    fn replace_keeps_the_users_profile_settings() {
+        let f = Fake { connect_ok: true, ..Default::default() };
+        let saved = "<WLANProfile><connectionMode>manual</connectionMode><authentication>WPA2PSK</authentication><keyType>passPhrase</keyType><protected>true</protected><keyMaterial>01000000AB</keyMaterial></WLANProfile>";
+        f.profiles.borrow_mut().push(("Home".into(), saved.into(), 0));
+        assert_eq!(connect_flow(&f, &net("Home", Some("Home")), pw(), || Outcome::Connected), ConnectState::Connected);
+        let now = f.profiles.borrow()[0].1.clone();
+        assert!(now.contains("<connectionMode>manual</connectionMode>") && now.contains("<keyMaterial>newpassword</keyMaterial>"));
     }
 
     #[test]

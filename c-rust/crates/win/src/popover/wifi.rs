@@ -182,6 +182,11 @@ impl Wifi {
     }
 }
 
+/// What Windows takes in a WPA passphrase: printable ASCII (32..=126).
+fn passphrase_char(c: char) -> bool {
+    (' '..='~').contains(&c)
+}
+
 /// The password box, the Cancel button and the Connect button inside the field area.
 fn field_parts(f: Rect) -> (Rect, Rect, Rect) {
     let input = (f.0 + 8.0, f.1 + 6.0, f.2 - 8.0, f.1 + 36.0);
@@ -377,7 +382,7 @@ impl Page for Wifi {
             '\u{8}' => f.text.pop(),
             '\u{16}' => {
                 if let Some(t) = clipboard_text(HWND::default()) {
-                    for ch in t.chars() {
+                    for ch in t.chars().filter(|c| passphrase_char(*c)) {
                         if !f.text.push(ch) {
                             break;
                         }
@@ -387,7 +392,7 @@ impl Page for Wifi {
                     std::hint::black_box(&bytes);
                 }
             }
-            c if !c.is_control() => {
+            c if passphrase_char(c) => {
                 f.text.push(c);
             }
             _ => return false,
@@ -408,6 +413,19 @@ impl Page for Wifi {
             if let (false, Some((ssid, ConnectState::WrongPassword))) = (first, &v.connect) {
                 self.open_field(ssid);
             }
+        }
+        // The network being typed for left the list: drop the field (it would be invisible).
+        if let (Some(f), Some(Ok(list))) = (&self.field, &v.networks) {
+            if !list.iter().any(|n| n.ssid == f.ssid) {
+                self.field = None;
+            }
+        }
+        // A shorter list: never stay scrolled past its end.
+        let now = Instant::now();
+        let (l, ..) = self.layout(&self.view(v), now);
+        let max = (l.content - (l.list.3 - l.list.1)).max(0.0);
+        if self.scroll.target() > max {
+            self.scroll.to(max, TEXT_CHANGE, ease_out_cubic, now);
         }
         true
     }
@@ -461,6 +479,45 @@ mod tests {
         v.connect = Some(("Rumah".into(), ConnectState::WrongPassword));
         p.snapshot(&v);
         assert!(p.field.is_none(), "a result from before this page opened");
+    }
+
+    fn nets(n: usize) -> Snapshot {
+        let mut v = on();
+        let list = (0..n)
+            .map(|i| Network { ssid: format!("N{i}"), signal: 50, security: Security::Personal, sae: false, profile: None, connected: false })
+            .collect();
+        v.networks = Some(Ok(list));
+        v
+    }
+
+    #[test]
+    fn scroll_follows_a_shrinking_list() {
+        let mut p = page();
+        let big = nets(20);
+        p.snapshot(&big);
+        p.wheel((0.0, 0.0), -10.0, &big, Instant::now());
+        assert!(p.scroll.target() > 0.0);
+        p.snapshot(&nets(2));
+        assert_eq!(p.scroll.target(), 0.0);
+    }
+
+    #[test]
+    fn field_closes_when_its_network_leaves() {
+        let mut p = page();
+        p.snapshot(&nets(3));
+        p.open_field("N2");
+        p.snapshot(&nets(2));
+        assert!(p.field.is_none());
+    }
+
+    #[test]
+    fn only_printable_ascii_goes_into_the_password() {
+        let mut p = page();
+        p.open_field("N0");
+        p.char('é', Instant::now());
+        p.char('a', Instant::now());
+        p.char('\u{7F}', Instant::now());
+        assert_eq!(p.field.as_ref().unwrap().text.as_str(), "a");
     }
 
     #[test]

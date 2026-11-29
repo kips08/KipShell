@@ -19,9 +19,9 @@ use crate::power;
 use crate::system::{Command, Snapshot};
 use island_core::bar::Rgb;
 use island_core::control_layout::{lerp_rect, panel_left, Rect};
-use island_core::motion::{crossfade, ease_out_cubic, pop_close, pop_open, Tween, CLOSE, CROSSFADE, SWITCH};
+use island_core::motion::{crossfade, open_time_for, ease_out_cubic, pop_close, pop_open, Tween, CLOSE, CROSSFADE, SWITCH};
 use std::cell::{Cell, RefCell};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use ui::Ui;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -538,7 +538,9 @@ pub fn toggle(id: PageId, slot: Rect, bar_bottom: f32, screen: (f32, f32), scale
         (p.page, p.old) = (make(id, send), None);
         (p.scale, p.snap, p.anchor) = (scale, snap, ((slot.0 + slot.2) / 2.0, bar_bottom, screen));
         follow_target(p, now, false);
-        (p.opened, p.closing, p.open, p.shown) = (now, None, true, true);
+        // Reopened while fading out: carry on from the opacity on screen, not from nothing.
+        let shown_for = p.closing.map_or(0.0, |_| open_time_for(presence(p, now).0));
+        (p.opened, p.closing, p.open, p.shown) = (now - Duration::from_secs_f32(shown_for), None, true, true);
         render(p, now);
         ensure_timer(p);
         arm_live(p);

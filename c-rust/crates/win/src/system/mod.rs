@@ -387,8 +387,10 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
                         Some(Ok(list)) => list.iter().find(|n| n.ssid == ssid).cloned(),
                         _ => None,
                     });
-                    if let Some(net) = found {
-                        connect_in_background(shared, &attempts, net, pw);
+                    match found {
+                        Some(net) => connect_in_background(shared, &attempts, net, pw),
+                        // It left the list since the click: say so instead of doing nothing.
+                        None => shared.update(|s| s.connect = Some((ssid, ConnectState::Failed))),
                     }
                 }
                 _ => {}

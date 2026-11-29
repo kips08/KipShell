@@ -178,6 +178,42 @@ pub fn profile_xml(name: &str, ssid: &str, security: Security, sae: bool, pw: Op
     Some(Secret::new(x))
 }
 
+/// The text between `<tag>` and `</tag>` (byte range), first occurrence.
+fn inner(xml: &str, tag: &str) -> Option<(usize, usize)> {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let a = xml.find(&open)? + open.len();
+    Some((a, a + xml[a..].find(&close)?))
+}
+
+/// The user's saved profile with only its key changed: the new passphrase in plain text
+/// (Windows protects it again when it stores it), and WPA2/WPA3 set to what the network uses.
+/// Everything else the user set (connect automatically, MAC randomization, metered) stays.
+/// None when the saved profile has no shared key to change.
+pub fn patch_key(saved: &str, pw: &Secret, sae: bool) -> Option<Secret> {
+    let mut spans = [
+        (inner(saved, "authentication")?, Some(if sae { "WPA3SAE" } else { "WPA2PSK" })),
+        (inner(saved, "keyType")?, Some("passPhrase")),
+        (inner(saved, "protected")?, Some("false")),
+        (inner(saved, "keyMaterial")?, None),
+    ];
+    spans.sort_by_key(|s| s.0 .0);
+    if spans.windows(2).any(|w| w[1].0 .0 < w[0].0 .1) {
+        return None;
+    }
+    let mut x = String::with_capacity(saved.len() + 6 * pw.0.len() + 32);
+    let mut at = 0;
+    for ((a, b), text) in spans {
+        x.push_str(&saved[at..a]);
+        match text {
+            Some(t) => x.push_str(t),
+            None => push_escaped(&mut x, pw.as_str()),
+        }
+        at = b;
+    }
+    x.push_str(&saved[at..]);
+    Some(Secret::new(x))
+}
+
 /// What a connect result becomes when the Wi-Fi page closes: an attempt still running stays,
 /// a finished one ("Password salah", "Tidak bisa tersambung") is forgotten.
 pub fn pending_only(c: Option<(String, ConnectState)>) -> Option<(String, ConnectState)> {
@@ -273,6 +309,27 @@ mod tests {
         assert_eq!(format!("{x:?}"), "Secret(***)");
         // Built in place: the buffer never grew, so no copy of the key was left behind.
         assert_eq!(x.0.capacity(), xml_capacity("x", "x", Some(&pw)));
+    }
+
+    const SAVED: &str = "<?xml version=\"1.0\"?>\n<WLANProfile xmlns=\"x\">\n\t<name>Home</name>\n\t<connectionMode>manual</connectionMode>\n\t<MSM>\n\t\t<security>\n\t\t\t<authEncryption>\n\t\t\t\t<authentication>WPA2PSK</authentication>\n\t\t\t\t<encryption>AES</encryption>\n\t\t\t</authEncryption>\n\t\t\t<sharedKey>\n\t\t\t\t<keyType>passPhrase</keyType>\n\t\t\t\t<protected>true</protected>\n\t\t\t\t<keyMaterial>01000000D08C9DDF</keyMaterial>\n\t\t\t</sharedKey>\n\t\t</security>\n\t</MSM>\n\t<MacRandomization xmlns=\"y\"><enableRandomization>true</enableRandomization></MacRandomization>\n</WLANProfile>";
+
+    #[test]
+    fn patch_key_keeps_the_users_settings() {
+        let pw = Secret::new("a&bcdefgh".to_string());
+        let x = patch_key(SAVED, &pw, true).unwrap();
+        let x = x.as_str();
+        assert!(x.contains("<connectionMode>manual</connectionMode>"));
+        assert!(x.contains("<enableRandomization>true</enableRandomization>"));
+        assert!(x.contains("<protected>false</protected>"));
+        assert!(x.contains("<keyMaterial>a&amp;bcdefgh</keyMaterial>"));
+        assert!(x.contains("<authentication>WPA3SAE</authentication>"));
+        assert!(!x.contains("01000000D08C9DDF"));
+    }
+
+    #[test]
+    fn patch_key_needs_a_shared_key() {
+        let open = SAVED.replace("<keyMaterial>01000000D08C9DDF</keyMaterial>", "");
+        assert!(patch_key(&open, &Secret::new("abcdefgh".into()), false).is_none());
     }
 
     #[test]
