@@ -30,11 +30,23 @@ pub struct Settings {
     /// Bar, popovers and dock on blurred glass (true) or solid (false, the original look).
     #[serde(rename = "appearance.glass")]
     pub glass: bool,
+    /// The screen edge the dock sits on.
+    #[serde(rename = "dock.position")]
+    pub dock_edge: crate::dock::Edge,
+    /// Dock icon size at rest, DIP (clamped to `DOCK_ICON`).
+    #[serde(rename = "dock.iconSize")]
+    pub dock_icon: f32,
+    /// Largest magnification under the cursor; 1 turns it off (clamped to `DOCK_MAGNIFY`).
+    #[serde(rename = "dock.magnification")]
+    pub dock_magnify: f32,
 }
+
+pub const DOCK_ICON: (f32, f32) = (24.0, 72.0);
+pub const DOCK_MAGNIFY: (f32, f32) = (1.0, 2.5);
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, glass: false }
+        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, glass: false, dock_edge: crate::dock::Edge::Bottom, dock_icon: 32.0, dock_magnify: 1.7 }
     }
 }
 
@@ -46,6 +58,12 @@ impl Settings {
     /// Missing or unreadable file: defaults.
     pub fn load(path: &Path) -> Settings {
         std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// Dock icon size and magnification inside their ranges (hand-edited files can hold anything).
+    pub fn dock_sizes(&self) -> (f32, f32) {
+        let clamp = |v: f32, (lo, hi): (f32, f32), def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
+        (clamp(self.dock_icon, DOCK_ICON, 32.0), clamp(self.dock_magnify, DOCK_MAGNIFY, 1.7))
     }
 
     /// Writes our keys into the file, keeping keys we don't know; through a temp file and a
@@ -119,12 +137,22 @@ mod tests {
     #[test]
     fn save_round_trips_every_key() {
         let p = tmp("roundtrip", None);
-        let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), glass: true };
+        let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), glass: true, dock_edge: crate::dock::Edge::Left, dock_icon: 40.0, dock_magnify: 1.0 };
         s.save(&p).unwrap();
         let back = Settings::load(&p);
         assert!(back.hide_when_maximized && !back.weather && !back.usage && !back.battery_percent && !back.lyrics && back.glass);
         assert_eq!(back.city.as_deref(), Some("Bandung"));
         assert_eq!(back.items, Some(vec!["clock".to_string()]));
+        assert_eq!((back.dock_edge, back.dock_icon, back.dock_magnify), (crate::dock::Edge::Left, 40.0, 1.0));
+    }
+
+    #[test]
+    fn dock_defaults_match_the_mod_and_odd_values_are_clamped() {
+        let s = Settings::load(&tmp("dock-default", None));
+        assert_eq!((s.dock_edge, s.dock_sizes()), (crate::dock::Edge::Bottom, (32.0, 1.7)));
+        let p = tmp("dock-odd", Some(r#"{"dock.position": "right", "dock.iconSize": 500, "dock.magnification": 0.2}"#));
+        let s = Settings::load(&p);
+        assert_eq!((s.dock_edge, s.dock_sizes()), (crate::dock::Edge::Right, (72.0, 1.0)));
     }
 
     #[test]

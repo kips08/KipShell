@@ -1,4 +1,57 @@
 //! Dock geometry and motion, matching the Windhawk mod's values (see the Stage 1B plan).
+//! Laid out in a local frame: x runs along the screen edge, y grows toward the edge, which is at
+//! y = `depth` (a bottom dock's window coordinates); `to_window` turns it for a left or right dock.
+
+use serde::{Deserialize, Serialize};
+
+/// The screen edge the dock sits on (`dock.position`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    #[default]
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Edge {
+    pub fn side(self) -> bool {
+        self != Edge::Bottom
+    }
+}
+
+/// Local (x along the edge, y toward it) -> window coordinates; the window is `depth` deep.
+pub fn to_window(edge: Edge, depth: f32, p: (f32, f32)) -> (f32, f32) {
+    match edge {
+        Edge::Bottom => p,
+        Edge::Left => (depth - p.1, p.0),
+        Edge::Right => (p.1, p.0),
+    }
+}
+
+/// The inverse of `to_window`.
+pub fn to_local(edge: Edge, depth: f32, w: (f32, f32)) -> (f32, f32) {
+    match edge {
+        Edge::Bottom => w,
+        Edge::Left => (w.1, depth - w.0),
+        Edge::Right => (w.1, w.0),
+    }
+}
+
+/// A local rect in window coordinates (left, top, right, bottom).
+pub fn rect_to_window(edge: Edge, depth: f32, r: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
+    let (a, b) = (to_window(edge, depth, (r.0, r.1)), to_window(edge, depth, (r.2, r.3)));
+    (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1))
+}
+
+/// A side dock's name label: beside `icon` (window coords) on the screen's inner side,
+/// vertically centred on it and kept inside `0..win_h`.
+pub fn side_label_box(edge: Edge, icon: (f32, f32, f32, f32), text_w: f32, win_h: f32, pad: f32, h: f32, gap: f32) -> (f32, f32, f32, f32) {
+    let w = text_w + 2.0 * pad;
+    let top = ((icon.1 + icon.3) / 2.0 - h / 2.0).clamp(0.0, (win_h - h).max(0.0));
+    let left = if edge == Edge::Right { icon.0 - gap - w } else { icon.2 + gap };
+    (left, top, left + w, top + h)
+}
 
 /// Shelf size in DIP for a given icon size and maximum corner radius.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -162,6 +215,47 @@ mod tests {
         // Near the left and right edges it slides inside the window.
         assert_eq!(label_box(10.0, 100.0, 60.0, 1000.0, 10.0, 22.0, 6.0).0, 0.0);
         assert_eq!(label_box(995.0, 100.0, 60.0, 1000.0, 10.0, 22.0, 6.0).2, 1000.0);
+    }
+
+    #[test]
+    fn local_frame_round_trips_for_every_edge() {
+        for edge in [Edge::Bottom, Edge::Left, Edge::Right] {
+            let w = to_window(edge, 100.0, (30.0, 80.0));
+            assert_eq!(to_local(edge, 100.0, w), (30.0, 80.0), "{edge:?}");
+        }
+    }
+
+    #[test]
+    fn the_edge_side_of_the_local_frame_touches_the_screen_edge() {
+        // y = depth is the edge: the window's bottom, left or right side.
+        assert_eq!(to_window(Edge::Bottom, 100.0, (30.0, 100.0)).1, 100.0);
+        assert_eq!(to_window(Edge::Left, 100.0, (30.0, 100.0)).0, 0.0);
+        assert_eq!(to_window(Edge::Right, 100.0, (30.0, 100.0)).0, 100.0);
+        // x along the edge runs top to bottom on the sides.
+        assert_eq!(to_window(Edge::Left, 100.0, (30.0, 0.0)).1, 30.0);
+    }
+
+    #[test]
+    fn rects_stay_ordered_after_turning() {
+        let r = rect_to_window(Edge::Left, 100.0, (10.0, 60.0, 42.0, 92.0));
+        assert_eq!(r, (8.0, 10.0, 40.0, 42.0));
+        assert_eq!(rect_to_window(Edge::Bottom, 100.0, (10.0, 60.0, 42.0, 92.0)), (10.0, 60.0, 42.0, 92.0));
+    }
+
+    #[test]
+    fn side_labels_sit_inward_and_stay_on_screen() {
+        let icon = (8.0, 10.0, 40.0, 42.0);
+        let l = side_label_box(Edge::Left, icon, 60.0, 1000.0, 10.0, 22.0, 6.0);
+        assert_eq!(l, (46.0, 15.0, 126.0, 37.0));
+        let r = side_label_box(Edge::Right, (200.0, 10.0, 232.0, 42.0), 60.0, 1000.0, 10.0, 22.0, 6.0);
+        assert_eq!(r.2, 194.0);
+        assert_eq!(side_label_box(Edge::Left, (8.0, 990.0, 40.0, 1000.0), 60.0, 1000.0, 10.0, 22.0, 6.0).3, 1000.0);
+    }
+
+    #[test]
+    fn edge_reads_lowercase_names() {
+        assert_eq!(serde_json::from_str::<Edge>("\"left\"").unwrap(), Edge::Left);
+        assert_eq!(serde_json::to_string(&Edge::Right).unwrap(), "\"right\"");
     }
 
     #[test]

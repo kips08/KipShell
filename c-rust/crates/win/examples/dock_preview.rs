@@ -1,7 +1,9 @@
 //! Runs the dock alone (no bar, no taskbar changes) for a few seconds with pins from a temp dir.
-//! Moves the cursor to the bottom edge to reveal it, then over the second icon to magnify it.
-//! Usage: dock_preview [seconds]
+//! Moves the cursor to the dock's edge to reveal it, then over an icon to magnify it.
+//! Usage: dock_preview [seconds] [bottom|left|right]
 
+use island_core::dock::Edge;
+use island_core::settings::Settings;
 use island_win::dock_window;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -36,14 +38,28 @@ fn main() {
     };
     let dir = std::env::temp_dir().join("island-dock-preview");
     let _ = std::fs::create_dir_all(&dir);
-    let dock = dock_window::create(&dir).expect("dock");
+    let edge = match std::env::args().nth(2).as_deref() {
+        Some("left") => Edge::Left,
+        Some("right") => Edge::Right,
+        _ => Edge::Bottom,
+    };
+    let settings = Settings { dock_edge: edge, ..Settings::default() };
+    let dock = dock_window::create(&dir, &settings).expect("dock");
+    let (reveal, over) = match edge {
+        Edge::Bottom => ((w / 2, h - 1), (w / 2 - 60, h - 40)),
+        Edge::Left => ((0, h / 2), (40, h / 2 - 60)),
+        Edge::Right => ((w - 1, h / 2), (w - 40, h / 2 - 60)),
+    };
     // SAFETY: moves the cursor (this is a manual preview).
-    unsafe { let _ = SetCursorPos(w / 2, h - 1); }
+    unsafe { let _ = SetCursorPos(reveal.0, reveal.1); }
     pump_for(1200);
-    println!("revealed");
-    // Over the icons: the dock is centred, icons sit ~40 px above the bottom at 100 %.
+    let mut r = windows::Win32::Foundation::RECT::default();
+    // SAFETY: reads our own dock window's rect into a local.
+    let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(dock, &mut r) };
+    println!("revealed: dock window at {r:?}");
+    // Over the icons: the dock is centred, icons sit ~40 px from the edge at 100 %.
     // SAFETY: moves the cursor.
-    unsafe { let _ = SetCursorPos(w / 2 - 60, h - 40); }
+    unsafe { let _ = SetCursorPos(over.0, over.1); }
     pump_for(seconds * 1000 - 1200);
     dock_window::destroy(dock);
 }

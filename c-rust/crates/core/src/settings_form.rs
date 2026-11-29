@@ -2,6 +2,7 @@
 //! what it changes in `Settings`. Window DIP, (0, 0) at the window's top-left; drawn by the win crate.
 
 use crate::bar_items::{ItemId, DEFAULT_ITEMS};
+use crate::dock::Edge;
 use crate::control_layout::Rect;
 use crate::settings::Settings;
 
@@ -47,11 +48,70 @@ pub enum Switch {
     Lyrics,
 }
 
+/// A row of segmented options.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Choice {
+    /// Solid | Kaca blur.
+    Appearance,
+    DockEdge,
+    DockSize,
+    DockMagnify,
+}
+
+const EDGES: [Edge; 3] = [Edge::Bottom, Edge::Left, Edge::Right];
+const DOCK_SIZES: [f32; 3] = [32.0, 40.0, 48.0];
+const DOCK_MAGNIFY: [f32; 4] = [1.0, 1.35, 1.7, 2.1];
+/// A choice control's width, shared by its options.
+pub const CHOICE_WIDTH: f32 = 228.0;
+
+impl Choice {
+    pub fn title(self) -> (&'static str, &'static str) {
+        match self {
+            Choice::Appearance => ("Tampilan", "Bar, popover dan dock"),
+            Choice::DockEdge => ("Posisi di layar", "Tepi tempat dock muncul"),
+            Choice::DockSize => ("Ukuran ikon", "Besar ikon saat diam"),
+            Choice::DockMagnify => ("Perbesaran", "Ikon membesar di bawah kursor"),
+        }
+    }
+
+    pub fn options(self) -> &'static [&'static str] {
+        match self {
+            Choice::Appearance => &["Solid", "Kaca blur"],
+            Choice::DockEdge => &["Bawah", "Kiri", "Kanan"],
+            Choice::DockSize => &["Kecil", "Sedang", "Besar"],
+            Choice::DockMagnify => &["Mati", "Kecil", "Sedang", "Besar"],
+        }
+    }
+
+    /// The option matching the settings; None for a hand-written value between options.
+    pub fn selected(self, s: &Settings) -> Option<usize> {
+        match self {
+            Choice::Appearance => Some(s.glass as usize),
+            Choice::DockEdge => EDGES.iter().position(|e| *e == s.dock_edge),
+            Choice::DockSize => DOCK_SIZES.iter().position(|v| *v == s.dock_icon),
+            Choice::DockMagnify => DOCK_MAGNIFY.iter().position(|v| *v == s.dock_magnify),
+        }
+    }
+
+    /// Picks option `i`; true when the settings changed.
+    fn choose(self, s: &mut Settings, i: usize) -> bool {
+        if i >= self.options().len() || self.selected(s) == Some(i) {
+            return false;
+        }
+        match self {
+            Choice::Appearance => s.glass = i == 1,
+            Choice::DockEdge => s.dock_edge = EDGES[i],
+            Choice::DockSize => s.dock_icon = DOCK_SIZES[i],
+            Choice::DockMagnify => s.dock_magnify = DOCK_MAGNIFY[i],
+        }
+        true
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Row {
     Switch(Switch, &'static str, &'static str),
-    /// Solid | Kaca blur.
-    Appearance,
+    Choice(Choice),
     Heading(&'static str),
     /// Position in the order, the item, and whether a switch hides it now.
     Item(usize, ItemId, bool),
@@ -64,8 +124,8 @@ pub enum Hit {
     Close,
     Section(Section),
     Switch(Switch),
-    /// true: glass.
-    Appearance(bool),
+    /// A choice row's option.
+    Choice(Choice, usize),
     Up(usize),
     Down(usize),
     City,
@@ -111,7 +171,7 @@ pub fn order(s: &Settings) -> Vec<ItemId> {
 pub fn rows(section: Section, s: &Settings) -> Vec<Row> {
     match section {
         Section::General => vec![
-            Row::Appearance,
+            Row::Choice(Choice::Appearance),
             Row::Switch(Switch::HideWhenMaximized, "Sembunyikan bar saat jendela penuh", "Muncul lagi saat kursor di tepi atas"),
         ],
         Section::Bar => {
@@ -127,7 +187,7 @@ pub fn rows(section: Section, s: &Settings) -> Vec<Row> {
             }
             v
         }
-        Section::Dock => vec![Row::Note("Pengaturan dock menyusul.")],
+        Section::Dock => vec![Row::Choice(Choice::DockEdge), Row::Choice(Choice::DockSize), Row::Choice(Choice::DockMagnify)],
         Section::Weather => vec![
             Row::City,
             Row::Note("Kosongkan untuk memakai lokasi Windows. Tekan Enter untuk menyimpan."),
@@ -141,7 +201,7 @@ pub fn rows(section: Section, s: &Settings) -> Vec<Row> {
 
 fn height(r: &Row) -> f32 {
     match r {
-        Row::Switch(..) | Row::Appearance | Row::City => ROW,
+        Row::Switch(..) | Row::Choice(_) | Row::City => ROW,
         Row::Heading(_) => HEADING,
         Row::Item(..) => ITEM_ROW,
         Row::Note(_) => NOTE,
@@ -173,11 +233,11 @@ pub fn switch_rect(row: Rect) -> Rect {
     (row.2 - 14.0 - 38.0, cy - 11.0, row.2 - 14.0, cy + 11.0)
 }
 
-/// Solid and Kaca blur halves of the appearance control.
-pub fn segment_rects(row: Rect) -> (Rect, Rect) {
+/// The options of a choice row, left to right, ending at the row's right padding.
+pub fn choice_rects(row: Rect, n: usize) -> Vec<Rect> {
     let cy = (row.1 + row.3) / 2.0;
-    let (r, w) = (row.2 - 14.0, 100.0);
-    ((r - 2.0 * w, cy - 13.0, r - w, cy + 13.0), (r - w, cy - 13.0, r, cy + 13.0))
+    let (left, w) = (row.2 - 14.0 - CHOICE_WIDTH, CHOICE_WIDTH / n.max(1) as f32);
+    (0..n).map(|i| (left + i as f32 * w, cy - 13.0, left + (i + 1) as f32 * w, cy + 13.0)).collect()
 }
 
 /// Up and down buttons at an order row's right end.
@@ -211,14 +271,7 @@ pub fn hit(section: Section, s: &Settings, p: (f32, f32)) -> Option<Hit> {
         }
         return match row {
             Row::Switch(w, ..) => Some(Hit::Switch(*w)),
-            Row::Appearance => {
-                let (solid, glass) = segment_rects(r);
-                if inside(solid, p) {
-                    Some(Hit::Appearance(false))
-                } else {
-                    inside(glass, p).then_some(Hit::Appearance(true))
-                }
-            }
+            Row::Choice(c) => choice_rects(r, c.options().len()).into_iter().position(|o| inside(o, p)).map(|i| Hit::Choice(*c, i)),
             Row::Item(i, ..) => {
                 let (up, down) = move_rects(r);
                 if inside(up, p) {
@@ -242,7 +295,7 @@ pub fn apply(s: &mut Settings, h: Hit) -> bool {
             *v = !*v;
             true
         }
-        Hit::Appearance(glass) => std::mem::replace(&mut s.glass, glass) != glass,
+        Hit::Choice(c, i) => c.choose(s, i),
         Hit::Up(i) | Hit::Down(i) => {
             let mut ids = order(s);
             let j = if matches!(h, Hit::Up(_)) { i.checked_sub(1) } else { Some(i + 1) };
@@ -307,12 +360,29 @@ mod tests {
     #[test]
     fn appearance_halves_pick_solid_or_glass() {
         let mut s = Settings::default();
-        let (solid, glass) = segment_rects(rect_of(Section::General, &s, |r| *r == Row::Appearance));
-        assert_eq!(hit(Section::General, &s, center(glass)), Some(Hit::Appearance(true)));
-        assert!(apply(&mut s, Hit::Appearance(true)));
+        let opts = choice_rects(rect_of(Section::General, &s, |r| *r == Row::Choice(Choice::Appearance)), 2);
+        assert_eq!(hit(Section::General, &s, center(opts[1])), Some(Hit::Choice(Choice::Appearance, 1)));
+        assert!(apply(&mut s, Hit::Choice(Choice::Appearance, 1)));
         assert!(s.glass);
-        assert!(!apply(&mut s, Hit::Appearance(true)), "already glass");
-        assert_eq!(hit(Section::General, &s, center(solid)), Some(Hit::Appearance(false)));
+        assert!(!apply(&mut s, Hit::Choice(Choice::Appearance, 1)), "already glass");
+        assert_eq!(hit(Section::General, &s, center(opts[0])), Some(Hit::Choice(Choice::Appearance, 0)));
+    }
+
+    #[test]
+    fn dock_choices_set_edge_size_and_magnification() {
+        let mut s = Settings::default();
+        assert_eq!(Choice::DockEdge.selected(&s), Some(0));
+        assert_eq!(Choice::DockSize.selected(&s), Some(0), "the default 32 is Kecil");
+        assert_eq!(Choice::DockMagnify.selected(&s), Some(2), "the default 1.7 is Sedang");
+        let opts = choice_rects(rect_of(Section::Dock, &s, |r| *r == Row::Choice(Choice::DockEdge)), 3);
+        let h = hit(Section::Dock, &s, center(opts[2])).unwrap();
+        assert!(apply(&mut s, h));
+        assert_eq!(s.dock_edge, Edge::Right);
+        assert!(apply(&mut s, Hit::Choice(Choice::DockMagnify, 0)));
+        assert_eq!(s.dock_magnify, 1.0);
+        assert!(!apply(&mut s, Hit::Choice(Choice::DockSize, 9)), "no such option");
+        s.dock_icon = 37.0;
+        assert_eq!(Choice::DockSize.selected(&s), None, "a hand-written size selects nothing");
     }
 
     #[test]
@@ -345,6 +415,10 @@ mod tests {
             assert!(rects.last().unwrap().3 <= HEIGHT - PAD, "{section:?}");
         }
         assert!(side_rect(SECTIONS.len() - 1).3 <= HEIGHT);
+        // Every choice control ends at the same right edge, whatever its option count.
+        let row = (0.0, 0.0, 500.0, 46.0);
+        assert_eq!(choice_rects(row, 2)[1].2, choice_rects(row, 4)[3].2);
+        assert_eq!(choice_rects(row, 2)[0].0, choice_rects(row, 4)[0].0);
     }
 
     #[test]

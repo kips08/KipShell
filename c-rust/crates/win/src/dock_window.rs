@@ -1,5 +1,7 @@
-//! The dock: pinned and running apps along the bottom of the primary monitor, magnifying under
-//! the cursor, bouncing while an app starts, hidden until the cursor touches the bottom edge.
+//! The dock: pinned and running apps along the bottom (or left, or right) edge of the primary
+//! monitor, magnifying under the cursor, bouncing while an app starts, hidden until the cursor
+//! touches that edge. Laid out in `dock`'s local frame (x along the edge, y toward it) and turned
+//! into window coordinates only to draw and hit-test.
 //! Same rules as the bar: no borrow is held across anything that can pump messages.
 
 use crate::{apps, power};
@@ -7,7 +9,8 @@ use crate::canvas::{Canvas, Font};
 use crate::icons::Icons;
 use crate::scene;
 use island_core::bar::Rgb;
-use island_core::dock::{self, bounce, follow, hit, label_box, layout, magnify, metrics, DockMetrics};
+use island_core::dock::{self, bounce, follow, hit, label_box, layout, magnify, metrics, rect_to_window, side_label_box, to_local, to_window, DockMetrics, Edge};
+use island_core::settings::Settings;
 use island_core::motion::{ease_out_cubic, linear, Tween, HOVER_FADE};
 use island_core::dock_model::{items, keep_order, on_click, ClickAction, Item, Pin, Pins, Window};
 use std::cell::RefCell;
@@ -36,12 +39,12 @@ pub const CLASS_NAME: &str = "KipShellDock";
 const START_ID: &str = "::start";
 const START_BLUE: Rgb = Rgb(0, 120, 212);
 
-// The user's dock settings (mod defaults), in DIP; durations already at animation speed 125%.
-const ICON: f32 = 32.0;
+// The mod's dock values for a 32 DIP icon; gap, corner and magnification range grow with the
+// icon size. Durations already at animation speed 125%.
+const BASE_ICON: f32 = 32.0;
 const GAP: f32 = 8.0;
 const BOTTOM_GAP: f32 = 2.0;
 const CORNER: f32 = 22.0;
-const MAX_SCALE: f32 = 1.7;
 const RANGE: f32 = 150.0;
 const BOUNCE_ROOM: f32 = 0.55;
 const SHELF: Rgb = Rgb(30, 30, 36);
@@ -58,6 +61,9 @@ const HIDE_MS: f32 = 200.0;
 const LABEL_H: f32 = 22.0;
 const LABEL_GAP: f32 = 6.0;
 const LABEL_PAD: f32 = 10.0;
+/// A side dock's labels sit beside the icons: room for them inside the window, and their widest.
+const SIDE_LABEL_ROOM: f32 = 250.0;
+const SIDE_LABEL_MAX: f32 = 220.0;
 const LAUNCH_GROUPS: u32 = 4;
 const LAUNCH_WAIT: Duration = Duration::from_secs(6);
 const KEEP_OPEN_ON_LAUNCH: Duration = Duration::from_millis(1500);
@@ -65,8 +71,8 @@ const KEEP_OPEN_ON_LAUNCH: Duration = Duration::from_millis(1500);
 const TICK_TIMER: usize = 1;
 const FAST_MS: u32 = 15;
 const SLOW_MS: u32 = 100;
-/// Cursor this close (px) to the bottom: poll fast so the reveal feels instant.
-const NEAR_BOTTOM_PX: i32 = 300;
+/// Cursor this close (px) to the dock's edge: poll fast so the reveal feels instant.
+const NEAR_EDGE_PX: i32 = 300;
 const ITEMS_TIMER: usize = 2;
 const ITEMS_MS: u32 = 2000;
 const DEBOUNCE_TIMER: usize = 3;
@@ -91,6 +97,10 @@ struct Dock {
     icons: Icons,
     scale: f32,
     monitor: RECT,
+    edge: Edge,
+    /// Icon size at rest (DIP) and the largest magnification.
+    icon: f32,
+    max_scale: f32,
     m: DockMetrics,
     pins_path: PathBuf,
     pins: Vec<Pin>,
@@ -139,9 +149,44 @@ fn primary_scale() -> f32 {
     dpi.max(96) as f32 / 96.0
 }
 
-/// Window height in DIP: room for the shelf, a fully magnified, bouncing icon and the name label.
-fn window_dip(m: &DockMetrics) -> f32 {
-    (BOTTOM_GAP + m.pad_bottom + m.dot_room + ICON * (MAX_SCALE + BOUNCE_ROOM) + 4.0 + LABEL_H + LABEL_GAP).ceil()
+/// Window depth in DIP (away from the edge): room for the shelf, a fully magnified, bouncing
+/// icon and the name label (above it, or beside it on a side dock).
+fn depth(d: &Dock) -> f32 {
+    let label = if d.edge.side() { SIDE_LABEL_ROOM } else { LABEL_H + LABEL_GAP };
+    (BOTTOM_GAP + d.m.pad_bottom + d.m.dot_room + d.icon * (d.max_scale + BOUNCE_ROOM) + 4.0 + label).ceil()
+}
+
+/// The monitor's length along the dock's edge, DIP.
+fn length(d: &Dock) -> f32 {
+    let r = d.monitor;
+    (if d.edge.side() { r.bottom - r.top } else { r.right - r.left }) as f32 / d.scale
+}
+
+fn gap(d: &Dock) -> f32 {
+    GAP * d.icon / BASE_ICON
+}
+
+/// Cursor (screen px) -> distance from the dock's screen edge (px) and position along it (DIP).
+fn edge_point(d: &Dock, p: POINT) -> (i32, f32) {
+    let r = d.monitor;
+    let (gap, along) = match d.edge {
+        Edge::Bottom => (r.bottom - p.y, p.x - r.left),
+        Edge::Left => (p.x - r.left, p.y - r.top),
+        Edge::Right => (r.right - p.x, p.y - r.top),
+    };
+    (gap, along as f32 / d.scale)
+}
+
+/// The window's size in px and its top-left on screen with `shown` 0..1 of it slid out.
+fn placement(d: &Dock, shown: f32) -> ((i32, i32), (i32, i32)) {
+    let (len, dep) = ((length(d) * d.scale).round() as i32, (depth(d) * d.scale).ceil() as i32);
+    let hidden = ((1.0 - shown) * dep as f32).round() as i32;
+    let r = d.monitor;
+    match d.edge {
+        Edge::Bottom => ((len, dep), (r.left, r.bottom - dep + hidden)),
+        Edge::Left => ((dep, len), (r.left - hidden, r.top)),
+        Edge::Right => ((dep, len), (r.right - dep + hidden, r.top)),
+    }
 }
 
 /// Geometry of one frame, in DIP within the window.
@@ -153,18 +198,17 @@ struct Frame {
 }
 
 fn frame(d: &Dock) -> Frame {
-    let width = (d.monitor.right - d.monitor.left) as f32 / d.scale;
-    let height = window_dip(&d.m);
+    let (icon, gap) = (d.icon, gap(d));
     let n = d.items.len() as f32;
-    let row = n * ICON + (n - 1.0).max(0.0) * GAP;
-    let left = (width - row) / 2.0;
-    let rest: Vec<f32> = (0..d.items.len()).map(|i| left + ICON / 2.0 + i as f32 * (ICON + GAP)).collect();
-    let centers = layout(&rest, ICON, &d.scales);
-    let extra: f32 = d.scales.iter().map(|s| ICON * (s - 1.0)).sum();
-    let bottom = height - BOTTOM_GAP;
+    let row = n * icon + (n - 1.0).max(0.0) * gap;
+    let left = (length(d) - row) / 2.0;
+    let rest: Vec<f32> = (0..d.items.len()).map(|i| left + icon / 2.0 + i as f32 * (icon + gap)).collect();
+    let centers = layout(&rest, icon, &d.scales);
+    let extra: f32 = d.scales.iter().map(|s| icon * (s - 1.0)).sum();
+    let bottom = depth(d) - BOTTOM_GAP;
     let top = bottom - d.m.height;
     let shelf = (left - d.m.pad_side - extra / 2.0, top, left + row + d.m.pad_side + extra / 2.0, bottom);
-    Frame { rest, centers, shelf, icon_bottom: top + d.m.pad_top + ICON }
+    Frame { rest, centers, shelf, icon_bottom: top + d.m.pad_top + icon }
 }
 
 fn item_name(item: &Item, windows: &[Window]) -> String {
@@ -183,8 +227,8 @@ fn exe_of(item: &Item, windows: &[Window]) -> Option<String> {
 
 fn render(hwnd: HWND, d: &mut Dock) {
     let s = d.scale;
-    let width = d.monitor.right - d.monitor.left;
-    let height = (window_dip(&d.m) * s).ceil() as i32;
+    let ((width, height), _) = placement(d, 1.0);
+    let (edge, dep, icon_dip) = (d.edge, depth(d), d.icon);
     if d.shown <= 0.0 && d.slide.is_none() {
         // Parked off-screen: nothing to draw, nothing to hit.
         if d.canvas.begin(1, 1, s).is_ok() {
@@ -196,21 +240,26 @@ fn render(hwnd: HWND, d: &mut Dock) {
     if d.canvas.begin(width, height, s).is_err() {
         return;
     }
-    let px = |r: (f32, f32, f32, f32)| (r.0 * s, r.1 * s, r.2 * s, r.3 * s);
+    // Local DIP rect -> window px.
+    let px = |r: (f32, f32, f32, f32)| {
+        let w = rect_to_window(edge, dep, r);
+        (w.0 * s, w.1 * s, w.2 * s, w.3 * s)
+    };
     d.canvas.rounded(px(f.shelf), d.m.radius * s, SHELF, SHELF_ALPHA, Some((Rgb(255, 255, 255), BORDER_ALPHA)));
     // SAFETY: reads the foreground window handle.
     let front = unsafe { GetForegroundWindow() }.0 as isize;
     let now = Instant::now();
-    let icon_px = (ICON * MAX_SCALE * s).round() as u32;
+    let icon_px = (icon_dip * d.max_scale * s).round() as u32;
     for (i, item) in d.items.iter().enumerate() {
-        let size = ICON * d.scales[i];
+        let size = icon_dip * d.scales[i];
         let lift = d.bounces.get(&item.app_id).and_then(|b| bounce((now - b.start).as_secs_f32(), b.groups)).unwrap_or(0.0);
-        let bottom = f.icon_bottom - lift * ICON * BOUNCE_ROOM;
+        let bottom = f.icon_bottom - lift * icon_dip * BOUNCE_ROOM;
         let rect = (f.centers[i] - size / 2.0, bottom - size, f.centers[i] + size / 2.0, bottom);
         if item.app_id == START_ID {
             let logo = size * 0.62;
-            let (x, y) = ((f.centers[i] - logo / 2.0) * s, (bottom - size / 2.0 - logo / 2.0) * s);
-            d.canvas.windows_logo_at(x.round(), y.round(), (logo * s).round(), START_BLUE, 1.0);
+            let c = (f.centers[i], bottom - size / 2.0);
+            let r = px((c.0 - logo / 2.0, c.1 - logo / 2.0, c.0 + logo / 2.0, c.1 + logo / 2.0));
+            d.canvas.windows_logo_at(r.0.round(), r.1.round(), (logo * s).round(), START_BLUE, 1.0);
             continue;
         }
         let exe = exe_of(item, &d.windows);
@@ -226,8 +275,8 @@ fn render(hwnd: HWND, d: &mut Dock) {
         }
         if !item.windows.is_empty() {
             let alpha = if item.windows.contains(&front) { 0.95 } else { 0.5 };
-            let center = (f.centers[i] * s, (f.icon_bottom + DOT_GAP + DOT / 2.0) * s);
-            d.canvas.circle(center, DOT / 2.0 * s, Rgb(255, 255, 255), alpha);
+            let c = to_window(edge, dep, (f.centers[i], f.icon_bottom + DOT_GAP + DOT / 2.0));
+            d.canvas.circle((c.0 * s, c.1 * s), DOT / 2.0 * s, Rgb(255, 255, 255), alpha);
         }
     }
     // The hovered icon's name, above it (follows the magnified icon).
@@ -235,14 +284,22 @@ fn render(hwnd: HWND, d: &mut Dock) {
     if let (Some(i), true) = (d.label_item.filter(|&i| i < d.items.len()), alpha > 0.001) {
         let name = item_name(&d.items[i], &d.windows);
         let text_w = d.canvas.measure(&name, Font::Text) / s;
-        let top = f.icon_bottom - ICON * d.scales[i];
-        let r = label_box(f.centers[i], top, text_w, width as f32 / s, LABEL_PAD, LABEL_H, LABEL_GAP);
-        d.canvas.rounded(px(r), 6.0 * s, SHELF, 0.85 * alpha, Some((Rgb(255, 255, 255), BORDER_ALPHA * alpha)));
-        d.canvas.centered(&name, Font::Text, px(r), Rgb(255, 255, 255), 0.95 * alpha);
+        let size = icon_dip * d.scales[i];
+        let top = f.icon_bottom - size;
+        // Window DIP: above the icon on the bottom dock, beside it on a side dock.
+        let r = if edge.side() {
+            let icon_rect = rect_to_window(edge, dep, (f.centers[i] - size / 2.0, top, f.centers[i] + size / 2.0, f.icon_bottom));
+            side_label_box(edge, icon_rect, text_w.min(SIDE_LABEL_MAX), height as f32 / s, LABEL_PAD, LABEL_H, LABEL_GAP)
+        } else {
+            label_box(f.centers[i], top, text_w, width as f32 / s, LABEL_PAD, LABEL_H, LABEL_GAP)
+        };
+        let r = (r.0 * s, r.1 * s, r.2 * s, r.3 * s);
+        d.canvas.rounded(r, 6.0 * s, SHELF, 0.85 * alpha, Some((Rgb(255, 255, 255), BORDER_ALPHA * alpha)));
+        d.canvas.centered(&name, Font::Text, r, Rgb(255, 255, 255), 0.95 * alpha);
     }
-    // Slide: fully shown sits at the bottom; hidden is one window-height lower.
-    let y = d.monitor.bottom - height + ((1.0 - d.shown) * height as f32).round() as i32;
-    if d.canvas.present(hwnd, d.monitor.left, y, 1.0).is_err() {
+    // Slide: fully shown sits on the edge; hidden is one window-depth past it.
+    let (_, (x, y)) = placement(d, d.shown);
+    if d.canvas.present(hwnd, x, y, 1.0).is_err() {
         // A lost render target invalidates every bitmap made from it.
         d.icons.clear();
     }
@@ -255,12 +312,12 @@ fn cursor() -> POINT {
     p
 }
 
-/// Cursor in window DIP, if over the shelf or its magnified icons.
+/// Cursor in local DIP, if over the shelf or its magnified icons.
 fn over_dock(d: &Dock, f: &Frame, p: POINT) -> Option<(f32, f32)> {
-    let height = window_dip(&d.m);
-    let x = (p.x - d.monitor.left) as f32 / d.scale;
-    let y = height - (d.monitor.bottom - p.y) as f32 / d.scale;
-    let top = f.icon_bottom - ICON * MAX_SCALE;
+    let height = depth(d);
+    let (gap, x) = edge_point(d, p);
+    let y = height - gap as f32 / d.scale;
+    let top = f.icon_bottom - d.icon * d.max_scale;
     let inside = x >= f.shelf.0 - TRIGGER && x <= f.shelf.2 + TRIGGER && y >= top - TRIGGER && y <= height + TRIGGER;
     (d.shown > 0.0 && inside).then_some((x, y))
 }
@@ -277,8 +334,8 @@ fn tick(hwnd: HWND) {
     let p = cursor();
     let fullscreen_check = with_dock(|d| {
         let f = frame(d);
-        let x = (p.x - d.monitor.left) as f32 / d.scale;
-        let at_edge = p.y >= d.monitor.bottom - (TRIGGER * d.scale).ceil() as i32 && p.y <= d.monitor.bottom;
+        let (gap, x) = edge_point(d, p);
+        let at_edge = (0..=(TRIGGER * d.scale).ceil() as i32).contains(&gap);
         !d.want_shown && at_edge && x >= f.shelf.0 - TRIGGER_SIDE && x <= f.shelf.2 + TRIGGER_SIDE
     });
     let Some(wants_reveal) = fullscreen_check else { return };
@@ -332,7 +389,7 @@ fn tick(hwnd: HWND) {
             d.dirty = true;
         }
         // Magnification follows the cursor while it is over the dock.
-        let targets = magnify(&f.rest, over.map(|o| o.0), MAX_SCALE, RANGE);
+        let targets = magnify(&f.rest, over.map(|o| o.0), d.max_scale, RANGE * d.icon / BASE_ICON);
         for (s, t) in d.scales.iter_mut().zip(targets) {
             let next = follow(*s, t, dt);
             if next != *s {
@@ -345,7 +402,7 @@ fn tick(hwnd: HWND) {
         if over.is_none() {
             d.label_off = false;
         }
-        let hovered = over.and_then(|o| hit(&f.centers, &d.scales, ICON, o.0)).filter(|_| !d.label_off && !d.menu_open);
+        let hovered = over.and_then(|o| hit(&f.centers, &d.scales, d.icon, o.0)).filter(|_| !d.label_off && !d.menu_open);
         let before = d.label_item;
         if hovered.is_some() {
             d.label_item = hovered;
@@ -363,7 +420,7 @@ fn tick(hwnd: HWND) {
             render(hwnd, d);
         }
         let busy = d.slide.is_some() || !d.bounces.is_empty() || d.shown > 0.0;
-        let near = d.monitor.bottom - p.y <= NEAR_BOTTOM_PX;
+        let near = edge_point(d, p).0 <= NEAR_EDGE_PX;
         set_interval(hwnd, d, if busy || near { FAST_MS } else { SLOW_MS });
     });
 }
@@ -393,19 +450,19 @@ fn save_pins(d: &Dock) {
     }
 }
 
-fn click(hwnd: HWND, x_px: i32, button: u32) {
+fn click(hwnd: HWND, at_px: (i32, i32), button: u32) {
     let picked = with_dock(|d| {
         d.label_off = true;
         let f = frame(d);
-        let x = x_px as f32 / d.scale;
+        let dep = depth(d);
+        let (x, _) = to_local(d.edge, dep, (at_px.0 as f32 / d.scale, at_px.1 as f32 / d.scale));
         // The icon's top centre on screen: where the window list hangs from.
-        hit(&f.centers, &d.scales, ICON, x).map(|i| {
-            let height = window_dip(&d.m);
-            let top = f.icon_bottom - ICON * d.scales[i];
-            let at = POINT {
-                x: d.monitor.left + (f.centers[i] * d.scale).round() as i32,
-                y: d.monitor.bottom - ((height - top + 6.0) * d.scale).round() as i32,
-            };
+        // shortcut: the list always opens above that point, also on a side dock; give it a side anchor if it matters.
+        hit(&f.centers, &d.scales, d.icon, x).map(|i| {
+            let top = f.icon_bottom - d.icon * d.scales[i];
+            let w = to_window(d.edge, dep, (f.centers[i], top - 6.0));
+            let (_, origin) = placement(d, 1.0);
+            let at = POINT { x: origin.0 + (w.0 * d.scale).round() as i32, y: origin.1 + (w.1 * d.scale).round() as i32 };
             (d.items[i].clone(), at)
         })
     });
@@ -600,7 +657,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let _ = unsafe { PostMessageW(hwnd, MSG_RESCALE, WPARAM(0), LPARAM(0)) };
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP => click(hwnd, (lparam.0 & 0xFFFF) as i16 as i32, msg),
+        WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP => {
+            click(hwnd, ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32), msg)
+        }
         // SAFETY: default handling with the arguments we were given.
         _ => return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
@@ -608,7 +667,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 }
 
 /// Creates the dock on this thread (the bar's message loop drives it). `state_dir` holds dock.json.
-pub fn create(state_dir: &std::path::Path) -> windows::core::Result<HWND> {
+pub fn create(state_dir: &std::path::Path, settings: &Settings) -> windows::core::Result<HWND> {
     let canvas = Canvas::new()?;
     let pins_path = Pins::file(state_dir);
     let pins = Pins::load(&pins_path).unwrap_or_else(|| {
@@ -639,13 +698,17 @@ pub fn create(state_dir: &std::path::Path) -> windows::core::Result<HWND> {
         )?
     };
     let scale = primary_scale();
+    let (icon, max_scale) = settings.dock_sizes();
     DOCK.with(|d| {
         *d.borrow_mut() = Some(Dock {
             canvas,
             icons: Icons::default(),
             scale,
             monitor: scene::primary_rect(),
-            m: metrics(ICON, CORNER),
+            edge: settings.dock_edge,
+            icon,
+            max_scale,
+            m: metrics(icon, CORNER * icon / BASE_ICON),
             pins_path,
             pins,
             windows: Vec::new(),
@@ -696,6 +759,23 @@ pub fn create(state_dir: &std::path::Path) -> windows::core::Result<HWND> {
     refresh_items(hwnd);
     with_dock(|d| set_interval(hwnd, d, SLOW_MS));
     Ok(hwnd)
+}
+
+/// New dock settings from the Settings window: re-laid out at once, parked until the next reveal.
+pub fn apply_settings(s: &Settings) {
+    let (icon, max_scale) = s.dock_sizes();
+    let hwnd = HWND(NOTIFY.load(Ordering::Relaxed) as *mut _);
+    with_dock(|d| {
+        if (d.edge, d.icon, d.max_scale) == (s.dock_edge, icon, max_scale) {
+            return;
+        }
+        (d.edge, d.icon, d.max_scale) = (s.dock_edge, icon, max_scale);
+        d.m = metrics(icon, CORNER * icon / BASE_ICON);
+        d.icons.clear();
+        d.scales.iter_mut().for_each(|v| *v = 1.0);
+        (d.shown, d.slide, d.want_shown, d.left_at, d.label_item) = (0.0, None, false, None, None);
+        render(hwnd, d);
+    });
 }
 
 /// Closes the dock (before the process exits).

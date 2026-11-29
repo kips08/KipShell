@@ -251,9 +251,10 @@ fn draw_cards(w: &mut Win, rows: &[Row], rects: &[Rect], fade: f32) {
     }
 }
 
-fn label(w: &mut Win, title: &str, sub: Option<&str>, r: Rect, alpha: f32) {
+/// A row's title (and subtitle), clipped before `right` where the row's control starts.
+fn label(w: &mut Win, title: &str, sub: Option<&str>, r: Rect, right: f32, alpha: f32) {
     let s = w.scale;
-    let (l, right) = (r.0 + 14.0, r.2 - 120.0);
+    let (l, right) = (r.0 + 14.0, right - 10.0);
     match sub {
         Some(sub) => {
             let mid = (r.1 + r.3) / 2.0;
@@ -268,7 +269,8 @@ fn draw_row(w: &mut Win, row: &Row, r: Rect, fade: f32, now: Instant) {
     let s = w.scale;
     match row {
         Row::Switch(sw, title, sub) => {
-            label(w, title, Some(sub), r, fade);
+            let t = form::switch_rect(r);
+            label(w, title, Some(sub), r, t.0, fade);
             let k = knob(w, *sw, now);
             let t = form::switch_rect(r);
             let h = t.3 - t.1;
@@ -279,22 +281,24 @@ fn draw_row(w: &mut Win, row: &Row, r: Rect, fade: f32, now: Instant) {
             let hover = w.hovers.lit(Hit::Switch(*sw), now).min(1.0);
             w.canvas.circle((cx * s, (t.1 + h / 2.0) * s), (h / 2.0 - 2.0 - 0.5 * hover) * s, WHITE, fade);
         }
-        Row::Appearance => {
-            label(w, "Tampilan", Some("Bar, popover dan dock"), r, fade);
-            let (solid, glass) = form::segment_rects(r);
-            let all = (solid.0, solid.1, glass.2, glass.3);
-            w.canvas.rounded(px(s, all), 7.0 * s, WHITE, 0.08 * fade, None);
-            for (rect, is_glass, text) in [(solid, false, "Solid"), (glass, true, "Kaca blur")] {
+        Row::Choice(c) => {
+            let (title, sub) = c.title();
+            let opts = form::choice_rects(r, c.options().len());
+            label(w, title, Some(sub), r, opts[0].0, fade);
+            let (first, last) = (opts[0], opts[opts.len() - 1]);
+            w.canvas.rounded(px(s, (first.0, first.1, last.2, last.3)), 7.0 * s, WHITE, 0.08 * fade, None);
+            let picked = c.selected(&w.settings);
+            for (i, (rect, text)) in opts.iter().zip(c.options()).enumerate() {
                 let inner = (rect.0 + 2.0, rect.1 + 2.0, rect.2 - 2.0, rect.3 - 2.0);
-                if w.settings.glass == is_glass {
+                if picked == Some(i) {
                     w.canvas.rounded(px(s, inner), 5.0 * s, WHITE, 0.22 * fade, None);
                 } else {
-                    let a = lit_alpha(w.hovers.lit(Hit::Appearance(is_glass), now));
+                    let a = lit_alpha(w.hovers.lit(Hit::Choice(*c, i), now));
                     if a > 0.001 {
                         w.canvas.rounded(px(s, inner), 5.0 * s, WHITE, a * 0.5 * fade, None);
                     }
                 }
-                w.canvas.centered(text, Font::Value, px(s, rect), WHITE, 0.95 * fade);
+                w.canvas.centered(text, Font::Value, px(s, *rect), WHITE, 0.95 * fade);
             }
         }
         Row::Heading(text) => {
@@ -304,8 +308,8 @@ fn draw_row(w: &mut Win, row: &Row, r: Rect, fade: f32, now: Instant) {
         Row::Item(i, id, off) => {
             let a = if *off { 0.45 } else { 1.0 };
             let name = if *off { format!("{} (mati)", id.label()) } else { id.label().to_string() };
-            label(w, &name, None, r, fade * a);
             let (up, down) = form::move_rects(r);
+            label(w, &name, None, r, up.0, fade * a);
             let count = form::order(&w.settings).len();
             for (rect, hit, glyph, usable) in [(up, Hit::Up(*i), "\u{E70E}", *i > 0), (down, Hit::Down(*i), "\u{E70D}", *i + 1 < count)] {
                 if usable {
@@ -319,8 +323,8 @@ fn draw_row(w: &mut Win, row: &Row, r: Rect, fade: f32, now: Instant) {
             }
         }
         Row::City => {
-            label(w, "Kota", Some("Untuk prakiraan cuaca"), r, fade);
             let f = form::field_rect(r);
+            label(w, "Kota", Some("Untuk prakiraan cuaca"), r, f.0, fade);
             let focused = w.editing.is_some();
             let border = if focused { Some((ACCENT, 1.0 * fade)) } else { Some((WHITE, 0.12 * fade)) };
             w.canvas.rounded(px(s, f), 6.0 * s, WHITE, 0.07 * fade, border);

@@ -621,6 +621,7 @@ pub(crate) fn apply_settings(s: &Settings) {
             old.stop();
         }
     }
+    dock_window::apply_settings(s);
     check(hwnd);
     redraw(hwnd);
 }
@@ -1151,7 +1152,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     let _ = scene::watch_foreground(hwnd, MSG_FOREGROUND);
     tick_clock(hwnd);
     check(hwnd);
-    let dock = dock_window::create(&state_dir).ok();
+    let dock = dock_window::create(&state_dir, &settings).ok();
     // Unit tests must not take over the user's tray (apps would re-add every icon).
     let tray = if cfg!(test) {
         None
