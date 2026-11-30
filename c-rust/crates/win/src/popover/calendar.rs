@@ -63,6 +63,9 @@ const AGENDA_HEAD: f32 = INSET + 22.0;
 const CHECK_RING: f32 = 8.0;
 const CHECK_W: f32 = 32.0;
 const TIME_W: f32 = 44.0;
+/// The tallest the panel gets: agenda rows give way first, then notification cards.
+/// shortcut: the owner's 1080p at 125% (864 DIP less the bar and its gap), upgrade by giving pages the work area.
+const MAX_H: f32 = 824.0;
 
 fn notices(v: &Snapshot) -> &[Notice] {
     v.notices.as_deref().unwrap_or(&[])
@@ -70,10 +73,25 @@ fn notices(v: &Snapshot) -> &[Notice] {
 
 /// The notification section's height (0 when there are none) — everything below moves down by it.
 fn section_height(v: &Snapshot) -> f32 {
-    match notices(v).len().min(MAX_CARDS) {
-        0 => 0.0,
-        n => SECTION_H + CARD_GAP + n as f32 * (CARD_H + CARD_GAP) + 4.0,
-    }
+    cards_height(cards_shown(notices(v).len()))
+}
+fn cards_height(n: usize) -> f32 {
+    if n == 0 { 0.0 } else { SECTION_H + CARD_GAP + n as f32 * (CARD_H + CARD_GAP) + 4.0 }
+}
+fn agenda_height(rows: usize) -> f32 {
+    AGENDA_HEAD + rows.max(1) as f32 * ROW + 6.0
+}
+/// The panel's height with the notification section at `dy` and `rows` agenda rows.
+fn panel_height(dy: f32, rows: usize) -> f32 {
+    weather_widget(dy + agenda_height(rows) + GAP).3 + EDGE
+}
+/// Notification cards that fit under `MAX_H` beside a one-row agenda.
+fn cards_shown(n: usize) -> usize {
+    (0..=n.min(MAX_CARDS)).rev().find(|&c| panel_height(cards_height(c), 1) <= MAX_H).unwrap_or(0)
+}
+/// Agenda rows that fit under `MAX_H` below a notification section of `dy`.
+fn rows_shown(dy: f32) -> usize {
+    (1..=AGENDA_ROWS).rev().find(|&k| panel_height(dy, k) <= MAX_H).unwrap_or(1)
 }
 fn clear_link() -> Rect {
     (WIDTH - EDGE - 96.0, BODY_TOP, WIDTH - EDGE, BODY_TOP + SECTION_H)
@@ -119,7 +137,7 @@ fn day_cell(i: usize, dy: f32) -> Rect {
 /// The agenda module under the month, for `n` to-dos (one row at least, for the empty line).
 fn agenda_card(dy: f32, n: usize) -> Rect {
     let top = month_card(dy).3 + GAP;
-    (EDGE, top, WIDTH - EDGE, top + AGENDA_HEAD + n.clamp(1, AGENDA_ROWS) as f32 * ROW + 6.0)
+    (EDGE, top, WIDTH - EDGE, top + agenda_height(n.min(rows_shown(dy))))
 }
 fn agenda_row(dy: f32, i: usize) -> Rect {
     let a = agenda_card(dy, 1);
@@ -190,7 +208,7 @@ impl Calendar {
         self.selected = (self.month == (y, m)).then_some(d);
     }
 
-    /// All of the selected day's to-dos (the agenda shows `AGENDA_ROWS`).
+    /// All of the selected day's to-dos (the agenda shows `rows_shown`).
     fn agenda<'a>(&self, v: &'a Snapshot) -> Vec<&'a Task> {
         match (&v.board, self.selected) {
             (Some(b), Some(d)) => todo::on_day(b, self.month.0, self.month.1, d, crate::clock::local_offset()),
@@ -206,7 +224,7 @@ impl Calendar {
 
     fn spot_at(&self, v: &Snapshot, pt: (f32, f32)) -> Option<Spot> {
         let dy = section_height(v);
-        let shown = notices(v).len().min(MAX_CARDS);
+        let shown = cards_shown(notices(v).len());
         let mut spots = vec![(prev_button(dy), Spot::Prev), (next_button(dy), Spot::Next), (month_title(dy), Spot::Title)];
         if v.notices.is_none() {
             spots.push((BELL_BUTTON, Spot::Bell));
@@ -224,12 +242,12 @@ impl Calendar {
         for d in 1..=days_in_month(y, m) {
             spots.push((day_cell(lead + d as usize - 1, dy), Spot::Day(d)));
         }
-        let rows = self.agenda(v).len();
-        for i in 0..rows.min(AGENDA_ROWS) {
+        let (rows, fit) = (self.agenda(v).len(), rows_shown(dy));
+        for i in 0..rows.min(fit) {
             let r = agenda_row(dy, i);
             spots.push(((r.0, r.1, r.0 + CHECK_W, r.3), Spot::Check(i)));
         }
-        if rows > AGENDA_ROWS {
+        if rows > fit {
             spots.push((more_link(dy), Spot::More));
         }
         if v.media.is_some() {
@@ -258,13 +276,14 @@ impl Calendar {
             return;
         }
         let now = ui.now;
-        let title = if all.len() > MAX_CARDS { format!("Notifikasi · {}", all.len()) } else { "Notifikasi".to_owned() };
+        let shown = cards_shown(all.len());
+        let title = if all.len() > shown { format!("Notifikasi · {}", all.len()) } else { "Notifikasi".to_owned() };
         ui.label(&title, MONTH, (EDGE + 4.0, BODY_TOP, WIDTH - EDGE - 100.0, BODY_TOP + SECTION_H), false, 1.0);
         let link = clear_link();
         ui.hover_box(link, self.hovers.lit(Spot::Clear, now));
         ui.label("Hapus semua", CAPTION, (link.0, link.1, link.2 - 8.0, link.3), true, 0.75);
         let unix = unix_now();
-        for (i, n) in all.iter().take(MAX_CARDS).enumerate() {
+        for (i, n) in all.iter().take(shown).enumerate() {
             let r = card(i);
             let lit = self.hovers.lit(Spot::Card(i), now).max(self.hovers.lit(Spot::Close(i), now)).min(1.0);
             ui.module(r, MODULE_RADIUS, lit);
@@ -357,13 +376,14 @@ impl Calendar {
             ui.label(empty, BODY, message, false, 0.55);
             return;
         }
-        if tasks.len() > AGENDA_ROWS {
+        let fit = rows_shown(dy);
+        if tasks.len() > fit {
             let link = more_link(dy);
             ui.hover_box(link, self.hovers.lit(Spot::More, now));
-            ui.label(&format!("+{} lainnya", tasks.len() - AGENDA_ROWS), CAPTION, (link.0, link.1, link.2 - 8.0, link.3), true, 0.75);
+            ui.label(&format!("+{} lainnya", tasks.len() - fit), CAPTION, (link.0, link.1, link.2 - 8.0, link.3), true, 0.75);
         }
         let (unix, offset, s) = (unix_now(), crate::clock::local_offset(), ui.scale);
-        for (i, t) in tasks.iter().take(AGENDA_ROWS).enumerate() {
+        for (i, t) in tasks.iter().take(fit).enumerate() {
             let r = agenda_row(dy, i);
             // The check circle, drawn as on the to-do page.
             let (cx, cy) = (r.0 + 8.0 + CHECK_RING, (r.1 + r.3) / 2.0);
@@ -494,12 +514,21 @@ impl Page for Calendar {
             Some(Spot::Day(d)) => self.selected = Some(d),
             Some(Spot::Check(i)) => {
                 if let Some(t) = self.agenda(v).get(i) {
-                    self.ticked.push(t.id.clone());
-                    (self.send)(Command::Todo(Edit::SetDone { id: t.id.clone(), done: true }));
+                    // A second click undoes the tick.
+                    let done = !self.ticked.contains(&t.id);
+                    if done {
+                        self.ticked.push(t.id.clone());
+                    } else {
+                        self.ticked.retain(|id| *id != t.id);
+                    }
+                    (self.send)(Command::Todo(Edit::SetDone { id: t.id.clone(), done }));
                 }
             }
-            // shortcut: the window has no per-day view, so it opens on its last view; add one if wanted.
-            Some(Spot::More) => return Action::OpenTodo(None),
+            // The window opens on the first to-do the agenda had no room for.
+            Some(Spot::More) => {
+                let first_hidden = self.agenda(v).get(rows_shown(section_height(v))).map(|t| t.id.clone());
+                return Action::OpenTodo(first_hidden);
+            }
             Some(Spot::Media) => {
                 if let Some(m) = &v.media {
                     return Action::Activate(m.aumid.clone());
@@ -524,8 +553,102 @@ impl Page for Calendar {
         hover || !self.slide.0.done(now)
     }
 
+    fn snapshot(&mut self, v: &Snapshot) -> bool {
+        // A tick stays drawn until the board shows the task done (or gone), so a reopened one draws open.
+        let undone = |id: &str| v.board.as_ref().is_some_and(|b| b.tasks.iter().any(|t| t.id == id && t.done_at.is_none()));
+        self.ticked.retain(|id| undone(id));
+        true
+    }
+
     /// Redraws every 30 s so "5 mnt lalu", the date and today's circle stay current.
     fn live_ms(&self, _v: &Snapshot) -> Option<u32> {
         Some(30_000)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::Arc;
+
+    thread_local! {
+        static SENT: RefCell<Vec<Command>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn capture(c: Command) {
+        SENT.with(|s| s.borrow_mut().push(c));
+    }
+
+    fn sent() -> Vec<Command> {
+        SENT.with(|s| s.borrow_mut().drain(..).collect())
+    }
+
+    /// `n` to-dos due today at 12:00 + i minutes, and `notes` notifications.
+    fn snap(n: usize, notes: usize, done: bool) -> Snapshot {
+        let (y, m, d) = crate::clock::today();
+        let noon = todo::from_local((y, m, d, 12, 0), crate::clock::local_offset());
+        let tasks = (0..n)
+            .map(|i| Task {
+                id: format!("t{i}"),
+                group: crate::store::TUGAS.into(),
+                parent: None,
+                title: "Contoh".into(),
+                description: String::new(),
+                due: Some(noon + i as i64 * 60),
+                priority: todo::Priority::None,
+                done_at: done.then_some(1),
+                created_at: 1,
+                updated_at: 1,
+                deleted_at: None,
+            })
+            .collect();
+        let notice = |i| Notice { id: i, app: String::new(), aumid: String::new(), title: String::new(), body: String::new(), time: 0 };
+        Snapshot { board: Some(Arc::new(todo::Board { tasks, ..Default::default() })), notices: Some((0..notes as u32).map(notice).collect()), ..Snapshot::default() }
+    }
+
+    fn click(c: &mut Calendar, v: &Snapshot, r: Rect) -> Action {
+        let pt = (r.0 + 4.0, (r.1 + r.3) / 2.0);
+        c.down(pt, v, Instant::now());
+        c.up(pt, v, Instant::now())
+    }
+
+    #[test]
+    fn the_panel_never_outgrows_the_screen() {
+        for notes in 0..=6 {
+            for n in 0..=8 {
+                let v = snap(n, notes, false);
+                let h = Calendar::new(capture).height(&v);
+                assert!(h <= MAX_H, "{notes} notices, {n} to-dos: {h}");
+            }
+        }
+        // Agenda rows give way first, then cards.
+        assert_eq!(rows_shown(section_height(&snap(0, 1, false))), AGENDA_ROWS);
+        assert_eq!(rows_shown(section_height(&snap(0, 2, false))), 3);
+        assert_eq!(cards_shown(4), 2);
+    }
+
+    #[test]
+    fn a_ticked_row_untick_undoes_and_the_board_clears_it() {
+        let mut c = Calendar::new(capture);
+        let v = snap(1, 0, false);
+        sent();
+        let r = agenda_row(0.0, 0);
+        click(&mut c, &v, r);
+        click(&mut c, &v, r);
+        let s = sent();
+        assert!(matches!(&s[..], [Command::Todo(Edit::SetDone { done: true, .. }), Command::Todo(Edit::SetDone { done: false, .. })]));
+        assert!(c.ticked.is_empty());
+        click(&mut c, &v, r);
+        c.snapshot(&snap(1, 0, true));
+        assert!(c.ticked.is_empty(), "done on the board: reopened later, it draws unticked");
+    }
+
+    #[test]
+    fn more_focuses_the_first_hidden_to_do() {
+        let mut c = Calendar::new(capture);
+        let v = snap(AGENDA_ROWS + 2, 0, false);
+        let a = click(&mut c, &v, more_link(0.0));
+        assert!(matches!(a, Action::OpenTodo(Some(ref id)) if id == "t4"), "{:?}", matches!(a, Action::OpenTodo(None)));
     }
 }
