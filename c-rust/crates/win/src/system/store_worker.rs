@@ -48,7 +48,8 @@ fn remind(board: &Board, reminder: &str, now: i64) {
 pub fn wait_for_store(limit: Duration) {
     let end = Instant::now() + limit;
     while Instant::now() < end {
-        if TURN.try_lock().is_ok() {
+        // A poisoned TURN (the store thread panicked) is free too.
+        if !matches!(TURN.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -102,6 +103,10 @@ pub(super) fn run(shared: &Shared, rx: &Receiver<Edit>) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
+    }
+    // Edits queued when the stop came (the window's last save at exit) are still applied.
+    for e in rx.try_iter() {
+        changed |= store.apply(&e, now()).is_ok();
     }
     // Edits since the last hourly copy are kept on the way out (exit or a settings restart).
     store.backup(now(), changed);
