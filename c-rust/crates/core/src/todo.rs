@@ -133,6 +133,8 @@ pub const OFFSET_CHOICES: [i64; 6] = [0, 5, 15, 30, 60, 1440];
 pub const PURGE_SECS: i64 = 30 * 86_400;
 pub const MISSED_WINDOW_SECS: i64 = 86_400;
 pub const MAX_CATCH_UP: usize = 3;
+/// A reminder this late still counts as on time (the store worker wakes at least every 30 s).
+pub const ON_TIME_SECS: i64 = 60;
 pub const POPUP_ROWS: usize = 8;
 pub const TITLE_MAX: usize = 300;
 
@@ -248,14 +250,19 @@ fn armed(b: &Board) -> impl Iterator<Item = (i64, &Reminder)> {
     })
 }
 
-/// Reminders whose time has come: the latest `MAX_CATCH_UP` of the last day fire, the rest are
+/// Reminders whose time has come: those on time (within `ON_TIME_SECS`) always fire; of the late
+/// ones (KipShell was off or asleep) the latest `MAX_CATCH_UP` of the last day fire, the rest are
 /// missed (marked fired without a toast).
 pub fn due_reminders(b: &Board, now: i64) -> Due {
     let mut ready: Vec<(i64, &Reminder)> = armed(b).filter(|(at, _)| *at <= now).collect();
     ready.sort_by_key(|(at, _)| Reverse(*at));
     let mut due = Due { fire: Vec::new(), missed: Vec::new() };
+    let mut late = 0;
     for (at, r) in ready {
-        if now - at < MISSED_WINDOW_SECS && due.fire.len() < MAX_CATCH_UP {
+        if now - at < ON_TIME_SECS {
+            due.fire.push(r.id.clone());
+        } else if now - at < MISSED_WINDOW_SECS && late < MAX_CATCH_UP {
+            late += 1;
             due.fire.push(r.id.clone());
         } else {
             due.missed.push(r.id.clone());
@@ -570,6 +577,15 @@ mod tests {
         b.tasks.push(task("old", Some(NOW - 48 * H)));
         b.reminders.push(reminder("rold", "old", 0));
         assert!(due_reminders(&b, NOW).missed.contains(&"rold".to_owned()));
+    }
+
+    #[test]
+    fn reminders_due_now_all_fire() {
+        let mut b = reminder_board(4, 0);
+        b.tasks.iter_mut().for_each(|t| t.due = Some(NOW));
+        let due = due_reminders(&b, NOW + 1);
+        assert_eq!(due.fire.len(), 4);
+        assert!(due.missed.is_empty());
     }
 
     #[test]

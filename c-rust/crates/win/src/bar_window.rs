@@ -34,9 +34,9 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
+    AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
     IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW, SetTimer, TranslateMessage, MSG,
-    SMTO_ABORTIFHUNG, WM_COPYDATA,
+    ASFW_ANY, SMTO_ABORTIFHUNG, WM_COPYDATA,
     MSGFLT_ALLOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, MA_NOACTIVATE,
@@ -618,9 +618,11 @@ pub fn forward_link(link: &str) {
     let wide: Vec<u16> = link.encode_utf16().collect();
     let cds = COPYDATASTRUCT { dwData: COPYDATA_LINK, cbData: (wide.len() * 2) as u32, lpData: wide.as_ptr() as *mut _ };
     // SAFETY: finds the bar by its class, then sends it a COPYDATASTRUCT pointing at a local
-    // buffer that outlives the (synchronous) send.
+    // buffer that outlives the (synchronous) send. The toast click gave this process the right to
+    // take the foreground; it is passed on so the bar can bring the Notes window to the front.
     unsafe {
         let Ok(bar) = FindWindowW(w!("KipShellBar"), PCWSTR::null()) else { return };
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
         SendMessageTimeoutW(bar, WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, 5000, None);
     }
 }

@@ -187,6 +187,8 @@ thread_local! {
     static CTL: Cell<Option<Ctl>> = const { Cell::new(None) };
     /// The newest board, kept while the window is closed so it opens with data.
     static BOARD: RefCell<Arc<Board>> = RefCell::new(Arc::default());
+    /// A board has come from the store; until then nothing can be saved, so nothing can be made.
+    static LOADED: Cell<bool> = const { Cell::new(false) };
     /// Set while we change a control's text ourselves (its EN_CHANGE is not typing).
     static QUIET: Cell<bool> = const { Cell::new(false) };
 }
@@ -519,14 +521,16 @@ pub fn snapshot(board: &Arc<Board>) {
         return;
     }
     BOARD.with(|b| *b.borrow_mut() = board.clone());
+    LOADED.with(|l| l.set(true));
     let gone = with(|w| {
         w.board = board.clone();
-        let Some(d) = &w.draft else { return false };
+        let Some(d) = &mut w.draft else { return false };
         let here = match &d.item {
             Item::Task(id) => w.board.tasks.iter().any(|t| t.id == *id),
             Item::Note(id) => w.board.notes.iter().any(|n| n.id == *id),
         };
         if here {
+            follow_group(d, &w.board);
             w.pending = false;
         }
         !here && !w.pending
@@ -539,6 +543,21 @@ pub fn snapshot(board: &Arc<Board>) {
             invalidate();
         }
         None => {}
+    }
+}
+
+/// The draft's group was deleted (its items moved to a builtin group): take the item's group from
+/// the board, or the next save would put it back into the deleted one.
+fn follow_group(d: &mut Draft, b: &Board) {
+    if b.groups.iter().any(|g| g.id == d.group) {
+        return;
+    }
+    let group = match &d.item {
+        Item::Task(id) => b.tasks.iter().find(|t| t.id == *id).map(|t| &t.group),
+        Item::Note(id) => b.notes.iter().find(|n| n.id == *id).map(|n| &n.group),
+    };
+    if let Some(g) = group {
+        d.group = g.clone();
     }
 }
 
@@ -1085,7 +1104,8 @@ fn draw_detail(w: &mut Win, width: f32, height: f32, now: i64) {
     let x0 = list_end(width) + PAD;
     let right = width - PAD;
     let Some(draft) = w.draft.clone() else {
-        w.canvas.centered("Pilih atau buat item", ROW_FONT, px(s, (list_end(width), height / 2.0 - 15.0, width, height / 2.0 + 15.0)), TEXT, 0.4);
+        let text = if LOADED.with(Cell::get) { "Pilih atau buat item" } else { "Notes & To-do belum siap" };
+        w.canvas.centered(text, ROW_FONT, px(s, (list_end(width), height / 2.0 - 15.0, width, height / 2.0 + 15.0)), TEXT, 0.4);
         return;
     };
     if d.mode != Mode::Deleted {
@@ -1168,6 +1188,9 @@ fn draw_detail(w: &mut Win, width: f32, height: f32, now: i64) {
 // ---- Acting on clicks and keys ----
 
 fn new_item() {
+    if !LOADED.with(Cell::get) {
+        return;
+    }
     let Some(id) = crate::popover::todo::new_id() else { return };
     let Some((draft, edit)) = with(|w| match &w.side {
         Side::Tasks(view) => {
@@ -1395,6 +1418,7 @@ fn click(hwnd: HWND, spot: Spot) {
                 select(None);
             }
         }
+        Spot::NewGroup if !LOADED.with(Cell::get) => {}
         Spot::NewGroup => {
             let kind = with(|w| if matches!(w.side, Side::Notes(_)) { Kind::Note } else { Kind::Task }).unwrap_or(Kind::Task);
             start_naming(Naming::New { kind, parent: None }, (0.0, 0.0, 0.0, 0.0));
@@ -1732,5 +1756,19 @@ mod tests {
         // Scrolled to the end, the body's bottom is in the window.
         let end = det.bottom + 20.0 - height;
         assert!((detail(&b, Some(&d), width, height, end).body.3 - (height - 20.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn draft_of_a_deleted_group_follows_the_board() {
+        let mut b = board();
+        let mut d = Draft { item: Item::Task("a".into()), due: None, priority: Priority::None, group: "{kantor}".into(), pinned: false };
+        // "Kantor" was deleted: the store moved the task to Tugas and the group is gone.
+        follow_group(&mut d, &b);
+        assert_eq!(d.group, TUGAS);
+        // A live group chosen since the last save is kept.
+        b.groups.push(Group { id: "{rumah}".into(), kind: Kind::Task, parent: None, name: "Rumah".into(), sort: 1, builtin: false });
+        d.group = "{rumah}".into();
+        follow_group(&mut d, &b);
+        assert_eq!(d.group, "{rumah}");
     }
 }

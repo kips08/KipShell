@@ -57,27 +57,29 @@ impl Store {
     pub fn open(dir: &Path, now: i64) -> rusqlite::Result<(Store, Opened)> {
         let _ = std::fs::create_dir_all(dir);
         let path = dir.join("data.db");
-        let mut opened = Opened::Fresh;
-        let store = if !path.exists() {
-            Store::connect(dir, &path)?
-        } else if let Ok(s) = Store::connect(dir, &path) {
-            opened = Opened::Existing;
-            s
-        } else {
-            let bad = dir.join(format!("data.corrupt-{now}.db"));
-            std::fs::rename(&path, &bad).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            // The WAL belongs to the damaged file; it goes with it so its pages can still be read.
-            let _ = std::fs::rename(dir.join("data.db-wal"), dir.join(format!("data.corrupt-{now}.db-wal")));
-            let _ = std::fs::remove_file(dir.join("data.db-shm"));
-            let s = Store::connect(dir, &path)?;
-            s.copy_from(&bad);
-            for b in backups(&dir.join("backup")) {
-                if s.copy_from(&b) {
-                    break;
-                }
+        let had = path.exists();
+        let mut opened = Opened::Existing;
+        let store = match Store::connect(dir, &path) {
+            Ok(s) if had => s,
+            Ok(s) => {
+                // No data.db, but a damaged copy or a backup may still hold the rows.
+                let damaged = backups(dir).into_iter().find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("data.corrupt-")));
+                opened = if s.recover(damaged.as_deref()) { Opened::Recovered } else { Opened::Fresh };
+                s
             }
-            opened = Opened::Recovered;
-            s
+            // Only a damaged file is set aside; disk full, locked or read-only is returned as is.
+            Err(rusqlite::Error::SqliteFailure(e, _)) if had && matches!(e.code, rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase) => {
+                let bad = dir.join(format!("data.corrupt-{now}.db"));
+                std::fs::rename(&path, &bad).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+                // The WAL belongs to the damaged file; it goes with it so its pages can still be read.
+                let _ = std::fs::rename(dir.join("data.db-wal"), dir.join(format!("data.corrupt-{now}.db-wal")));
+                let _ = std::fs::remove_file(dir.join("data.db-shm"));
+                let s = Store::connect(dir, &path)?;
+                s.recover(Some(&bad));
+                opened = Opened::Recovered;
+                s
+            }
+            Err(e) => return Err(e),
         };
         // After recovery, so a renamed builtin group keeps its name.
         let sql = "INSERT OR IGNORE INTO groups(id, kind, name, sort, builtin, created_at, updated_at) VALUES (?1, ?2, ?3, 0, 1, ?4, ?4)";
@@ -97,6 +99,21 @@ impl Store {
         conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
         conn.execute_batch(SCHEMA)?;
         Ok(Store { conn, dir: dir.to_path_buf() })
+    }
+
+    /// Copies the rows of `damaged`, then of the newest backup that reads whole. True when there was
+    /// anything to copy from.
+    fn recover(&self, damaged: Option<&Path>) -> bool {
+        if let Some(d) = damaged {
+            self.copy_from(d);
+        }
+        let saved = backups(&self.dir.join("backup"));
+        for b in &saved {
+            if self.copy_from(b) {
+                break;
+            }
+        }
+        damaged.is_some() || !saved.is_empty()
     }
 
     /// Adds the rows of `src` whose id is missing here. A table that cannot be read is skipped,
@@ -204,7 +221,7 @@ impl Store {
                 let old: Option<Option<i64>> = tx.query_row("SELECT due_at FROM tasks WHERE id = ?1", [id], |r| r.get(0)).optional()?;
                 if let Some(old) = old {
                     let sql = "UPDATE tasks SET title = ?2, description = ?3, due_at = ?4, priority = ?5, group_id = ?6, updated_at = ?7 WHERE id = ?1";
-                    tx.execute(sql, params![id, title(t), body(description), due, *priority as i64, group, now])?;
+                    tx.execute(sql, params![id, title(t), body(description), due, *priority as i64, live_group(&tx, group, TUGAS)?, now])?;
                     // Only a moved deadline rearms: editing the title must not undo a snooze.
                     if let Some(new_due) = due.filter(|d| Some(*d) != old) {
                         let mut rs = all(&tx, &format!("{REMINDERS} WHERE task_id = ?1"), [id], reminder)?;
@@ -239,7 +256,7 @@ impl Store {
             }
             Edit::UpdateNote { id, title: t, body: b, pinned, group } => {
                 let sql = "UPDATE notes SET title = ?2, body_md = ?3, pinned = ?4, group_id = ?5, updated_at = ?6 WHERE id = ?1";
-                tx.execute(sql, params![id, title(t), body(b), pinned, group, now])?;
+                tx.execute(sql, params![id, title(t), body(b), pinned, live_group(&tx, group, CATATAN)?, now])?;
             }
             Edit::Delete { id } => {
                 tx.execute("UPDATE notes SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL", params![id, now])?;
@@ -309,6 +326,12 @@ fn all<T>(c: &Connection, sql: &str, p: impl Params, f: impl FnMut(&Row) -> rusq
     let mut st = c.prepare(sql)?;
     let v = st.query_map(p, f)?.collect();
     v
+}
+
+/// `group` when it is live, else `home`: a window draft can still name a group deleted meanwhile.
+fn live_group(tx: &Transaction, group: &str, home: &str) -> rusqlite::Result<String> {
+    let live = tx.query_row("SELECT id FROM groups WHERE id = ?1 AND deleted_at IS NULL", [group], |r| r.get(0)).optional()?;
+    Ok(live.unwrap_or_else(|| home.to_owned()))
 }
 
 fn reminder(r: &Row) -> rusqlite::Result<Reminder> {
@@ -502,6 +525,28 @@ mod tests {
     }
 
     #[test]
+    fn saving_into_a_deleted_group_lands_in_builtin() {
+        let d = dir("stale-group");
+        let (mut s, _) = Store::open(&d, NOW).unwrap();
+        let (t, c) = (tugas(&s), catatan(&s));
+        s.apply(&Edit::AddGroup { id: id(10), kind: Kind::Task, parent: None, name: "Kantor".into() }, NOW).unwrap();
+        s.apply(&Edit::AddGroup { id: id(11), kind: Kind::Note, parent: None, name: "Ide".into() }, NOW).unwrap();
+        add_task(&mut s, 1, &id(10), None, None);
+        s.apply(&Edit::AddNote { id: id(2), group: id(11), title: "n".into(), body: String::new() }, NOW).unwrap();
+        s.apply(&Edit::DeleteGroup { id: id(10) }, NOW).unwrap();
+        s.apply(&Edit::DeleteGroup { id: id(11) }, NOW).unwrap();
+        // A window draft still holding the old group saves.
+        let e = Edit::UpdateTask { id: id(1), title: "t1".into(), description: String::new(), due: None, priority: Default::default(), group: id(10) };
+        s.apply(&e, NOW).unwrap();
+        s.apply(&Edit::UpdateNote { id: id(2), title: "n".into(), body: String::new(), pinned: false, group: id(11) }, NOW).unwrap();
+        let b = s.load().unwrap();
+        assert_eq!(b.tasks[0].group, t);
+        assert_eq!(b.notes[0].group, c);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn builtin_group_cannot_be_deleted() {
         let d = dir("builtin");
         let (mut s, _) = Store::open(&d, NOW).unwrap();
@@ -557,6 +602,36 @@ mod tests {
         s.backup(NOW + 40 * 3600, false);
         let hourly = std::fs::read_dir(d.join("backup")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("hourly-2026113019")).count();
         assert_eq!(hourly, 0);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unopenable_data_db_is_not_treated_as_corrupt() {
+        let d = dir("cantopen");
+        // A directory named data.db: SQLite cannot open it, but nothing in it is damaged.
+        std::fs::create_dir_all(d.join("data.db")).unwrap();
+        assert!(Store::open(&d, NOW).is_err());
+        assert!(d.join("data.db").is_dir());
+        assert!(!std::fs::read_dir(&d).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("data.corrupt-")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn missing_data_db_is_recovered_from_backup() {
+        let d = dir("missing");
+        {
+            let (mut s, _) = Store::open(&d, NOW).unwrap();
+            let g = catatan(&s);
+            s.apply(&Edit::AddNote { id: id(1), group: g, title: "Penting".into(), body: "isi".into() }, NOW).unwrap();
+            s.backup(NOW, true);
+        }
+        for f in ["data.db", "data.db-wal", "data.db-shm"] {
+            let _ = std::fs::remove_file(d.join(f));
+        }
+        let (s, opened) = Store::open(&d, NOW + 60).unwrap();
+        assert!(matches!(opened, Opened::Recovered));
+        assert_eq!(s.load().unwrap().notes.len(), 1);
         drop(s);
         let _ = std::fs::remove_dir_all(&d);
     }

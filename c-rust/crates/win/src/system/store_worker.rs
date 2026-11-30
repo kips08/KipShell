@@ -67,6 +67,8 @@ pub(super) fn run(shared: &Shared, rx: &Receiver<Edit>) {
     let _ = store.purge(now());
     let mut board = Arc::new(Board::default());
     publish(shared, &store, &mut board);
+    // Today's daily copy at once, so even a short session leaves something to recover from.
+    store.backup(now(), false);
     let (mut changed, mut next_backup) = (false, Instant::now() + BACKUP_EVERY);
     while !shared.stopped() {
         let t = now();
@@ -98,7 +100,9 @@ pub(super) fn run(shared: &Shared, rx: &Receiver<Edit>) {
                 publish(shared, &store, &mut board);
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
+    // Edits since the last hourly copy are kept on the way out (exit or a settings restart).
+    store.backup(now(), changed);
 }
