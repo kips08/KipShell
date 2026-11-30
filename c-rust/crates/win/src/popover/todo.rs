@@ -19,7 +19,7 @@ const INPUT: f32 = 32.0;
 const HEADER: f32 = 24.0;
 const ROW: f32 = 30.0;
 const MESSAGE: f32 = 40.0;
-/// Shown while `data.db` cannot be opened and the store keeps trying.
+/// Shown while `data.db` cannot be opened and the store keeps trying (the Notes window; the popover splits it in two lines).
 pub const STORE_ERROR: &str = "Data catatan belum bisa dibuka — mencoba lagi…";
 const LINK: f32 = 30.0;
 const GAP: f32 = 6.0;
@@ -265,12 +265,16 @@ impl Page for Todo {
             }
         }
         if let Some(m) = l.message {
-            let text = match (rows.is_some(), v.store_error) {
-                (true, _) => "Tidak ada to-do hari ini",
-                (false, true) => STORE_ERROR,
-                (false, false) => "Notes & To-do belum siap",
-            };
-            ui.centered(text, Font::Value, m, WHITE, 0.55);
+            match (rows.is_some(), v.store_error) {
+                (true, _) => ui.centered("Tidak ada to-do hari ini", Font::Value, m, WHITE, 0.55),
+                // Two lines: the full sentence does not fit 320 DIP, and "mencoba lagi" must show.
+                (false, true) => {
+                    let mid = (m.1 + m.3) / 2.0;
+                    ui.centered("Data catatan belum bisa dibuka", Font::Value, (m.0, m.1, m.2, mid), WHITE, 0.55);
+                    ui.centered("Mencoba lagi…", Font::Value, (m.0, mid, m.2, m.3), WHITE, 0.4);
+                }
+                (false, false) => ui.centered("Notes & To-do belum siap", Font::Value, m, WHITE, 0.55),
+            }
         }
         ui.link(l.open, "Buka Notes & To-do", self.hovers.lit(Spot::Open, ui.now));
     }

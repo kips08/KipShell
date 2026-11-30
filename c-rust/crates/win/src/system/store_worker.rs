@@ -9,6 +9,7 @@ use island_core::restart_policy;
 use island_core::todo::{self, Board, Edit};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -84,7 +85,9 @@ pub(super) fn run(shared: &Shared, rx: &Receiver<Edit>, dir: &Path) {
     // Edits stay queued in `rx` meanwhile and are applied once it opens.
     let Some((mut store, opened)) = open_retrying(dir, || shared.stopped(), restart_policy::open_backoff, |n| {
         shared.update(|s| s.store_error = true);
-        if n == 3 {
+        // Once per process: a settings change restarts this thread and n with it.
+        static TOASTED: AtomicBool = AtomicBool::new(false);
+        if n == 3 && !TOASTED.swap(true, Ordering::Relaxed) {
             let _ = toast::notice("Notes & To-do belum bisa dibuka", "KipShell akan terus mencoba. Tutup aplikasi yang mungkin mengunci data.db.");
         }
     }) else {
