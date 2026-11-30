@@ -86,6 +86,22 @@ pub struct Canvas {
     backdrop: Option<(u64, ID2D1Bitmap)>,
 }
 
+/// Room a panel's `shadow` takes around it, DIP: left and right, top, bottom.
+pub const SHADOW_MARGIN: (f32, f32, f32) = (24.0, 16.0, 36.0);
+
+/// `SHADOW_MARGIN` in whole px (side, top, bottom), so the panel stays on pixel edges.
+pub fn shadow_margin(scale: f32) -> (f32, f32, f32) {
+    ((SHADOW_MARGIN.0 * scale).round(), (SHADOW_MARGIN.1 * scale).round(), (SHADOW_MARGIN.2 * scale).round())
+}
+
+/// A point in a window with a shadow margin (px) as panel DIP, and whether it is on the panel
+/// (`panel` px wide and high); a point in the shadow is not.
+pub fn panel_point(pt: (f32, f32), scale: f32, panel: (f32, f32)) -> ((f32, f32), bool) {
+    let (side, top, _) = shadow_margin(scale);
+    let (x, y) = (pt.0 - side, pt.1 - top);
+    ((x / scale, y / scale), x >= 0.0 && y >= 0.0 && x < panel.0 && y < panel.1)
+}
+
 fn color(rgb: Rgb, alpha: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: rgb.0 as f32 / 255.0, g: rgb.1 as f32 / 255.0, b: rgb.2 as f32 / 255.0, a: alpha }
 }
@@ -388,6 +404,18 @@ impl Canvas {
         }
     }
 
+    /// A soft drop shadow under a panel at `rect` (px), without a blur bitmap: eight wider,
+    /// lower, fainter rounded rects that add up to ~0.3 black at the edge and fade out by ~28 DIP.
+    pub fn shadow(&mut self, rect: (f32, f32, f32, f32), radius: f32, alpha: f32) {
+        let s = self.scale;
+        for i in 1..=8 {
+            let t = i as f32;
+            let (grow, down) = (3.5 * t * s, t * s);
+            let r = (rect.0 - grow, rect.1 - grow + down, rect.2 + grow, rect.3 + grow + down);
+            self.rounded(r, radius + grow, Rgb(0, 0, 0), alpha * 0.075 * (1.0 - t / 9.0), None);
+        }
+    }
+
     /// The glass capture filling a rounded shape: capture pixel (i, j) lands at
     /// (dx + i * k, dy + j * k) window px, smoothly scaled up (that scaling is the blur).
     pub fn backdrop(&mut self, shot: &crate::glass::Shot, k: f32, dx: f32, dy: f32, rect: (f32, f32, f32, f32), radius: f32) {
@@ -516,7 +544,12 @@ impl Canvas {
 
     /// Scales what is drawn next by `k` around `center` (the press squish); `k` = 1 resets.
     pub fn scale_around(&mut self, center: (f32, f32), k: f32) {
-        let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: center.0 * (1.0 - k), M32: center.1 * (1.0 - k) };
+        self.scale_around_at(center, k, (0.0, 0.0));
+    }
+
+    /// `scale_around`, then moved by `offset` px (a panel drawn inside its shadow margin).
+    pub fn scale_around_at(&mut self, center: (f32, f32), k: f32, offset: (f32, f32)) {
+        let m = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: center.0 * (1.0 - k) + offset.0, M32: center.1 * (1.0 - k) + offset.1 };
         // SAFETY: sets the transform of our render target inside an open BeginDraw.
         unsafe { self.target.SetTransform(&m) };
     }
@@ -569,5 +602,30 @@ impl Drop for Canvas {
             let _ = DeleteDC(self.dc);
         }
         let _ = &self.d2d;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shadow_margin_rounds_to_whole_pixels() {
+        assert_eq!(shadow_margin(1.25), (30.0, 20.0, 45.0));
+        assert_eq!(shadow_margin(1.5), (36.0, 24.0, 54.0));
+    }
+
+    #[test]
+    fn panel_point_drops_the_margin_and_says_whether_it_is_on_the_panel() {
+        // 1.25: margin 30 px left, 20 px top; the panel is 400×300 px.
+        assert_eq!(panel_point((30.0, 20.0), 1.25, (400.0, 300.0)), ((0.0, 0.0), true));
+        assert_eq!(panel_point((155.0, 145.0), 1.25, (400.0, 300.0)), ((100.0, 100.0), true));
+        // In the shadow: left, above, right of and below the panel.
+        assert!(!panel_point((10.0, 100.0), 1.25, (400.0, 300.0)).1);
+        assert!(!panel_point((100.0, 5.0), 1.25, (400.0, 300.0)).1);
+        assert!(!panel_point((430.0, 100.0), 1.25, (400.0, 300.0)).1);
+        assert!(!panel_point((100.0, 320.0), 1.25, (400.0, 300.0)).1);
+        // Still converted outside, for drags that leave the panel.
+        assert_eq!(panel_point((5.0, 20.0), 1.25, (400.0, 300.0)).0, (-20.0, 0.0));
     }
 }

@@ -16,7 +16,7 @@ pub mod ui;
 
 pub use media::View as MediaView;
 
-use crate::canvas::Canvas;
+use crate::canvas::{panel_point, shadow_margin, Canvas};
 use crate::power;
 use crate::system::{Command, Snapshot};
 use island_core::bar::Rgb;
@@ -218,26 +218,31 @@ fn render(p: &mut Pop, now: Instant) {
     let r = rect_now(p, now);
     let (w, h) = ((r.2 - r.0).max(1.0), (r.3 - r.1).max(1.0));
     let s = p.scale;
-    if p.canvas.begin(w as i32, h as i32, s).is_err() {
+    // The window is the panel plus room for its shadow; the panel keeps its screen spot.
+    let (side, top, bottom) = shadow_margin(s);
+    if p.canvas.begin((w + 2.0 * side) as i32, (h + top + bottom) as i32, s).is_err() {
         return;
     }
+    let at = ((r.0 - side) as i32, (r.1 - top) as i32);
     let (opacity, k) = presence(p, now);
-    p.canvas.scale_around((w / 2.0, 0.0), k);
-    let shape = (0.0, 0.0, w, h);
+    p.canvas.scale_around((side + w / 2.0, top), k);
+    let shape = (side, top, side + w, top + h);
     let radius = p.page.radius() * s;
-    crate::glass::panel(&mut p.canvas, shape, radius, BG, (r.0 as i32, r.1 as i32));
+    // Fades and scales with the panel (the window's opacity and this transform).
+    p.canvas.shadow(shape, radius, 1.0);
+    crate::glass::panel(&mut p.canvas, shape, radius, BG, at);
     p.canvas.clip(shape);
     let (out, fade) = p.old.as_ref().map_or((0.0, 1.0), |(_, at, start)| crossfade(*start, (now - *at).as_secs_f32()));
     let snap = p.snap.clone();
     if let Some((old, ..)) = p.old.as_mut() {
-        let mut ui = Ui { canvas: &mut p.canvas, scale: s, origin: (0.0, 0.0), alpha: out, now };
+        let mut ui = Ui { canvas: &mut p.canvas, scale: s, origin: (side, top), alpha: out, now };
         old.draw(&mut ui, &snap);
     }
-    let mut ui = Ui { canvas: &mut p.canvas, scale: s, origin: (0.0, 0.0), alpha: fade, now };
+    let mut ui = Ui { canvas: &mut p.canvas, scale: s, origin: (side, top), alpha: fade, now };
     p.page.draw(&mut ui, &snap);
     p.canvas.unclip();
     p.canvas.scale_around((0.0, 0.0), 1.0);
-    let _ = p.canvas.present(p.hwnd, r.0 as i32, r.1 as i32, opacity);
+    let _ = p.canvas.present(p.hwnd, at.0, at.1, opacity);
 }
 
 fn ensure_timer(p: &mut Pop) {
@@ -353,10 +358,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
     })
 }
 
-/// Window px -> page DIP, only while open (not while closing).
-fn page_point(p: &Pop, lparam: LPARAM) -> Option<(f32, f32)> {
+/// Window px -> page DIP and whether it is on the panel (not in its shadow), only while open
+/// (not while closing).
+fn page_point(p: &Pop, lparam: LPARAM) -> Option<((f32, f32), bool)> {
     let (x, y) = ((lparam.0 & 0xFFFF) as i16 as f32, ((lparam.0 >> 16) & 0xFFFF) as i16 as f32);
-    p.open.then(|| (x / p.scale, y / p.scale))
+    let r = rect_now(p, Instant::now());
+    p.open.then(|| panel_point((x, y), p.scale, (r.2 - r.0, r.3 - r.1)))
 }
 
 fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -401,11 +408,11 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let arm = with(|p| {
                 let now = Instant::now();
                 let snap = p.snap.clone();
-                if let Some(pt) = page_point(p, lparam) {
+                if let Some((pt, on)) = page_point(p, lparam) {
                     if p.dragging {
                         p.page.drag(pt, &snap);
                         redraw(p);
-                    } else if p.page.hover(Some(pt), &snap, now) {
+                    } else if p.page.hover(on.then_some(pt), &snap, now) {
                         ensure_timer(p);
                     }
                 }
@@ -440,7 +447,15 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let grab = with(|p| {
                 let snap = p.snap.clone();
                 let now = Instant::now();
-                let grab = page_point(p, lparam).is_some_and(|pt| p.page.down(pt, &snap, now));
+                let grab = match page_point(p, lparam) {
+                    Some((pt, true)) => p.page.down(pt, &snap, now),
+                    // A click in the shadow is a click outside: close, as a click elsewhere does.
+                    Some((_, false)) => {
+                        close_pop(p);
+                        false
+                    }
+                    None => false,
+                };
                 p.dragging = grab;
                 ensure_timer(p);
                 grab
@@ -451,7 +466,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             }
         }
         WM_LBUTTONUP => {
-            with(|p| p.dragging = false);
+            let dragged = with(|p| std::mem::replace(&mut p.dragging, false)) == Some(true);
             // SAFETY: reads and ends the capture taken on button down; also when Esc or focus
             // loss already ended the drag, or the bar (same thread) would lose its mouse input.
             if unsafe { GetCapture() } == hwnd {
@@ -461,8 +476,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 let snap = p.snap.clone();
                 let now = Instant::now();
                 let action = match page_point(p, lparam) {
-                    Some(pt) => p.page.up(pt, &snap, now),
-                    None => Action::None,
+                    // A drag ends wherever the cursor is; a plain click only on the panel.
+                    Some((pt, on)) if on || dragged => p.page.up(pt, &snap, now),
+                    _ => Action::None,
                 };
                 ensure_timer(p);
                 arm_live(p);

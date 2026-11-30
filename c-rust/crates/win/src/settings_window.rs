@@ -3,7 +3,7 @@
 //! to the bar live. Opens with a short fade and grow; the window and its canvas are dropped when
 //! it closes (it is rarely open, and a canvas costs ~14 MB).
 
-use crate::canvas::{Canvas, Face, Font};
+use crate::canvas::{panel_point, shadow_margin, Canvas, Face, Font};
 use crate::popover::ui::{clipboard_text, Hovers, ACCENT, WHITE};
 use island_core::bar::Rgb;
 use island_core::control_layout::Rect;
@@ -93,6 +93,9 @@ fn create(path: PathBuf) -> windows::core::Result<()> {
     let (scale, _, screen) = crate::bar_window::metrics();
     let (w, h) = ((form::WIDTH * scale).round() as i32, (form::HEIGHT * scale).round() as i32);
     let (x, y) = (screen.left + (screen.right - screen.left - w) / 2, screen.top + (screen.bottom - screen.top - h) / 2);
+    // The window also holds the panel's shadow; the panel itself stays centred.
+    let (side, top, bottom) = shadow_margin(scale);
+    let (x, y, w, h) = (x - side as i32, y - top as i32, w + 2 * side as i32, h + (top + bottom) as i32);
     // SAFETY: class registration and window creation on this thread with static strings.
     let hwnd = unsafe {
         let instance = GetModuleHandleW(PCWSTR::null())?;
@@ -176,18 +179,21 @@ fn lit_alpha(lit: f32) -> f32 {
 
 fn render(w: &mut Win, now: Instant) {
     let s = w.scale;
-    let (width, height) = (form::WIDTH * s, form::HEIGHT * s);
-    if w.canvas.begin(width.round() as i32, height.round() as i32, s).is_err() {
+    let (width, height) = ((form::WIDTH * s).round(), (form::HEIGHT * s).round());
+    let (side, top, bottom) = shadow_margin(s);
+    if w.canvas.begin((width + 2.0 * side) as i32, (height + top + bottom) as i32, s).is_err() {
         return;
     }
     let p = w.presence.value(now);
     let k = 0.96 + 0.04 * p;
-    w.canvas.scale_around((width / 2.0, height / 2.0), k);
+    // The panel draws from (0, 0) as before, moved inside the shadow margin.
+    w.canvas.scale_around_at((width / 2.0, height / 2.0), k, (side, top));
     let shape = (0.0, 0.0, width, height);
+    w.canvas.shadow(shape, RADIUS * s, 1.0);
     let mut at = RECT::default();
     // SAFETY: reads our own window's rect into a local (it moves when dragged by its title strip).
     let _ = unsafe { GetWindowRect(w.hwnd, &mut at) };
-    crate::glass::panel(&mut w.canvas, shape, RADIUS * s, BG, (at.left, at.top));
+    crate::glass::panel(&mut w.canvas, shape, RADIUS * s, BG, (at.left + side as i32, at.top + top as i32));
     w.canvas.line((form::SIDEBAR * s, 0.0), (form::SIDEBAR * s, height), WHITE, 0.08, 1.0);
 
     // Close button, macOS red; its x shows on hover.
@@ -394,9 +400,15 @@ fn commit_city(w: &mut Win) -> Option<Settings> {
     form::set_city(&mut w.settings, &typed).then(|| save(w))
 }
 
-fn client_point(w: &Win, lparam: LPARAM) -> (f32, f32) {
-    let (x, y) = ((lparam.0 & 0xFFFF) as i16 as f32, ((lparam.0 >> 16) & 0xFFFF) as i16 as f32);
-    (x / w.scale, y / w.scale)
+/// What is under client px (`x`, `y`); nothing in the shadow around the panel.
+fn hit_at(w: &Win, x: f32, y: f32) -> Option<Hit> {
+    let panel = ((form::WIDTH * w.scale).round(), (form::HEIGHT * w.scale).round());
+    let (pt, on) = panel_point((x, y), w.scale, panel);
+    on.then(|| form::hit(w.section, &w.settings, pt)).flatten()
+}
+
+fn client_hit(w: &Win, lparam: LPARAM) -> Option<Hit> {
+    hit_at(w, (lparam.0 & 0xFFFF) as i16 as f32, ((lparam.0 >> 16) & 0xFFFF) as i16 as f32)
 }
 
 /// A click on `hit`; Some(settings) when they changed and were saved.
@@ -451,7 +463,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let mut pt = POINT { x: (lparam.0 & 0xFFFF) as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 };
             // SAFETY: converts a screen point to our own window's client coordinates in a local.
             let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
-            let caption = with(|w| form::hit(w.section, &w.settings, (pt.x as f32 / w.scale, pt.y as f32 / w.scale)) == Some(Hit::Caption));
+            let caption = with(|w| hit_at(w, pt.x as f32, pt.y as f32) == Some(Hit::Caption));
             return LRESULT(if caption == Some(true) { HTCAPTION } else { HTCLIENT } as isize);
         }
         WM_TIMER if wparam.0 == TIMER => {
@@ -518,8 +530,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         WM_MOUSEMOVE => {
             let arm = with(|w| {
-                let pt = client_point(w, lparam);
-                let hit = form::hit(w.section, &w.settings, pt).filter(|h| *h != Hit::Caption);
+                let hit = client_hit(w, lparam).filter(|h| *h != Hit::Caption);
                 if w.hovers.set(hit, Instant::now()) {
                     ensure_timer(w);
                 }
@@ -541,13 +552,13 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         WM_LBUTTONDOWN => {
             with(|w| {
-                w.hovers.pressed = form::hit(w.section, &w.settings, client_point(w, lparam));
+                w.hovers.pressed = client_hit(w, lparam);
                 ensure_timer(w);
             });
         }
         WM_LBUTTONUP => {
             changed = with(|w| {
-                let hit = form::hit(w.section, &w.settings, client_point(w, lparam));
+                let hit = client_hit(w, lparam);
                 let pressed = w.hovers.pressed.take();
                 ensure_timer(w);
                 match hit {
