@@ -294,6 +294,10 @@ fn tick(p: &mut Pop) {
             p.shown = false;
             p.old = None;
             p.timer = false;
+            // Glyphs realized at each animation scale stay cached in the canvas (~10-15 MB); a fresh one costs ~0.3 MB.
+            if let Ok(c) = Canvas::new() {
+                p.canvas = c;
+            }
             // SAFETY: hides our own window and stops its timer.
             unsafe {
                 let _ = KillTimer(p.hwnd, TIMER);
