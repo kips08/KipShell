@@ -61,6 +61,9 @@ const AGENDA_ROWS: usize = 4;
 /// From the agenda module's top edge to its first row (the title line).
 const AGENDA_HEAD: f32 = INSET + 22.0;
 const CHECK_RING: f32 = 8.0;
+/// As on the to-do page: the check circle fills, the row holds a moment, then `SetDone` goes out.
+const FILL: f32 = 0.2;
+const HOLD: f32 = 0.15;
 const CHECK_W: f32 = 32.0;
 const TIME_W: f32 = 44.0;
 /// The tallest the panel gets: agenda rows give way first, then notification cards.
@@ -189,8 +192,9 @@ pub struct Calendar {
     slide: (Tween, f32),
     /// The day of `month` the agenda lists.
     selected: Option<u32>,
-    /// To-dos ticked here, drawn done until the snapshot drops them.
-    ticked: Vec<String>,
+    /// Ticked rows: task id, when, and whether `SetDone` went out. Rows keep their place
+    /// until it does, so a second click lands on the same to-do and undoes it.
+    ticked: Vec<(String, Instant, bool)>,
 }
 
 impl Calendar {
@@ -206,6 +210,21 @@ impl Calendar {
         self.slide.1 = delta.signum() as f32;
         let (y, m, d) = crate::clock::today();
         self.selected = (self.month == (y, m)).then_some(d);
+    }
+
+    /// Sends `SetDone` for ticks whose animation is over (all of them when `all`).
+    fn flush(&mut self, now: Instant, all: bool) {
+        for (id, at, sent) in &mut self.ticked {
+            if !*sent && (all || (now - *at).as_secs_f32() >= FILL + HOLD) {
+                *sent = true;
+                (self.send)(Command::Todo(Edit::SetDone { id: id.clone(), done: true }));
+            }
+        }
+    }
+
+    /// 0..1: how far a row's check circle has filled.
+    fn fill(&self, id: &str, now: Instant) -> f32 {
+        self.ticked.iter().find(|(t, ..)| t == id).map_or(0.0, |(_, at, _)| ease_out_cubic(((now - *at).as_secs_f32() / FILL).min(1.0)))
     }
 
     /// All of the selected day's to-dos (the agenda shows `rows_shown`).
@@ -347,10 +366,15 @@ impl Calendar {
                 (false, false) => (WHITE, 0.28),
             };
             ui.centered(&day.to_string(), if is_today { DAY_TODAY } else { DAY }, r, rgb, alpha * fade);
-            // 4 DIP, 3 DIP under the number; white on today's accent circle.
+            // 4 DIP, 3 DIP under the number; white on today's accent circle, where an overdue
+            // dot stays red inside a thin white ring so it still reads.
             if let Some(overdue) = dots.and_then(|d| d[i]) {
-                let rgb = if is_today { WHITE } else if overdue { RED } else { ACCENT };
-                ui.canvas.circle((center.0, center.1 + 12.0 * s), 2.0 * s, rgb, fade * ui.alpha);
+                let rgb = if overdue { RED } else if is_today { WHITE } else { ACCENT };
+                let dot = (center.0, center.1 + 12.0 * s);
+                ui.canvas.circle(dot, 2.0 * s, rgb, fade * ui.alpha);
+                if is_today && overdue {
+                    ui.canvas.circle_outline(dot, 2.5 * s, WHITE, fade * ui.alpha, 1.0 * s);
+                }
             }
         }
     }
@@ -371,6 +395,11 @@ impl Calendar {
         };
         let title = format!("Agenda · {}, {d} {}", DAYS[weekday(y, m, d) as usize], &MONTHS[m as usize - 1][..3]);
         ui.label(&title, CAPTION, head, false, 0.6);
+        if v.board.is_none() {
+            let why = if v.store_error { "Data catatan belum bisa dibuka" } else { "Notes & To-do belum siap" };
+            ui.label(why, BODY, message, false, 0.55);
+            return;
+        }
         if tasks.is_empty() {
             let empty = if (y, m, d) == today { "Tidak ada to-do pada hari ini" } else { "Tidak ada to-do" };
             ui.label(empty, BODY, message, false, 0.55);
@@ -390,11 +419,12 @@ impl Calendar {
             let box_ = (cx - CHECK_RING, cy - CHECK_RING, cx + CHECK_RING, cy + CHECK_RING);
             let lit = self.hovers.lit(Spot::Check(i), now).min(1.0);
             ui.canvas.rounded(ui.at(box_), CHECK_RING * s, WHITE, 0.08 * lit * ui.alpha, Some((WHITE, (0.55 + 0.3 * lit) * ui.alpha)));
-            let ticked = self.ticked.contains(&t.id);
-            if ticked {
-                ui.canvas.circle(ui.point(cx, cy), CHECK_RING * s, ACCENT, ui.alpha);
-                ui.centered(CHECK, Font::Sized(Face::Icons, false, 100), box_, WHITE, 1.0);
+            let fill = self.fill(&t.id, now);
+            if fill > 0.0 {
+                ui.canvas.circle(ui.point(cx, cy), CHECK_RING * fill * s, ACCENT, ui.alpha);
+                ui.centered(CHECK, Font::Sized(Face::Icons, false, 100), box_, WHITE, fill);
             }
+            let ticked = fill > 0.0;
             let due = t.due.unwrap_or_default();
             let (_, _, _, hh, mm) = todo::local_parts(due, offset);
             let (rgb, ta) = if due < unix { (RED, 1.0) } else { (WHITE, crate::glass::text_alpha(0.9)) };
@@ -514,14 +544,15 @@ impl Page for Calendar {
             Some(Spot::Day(d)) => self.selected = Some(d),
             Some(Spot::Check(i)) => {
                 if let Some(t) = self.agenda(v).get(i) {
-                    // A second click undoes the tick.
-                    let done = !self.ticked.contains(&t.id);
-                    if done {
-                        self.ticked.push(t.id.clone());
-                    } else {
-                        self.ticked.retain(|id| *id != t.id);
+                    // A second click undoes the tick: before it went out it is just dropped.
+                    match self.ticked.iter().position(|(id, ..)| *id == t.id) {
+                        None => self.ticked.push((t.id.clone(), now, false)),
+                        Some(k) => {
+                            if self.ticked.remove(k).2 {
+                                (self.send)(Command::Todo(Edit::SetDone { id: t.id.clone(), done: false }));
+                            }
+                        }
                     }
-                    (self.send)(Command::Todo(Edit::SetDone { id: t.id.clone(), done }));
                 }
             }
             // The window opens on the first to-do the agenda had no room for.
@@ -549,15 +580,20 @@ impl Page for Calendar {
     }
 
     fn busy(&mut self, now: Instant) -> bool {
+        self.flush(now, false);
         let hover = self.hovers.busy(now);
-        hover || !self.slide.0.done(now)
+        hover || !self.slide.0.done(now) || self.ticked.iter().any(|(_, _, sent)| !sent)
     }
 
     fn snapshot(&mut self, v: &Snapshot) -> bool {
         // A tick stays drawn until the board shows the task done (or gone), so a reopened one draws open.
         let undone = |id: &str| v.board.as_ref().is_some_and(|b| b.tasks.iter().any(|t| t.id == id && t.done_at.is_none()));
-        self.ticked.retain(|id| undone(id));
+        self.ticked.retain(|(id, _, sent)| !sent || undone(id));
         true
+    }
+
+    fn closed(&mut self) {
+        self.flush(Instant::now(), true);
     }
 
     /// Redraws every 30 s so "5 mnt lalu", the date and today's circle stay current.
@@ -629,17 +665,24 @@ mod tests {
     }
 
     #[test]
-    fn a_ticked_row_untick_undoes_and_the_board_clears_it() {
+    fn a_tick_waits_for_its_fill_and_a_second_click_cancels_it() {
         let mut c = Calendar::new(capture);
-        let v = snap(1, 0, false);
+        let v = snap(2, 0, false);
         sent();
         let r = agenda_row(0.0, 0);
+        let later = || Instant::now() + std::time::Duration::from_secs_f32(FILL + HOLD + 0.1);
         click(&mut c, &v, r);
+        assert!(c.busy(Instant::now()) && sent().is_empty(), "nothing goes out while the circle fills");
+        // Nothing was sent, so the board still lists t0 at row 0: the second click undoes it.
+        c.snapshot(&v);
         click(&mut c, &v, r);
-        let s = sent();
-        assert!(matches!(&s[..], [Command::Todo(Edit::SetDone { done: true, .. }), Command::Todo(Edit::SetDone { done: false, .. })]));
+        c.busy(later());
+        assert!(sent().is_empty(), "the undo cancels t0 and never ticks t1");
         assert!(c.ticked.is_empty());
+        // Left alone, the tick goes out once the fill is over and clears when the board has it done.
         click(&mut c, &v, r);
+        c.busy(later());
+        assert!(matches!(&sent()[..], [Command::Todo(Edit::SetDone { id, done: true })] if id == "t0"));
         c.snapshot(&snap(1, 0, true));
         assert!(c.ticked.is_empty(), "done on the board: reopened later, it draws unticked");
     }
