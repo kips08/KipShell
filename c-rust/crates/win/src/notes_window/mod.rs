@@ -563,7 +563,7 @@ fn follow_group(d: &mut Draft, b: &Board) {
 
 /// Saves what is typed, then closes the window (before exit, like the other windows).
 pub fn destroy() {
-    flush();
+    leave();
     let Some(hwnd) = with(|w| {
         w.naming = None;
         w.hwnd
@@ -759,7 +759,7 @@ fn texts(b: &Board, d: &Draft) -> (String, String) {
 
 /// Shows `draft` in the detail (saving the previous item first). `pending`: just added, not in the board yet.
 fn show(draft: Option<Draft>, pending: bool) {
-    flush();
+    leave();
     let Some(c) = ctl() else { return };
     let Some((title, body, due)) = with(|w| {
         let (title, body) = draft.as_ref().map(|d| texts(&w.board, d)).unwrap_or_default();
@@ -795,6 +795,31 @@ fn set_pickers(c: &Ctl, due: Option<i64>) {
     controls::set_time(c.time, Some(time));
     // SAFETY: enables or greys our own control.
     let _ = unsafe { EnableWindow(c.time, due.is_some()) };
+}
+
+/// Moving off the selected item: one left blank (no title, text or deadline) is removed, the
+/// store drops it for good; anything else is saved.
+fn leave() {
+    let Some(c) = ctl() else { return };
+    let blank = controls::text(c.title).trim().is_empty() && controls::text(c.body).trim().is_empty();
+    let id = with(|w| {
+        let d = w.draft.as_ref().filter(|d| blank && d.due.is_none())?;
+        match &d.item {
+            Item::Task(id) => (!w.board.tasks.iter().any(|t| t.parent.as_deref() == Some(id.as_str()))).then(|| id.clone()),
+            Item::Note(id) => Some(id.clone()),
+        }
+    })
+    .flatten();
+    match id {
+        Some(id) => {
+            with(|w| {
+                w.draft = None;
+                w.dirty = false;
+            });
+            send(Edit::Delete { id });
+        }
+        None => flush(),
+    }
 }
 
 /// Sends what changed in the selected item (typed text or a choice) to the store.

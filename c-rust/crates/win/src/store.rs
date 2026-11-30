@@ -259,6 +259,11 @@ impl Store {
                 tx.execute(sql, params![id, title(t), body(b), pinned, live_group(&tx, group, CATATAN)?, now])?;
             }
             Edit::Delete { id } => {
+                // A blank item (added with "+" and left empty) goes for good, not to "Baru dihapus".
+                tx.execute("DELETE FROM notes WHERE id = ?1 AND trim(title) = '' AND trim(body_md) = ''", [id])?;
+                let sql = "DELETE FROM tasks WHERE id = ?1 AND trim(title) = '' AND trim(COALESCE(description, '')) = '' AND due_at IS NULL
+                           AND NOT EXISTS (SELECT 1 FROM tasks s WHERE s.parent_task_id = ?1)";
+                tx.execute(sql, [id])?;
                 tx.execute("UPDATE notes SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL", params![id, now])?;
                 let sql = "UPDATE tasks SET deleted_at = ?2, updated_at = ?2 WHERE (id = ?1 OR parent_task_id = ?1) AND deleted_at IS NULL";
                 tx.execute(sql, params![id, now])?;
@@ -448,6 +453,25 @@ mod tests {
         assert!(groups.iter().any(|g| g.name == "Tugas" && g.kind == Kind::Task && g.builtin));
         assert!(groups.iter().any(|g| g.name == "Catatan" && g.kind == Kind::Note && g.builtin));
         assert_eq!(groups.len(), 2);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn blank_items_are_removed_for_good_on_delete() {
+        let d = dir("blank");
+        let (mut s, _) = Store::open(&d, NOW).unwrap();
+        let (t, c) = (tugas(&s), catatan(&s));
+        s.apply(&Edit::AddTask { id: id(1), group: t.clone(), parent: None, title: " ".into(), due: None }, NOW).unwrap();
+        s.apply(&Edit::AddNote { id: id(2), group: c, title: String::new(), body: String::new() }, NOW).unwrap();
+        add_task(&mut s, 3, &t, None, None);
+        for n in 1..=3 {
+            s.apply(&Edit::Delete { id: id(n) }, NOW).unwrap();
+        }
+        let b = s.load().unwrap();
+        // Only the titled task stays, in "Baru dihapus".
+        assert_eq!(b.tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>(), [id(3)]);
+        assert!(b.notes.is_empty());
         drop(s);
         let _ = std::fs::remove_dir_all(&d);
     }
