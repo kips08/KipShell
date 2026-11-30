@@ -52,6 +52,37 @@ impl RestartPolicy {
     }
 }
 
+/// Tracks ping answers, ignoring time the watchdog itself was suspended (sleep).
+pub struct HangClock {
+    last_answer: Instant,
+    last_tick: Instant,
+}
+
+impl HangClock {
+    pub fn new(now: Instant) -> Self {
+        HangClock { last_answer: now, last_tick: now }
+    }
+
+    /// True when this tick comes long after the last one: the PC slept.
+    pub fn resumed(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_tick) > PING_INTERVAL * 3
+    }
+
+    pub fn answered(&mut self, now: Instant) {
+        self.last_answer = now;
+        self.last_tick = now;
+    }
+
+    /// Records a ping without answer; true when the island counts as hung.
+    pub fn missed(&mut self, now: Instant) -> bool {
+        if self.resumed(now) {
+            self.last_answer = now;
+        }
+        self.last_tick = now;
+        now.saturating_duration_since(self.last_answer) >= HANG_TIMEOUT
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +137,44 @@ mod tests {
             p.on_exit(t0 + secs(i), ExitKind::Hang);
         }
         assert_eq!(p.on_exit(t0 + secs(3), ExitKind::Hang), Decision::GiveUp);
+    }
+
+    fn tick(base: Instant, n: u64) -> Instant {
+        base + secs(n)
+    }
+
+    #[test]
+    fn missed_pings_hang_after_timeout() {
+        let t0 = Instant::now();
+        let mut c = HangClock::new(t0);
+        for n in [2, 4, 6, 8] {
+            assert!(!c.missed(tick(t0, n)), "hung too early at {n}s");
+        }
+        assert!(c.missed(tick(t0, 10)));
+    }
+
+    #[test]
+    fn sleep_gap_is_not_a_hang() {
+        let t0 = Instant::now();
+        let mut c = HangClock::new(t0);
+        c.answered(t0);
+        assert!(!c.missed(tick(t0, 60)), "one miss after sleep must not kill");
+        for n in [62, 64, 66, 68] {
+            assert!(!c.missed(tick(t0, n)), "hung too early at {n}s");
+        }
+        assert!(c.missed(tick(t0, 70)));
+    }
+
+    #[test]
+    fn answer_resets_the_clock() {
+        let t0 = Instant::now();
+        let mut c = HangClock::new(t0);
+        for n in [2, 4, 6, 8] {
+            c.missed(tick(t0, n));
+        }
+        c.answered(tick(t0, 9));
+        assert!(!c.missed(tick(t0, 11)));
+        assert!(!c.missed(tick(t0, 17)));
+        assert!(c.missed(tick(t0, 19)));
     }
 }

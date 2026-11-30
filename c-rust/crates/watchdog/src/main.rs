@@ -4,7 +4,7 @@
 //! hang, and always gives the taskbar back first.
 
 use island_core::restart_policy::{
-    Decision, ExitKind, RestartPolicy, CRASH_WINDOW, HANG_TIMEOUT, MAX_CRASHES, PING_INTERVAL,
+    Decision, ExitKind, HangClock, RestartPolicy, CRASH_WINDOW, MAX_CRASHES, PING_INTERVAL,
 };
 use island_core::{paths, TaskbarState};
 use island_win::{bar_window, ping, single_instance, taskbar};
@@ -47,7 +47,7 @@ fn main() {
             }
         };
         log.write(&format!("started island pid {}", child.id()));
-        let kind = watch(&mut child);
+        let kind = watch(&mut child, &log);
         // Only undoes a hide the island made; never touches a taskbar it left alone.
         taskbar::recover_if_needed(&state_file);
         let decision = policy.on_exit(Instant::now(), kind);
@@ -80,17 +80,23 @@ fn island_exe() -> PathBuf {
         .join("kipshell.exe")
 }
 
-/// Waits until the island exits, or kills it after `HANG_TIMEOUT` without an answer.
-fn watch(child: &mut Child) -> ExitKind {
-    let mut last_answer = Instant::now();
+/// Waits until the island exits, or kills it after `HANG_TIMEOUT` without an answer
+/// (time asleep does not count).
+fn watch(child: &mut Child, log: &Log) -> ExitKind {
+    let mut clock = HangClock::new(Instant::now());
     loop {
         std::thread::sleep(PING_INTERVAL);
         if let Ok(Some(status)) = child.try_wait() {
             return if status.success() { ExitKind::Clean } else { ExitKind::Crash };
         }
-        if ping::window_responds(bar_window::CLASS_NAME, PING_TIMEOUT_MS) {
-            last_answer = Instant::now();
-        } else if last_answer.elapsed() >= HANG_TIMEOUT {
+        let answered = ping::window_responds(bar_window::CLASS_NAME, PING_TIMEOUT_MS);
+        let now = Instant::now();
+        if clock.resumed(now) {
+            log.write("resume detected");
+        }
+        if answered {
+            clock.answered(now);
+        } else if clock.missed(now) {
             let _ = child.kill();
             let _ = child.wait();
             return ExitKind::Hang;
