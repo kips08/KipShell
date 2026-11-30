@@ -79,6 +79,15 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     static SHOT: RefCell<Option<Rc<Shot>>> = const { RefCell::new(None) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
+    /// Each panel's backdrop luminance (keyed by its colour), measured once per capture.
+    static LUM: RefCell<(u64, Vec<(Rgb, f32)>)> = const { RefCell::new((0, Vec::new())) };
+    /// The luminance under the panel drawn last, for its text (0 when not on glass).
+    static TEXT_LUM: Cell<f32> = const { Cell::new(0.0) };
+}
+
+/// Text alpha on the panel drawn last: secondary text is lifted on bright glass.
+pub fn text_alpha(alpha: f32) -> f32 {
+    island_core::glass::text_alpha(alpha, TEXT_LUM.with(Cell::get))
 }
 
 pub fn enabled() -> bool {
@@ -200,8 +209,10 @@ fn saturate(px: &mut [u8], amount: f32) {
 }
 
 /// A panel's background at window position `at` (screen px): solid with a faint border, or
-/// glass (the capture behind it, dimmed, with the specular edge).
+/// glass (the capture behind it, dimmed, with the specular edge). `bg` also names the panel
+/// (popover, Settings, dock) for the per-capture luminance.
 pub fn panel(canvas: &mut Canvas, shape: (f32, f32, f32, f32), radius: f32, bg: Rgb, at: (i32, i32)) {
+    TEXT_LUM.with(|c| c.set(0.0));
     if !enabled() {
         canvas.rounded(shape, radius, bg, 1.0, Some((Rgb(255, 255, 255), 0.12)));
         return;
@@ -211,7 +222,23 @@ pub fn panel(canvas: &mut Canvas, shape: (f32, f32, f32, f32), radius: f32, bg: 
             canvas.backdrop(&shot, DOWN as f32, (shot.origin.0 - at.0) as f32, (shot.origin.1 - at.1) as f32, shape, radius);
             // Shapes are window px and `at` is the window's screen px.
             let rect = (at.0 + shape.0 as i32, at.1 + shape.1 as i32, at.0 + shape.2 as i32, at.1 + shape.3 as i32);
-            canvas.rounded(shape, radius, DIM, island_core::glass::glass_dim(shot.mean_luminance(rect)), None);
+            // Once per capture, so the dim holds still while the panel animates.
+            let lum = LUM.with(|l| {
+                let mut l = l.borrow_mut();
+                if l.0 != shot.generation {
+                    *l = (shot.generation, Vec::new());
+                }
+                match l.1.iter().find(|e| e.0 == bg) {
+                    Some(e) => e.1,
+                    None => {
+                        let v = shot.mean_luminance(rect);
+                        l.1.push((bg, v));
+                        v
+                    }
+                }
+            });
+            TEXT_LUM.with(|c| c.set(lum));
+            canvas.rounded(shape, radius, DIM, island_core::glass::glass_dim(lum), None);
         }
         None => canvas.rounded(shape, radius, bg, NO_SHOT_ALPHA, None),
     }

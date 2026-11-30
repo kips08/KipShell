@@ -226,7 +226,7 @@ impl Todo {
         let title_a = if fill > 0.0 { 0.5 } else { 0.92 };
         ui.label(&t.title, Font::Value, (r.0 + CHECK_W, r.1, r.2 - 8.0 - due_w, r.3), false, title_a);
         if let Some(d) = due {
-            let (rgb, a) = if bucket == Bucket::Overdue { (OVERDUE, 1.0) } else { (WHITE, 0.6) };
+            let (rgb, a) = if bucket == Bucket::Overdue { (OVERDUE, 1.0) } else { (WHITE, crate::glass::text_alpha(0.6)) };
             let dr = ui.at((r.2 - 8.0 - due_w, r.1, r.2 - 8.0, r.3));
             ui.canvas.text_in(&d, Font::Value, dr, true, rgb, a * ui.alpha);
         }

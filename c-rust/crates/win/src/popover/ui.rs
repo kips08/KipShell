@@ -84,7 +84,7 @@ impl Ui<'_> {
 
     pub fn label(&mut self, s: &str, font: Font, r: Rect, right: bool, alpha: f32) {
         let rr = self.at(r);
-        self.canvas.text_in(s, font, rr, right, WHITE, alpha * self.alpha);
+        self.canvas.text_in(s, font, rr, right, WHITE, crate::glass::text_alpha(alpha) * self.alpha);
     }
 
     pub fn centered(&mut self, s: &str, font: Font, r: Rect, rgb: Rgb, alpha: f32) {
