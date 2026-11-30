@@ -79,15 +79,23 @@ thread_local! {
     static ON: Cell<bool> = const { Cell::new(false) };
     static SHOT: RefCell<Option<Rc<Shot>>> = const { RefCell::new(None) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
-    /// Each panel's backdrop luminance (keyed by its colour), measured once per capture.
-    static LUM: RefCell<(u64, Vec<(Rgb, f32)>)> = const { RefCell::new((0, Vec::new())) };
+    /// Each panel's backdrop luminance (keyed by its colour) and the screen rect it was measured
+    /// under: measured again only on a new capture or when the panel moves or resizes.
+    static LUM: RefCell<(u64, Vec<(Rgb, Rect, f32)>)> = const { RefCell::new((0, Vec::new())) };
     /// The luminance under the panel drawn last, for its text (0 when not on glass).
     static TEXT_LUM: Cell<f32> = const { Cell::new(0.0) };
 }
 
+type Rect = (i32, i32, i32, i32);
+
 /// Text alpha on the panel drawn last: secondary text is lifted on bright glass.
 pub fn text_alpha(alpha: f32) -> f32 {
     island_core::glass::text_alpha(alpha, TEXT_LUM.with(Cell::get))
+}
+
+/// Strength of the white sheen and cards on the panel drawn last: softer on bright glass.
+pub fn white() -> f32 {
+    island_core::glass::glass_white(TEXT_LUM.with(Cell::get))
 }
 
 pub fn enabled() -> bool {
@@ -222,17 +230,19 @@ pub fn panel(canvas: &mut Canvas, shape: (f32, f32, f32, f32), radius: f32, bg: 
             canvas.backdrop(&shot, DOWN as f32, (shot.origin.0 - at.0) as f32, (shot.origin.1 - at.1) as f32, shape, radius);
             // Shapes are window px and `at` is the window's screen px.
             let rect = (at.0 + shape.0 as i32, at.1 + shape.1 as i32, at.0 + shape.2 as i32, at.1 + shape.3 as i32);
-            // Once per capture, so the dim holds still while the panel animates.
+            // Kept while the panel stays put (its open scale is drawn inside the same rect), so the
+            // dim holds still; a switch, a slide or a page that grows measures where it now is.
             let lum = LUM.with(|l| {
                 let mut l = l.borrow_mut();
                 if l.0 != shot.generation {
                     *l = (shot.generation, Vec::new());
                 }
+                l.1.retain(|e| e.0 != bg || e.1 == rect);
                 match l.1.iter().find(|e| e.0 == bg) {
-                    Some(e) => e.1,
+                    Some(e) => e.2,
                     None => {
                         let v = shot.mean_luminance(rect);
-                        l.1.push((bg, v));
+                        l.1.push((bg, rect, v));
                         v
                     }
                 }
@@ -242,7 +252,7 @@ pub fn panel(canvas: &mut Canvas, shape: (f32, f32, f32, f32), radius: f32, bg: 
         }
         None => canvas.rounded(shape, radius, bg, NO_SHOT_ALPHA, None),
     }
-    canvas.glass_edge(shape, radius, 1.0);
+    canvas.glass_edge(shape, radius, white());
 }
 
 #[repr(C)]

@@ -50,10 +50,10 @@ impl Ui<'_> {
     pub fn module(&mut self, r: Rect, radius: f32, hover: f32) {
         let rr = self.at(r);
         let glass = crate::glass::enabled();
-        let base = if glass { 0.10 } else { 0.08 };
+        let base = if glass { 0.10 * crate::glass::white() } else { 0.08 };
         self.canvas.rounded(rr, radius * self.scale, WHITE, (base + 0.05 * hover) * self.alpha, None);
         if glass {
-            self.canvas.glass_edge(rr, radius * self.scale, 0.55 * self.alpha);
+            self.canvas.glass_edge(rr, radius * self.scale, 0.55 * crate::glass::white() * self.alpha);
         }
     }
 
