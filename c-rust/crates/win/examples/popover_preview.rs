@@ -1,5 +1,6 @@
 //! Opens one popover page under a fake bar item with sample values, for screenshots.
-//! Usage: popover_preview [control|battery|usage|weather|calendar|todo|todo-error] [seconds] [glass]
+//! Usage: popover_preview [control|battery|usage|weather|calendar|todo|todo-error|search] [seconds] [glass]
+//! search: the Alt+Space panel; PREVIEW_QUERY types into it.
 
 use island_core::weather::Weather;
 use island_win::popover::{self, PageId};
@@ -135,7 +136,15 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("todo-error") {
         (snap.board, snap.store_error) = (None, true);
     }
-    popover::toggle(page, slot, 36.0, (0.0, width), scale, snap, ignore, closed);
+    let search = std::env::args().nth(1).as_deref() == Some("search");
+    if search {
+        island_win::search_window::toggle(snap);
+        if let Ok(q) = std::env::var("PREVIEW_QUERY") {
+            island_win::search_window::type_text(&q);
+        }
+    } else {
+        popover::toggle(page, slot, 36.0, (0.0, width), scale, snap, ignore, closed);
+    }
     let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     let mut msg = MSG::default();
     while std::time::Instant::now() < end {
@@ -149,4 +158,5 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     popover::destroy();
+    island_win::search_window::destroy();
 }

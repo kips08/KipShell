@@ -25,3 +25,4 @@ pub mod media;
 pub mod lyrics;
 pub mod media_layout;
 pub mod todo;
+pub mod search;

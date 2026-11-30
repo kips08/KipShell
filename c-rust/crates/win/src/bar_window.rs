@@ -8,7 +8,7 @@
 use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
 use crate::icons::Icons;
 use crate::system::{self, LyricsState, Media, Snapshot, System, WeatherState};
-use crate::{appbar, clock, cover, dock_window, notes_window, popover, power, scene, taskbar, toast, tray_host, tray_overflow};
+use crate::{appbar, clock, cover, dock_window, notes_window, popover, power, scene, search_window, taskbar, toast, tray_host, tray_overflow};
 use island_core::bar_items::{items as bar_items, ItemId, PageKind};
 use island_core::motion::{ease_out_cubic, linear, Tween, APPEAR, DISAPPEAR, HOVER_ALPHA, HOVER_FADE, PRESS_ALPHA, TEXT_CHANGE};
 use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT, VK_SPACE};
 use island_core::tray_protocol::TrayIconData;
 use std::path::PathBuf;
 use island_core::bar::{app_label, look, text_color, Fill, Look, Rgb};
@@ -38,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW, SetTimer, TranslateMessage, MSG,
     ASFW_ANY, SMTO_ABORTIFHUNG, WM_COPYDATA,
     MSGFLT_ALLOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WM_HOTKEY, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, MA_NOACTIVATE,
 };
 
@@ -78,6 +78,8 @@ const MSG_SYSTEM: u32 = WM_APP + 5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// The popover started closing.
 const MSG_POPOVER_CLOSED: u32 = WM_APP + 6;
+/// `RegisterHotKey` id of Alt+Space (quick search).
+const HOTKEY_SEARCH: i32 = 1;
 /// `WM_COPYDATA` tag of a `kipshell:` toast link forwarded by a second kipshell.exe ("KT").
 const COPYDATA_LINK: usize = 0x4B54;
 // macOS menu bar hover: a 22 px rounded rectangle (radius 5) under the item.
@@ -1171,6 +1173,11 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             call(&END_SESSION);
             LRESULT(0)
         }
+        WM_HOTKEY if wparam.0 == HOTKEY_SEARCH as usize => {
+            let snap = with_bar(|bar| bar.snap.clone()).unwrap_or_default();
+            search_window::toggle(snap);
+            LRESULT(0)
+        }
         WM_COPYDATA => {
             follow_link(lparam);
             LRESULT(1)
@@ -1182,6 +1189,8 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         WM_DESTROY => {
             appbar::unregister(hwnd);
+            // SAFETY: drops our own hotkey (fails harmlessly when it was never registered).
+            let _ = unsafe { UnregisterHotKey(hwnd, HOTKEY_SEARCH) };
             // SAFETY: ends this thread's message loop.
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
@@ -1313,6 +1322,12 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         })
     });
     appbar::register(hwnd, MSG_APPBAR);
+    // shortcut: fixed Alt+Space, make configurable when settings asks. Taken by another app: no
+    // quick search, nothing else changes. Unit tests leave the user's shortcut alone.
+    if !cfg!(test) {
+        // SAFETY: a hotkey on our own window.
+        let _ = unsafe { RegisterHotKey(hwnd, HOTKEY_SEARCH, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32) };
+    }
     let _ = scene::watch_foreground(hwnd, MSG_FOREGROUND);
     tick_clock(hwnd);
     check(hwnd);
@@ -1357,6 +1372,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     crate::tray_overflow::destroy();
     crate::window_preview::destroy();
     crate::settings_window::destroy();
+    search_window::destroy();
     // Saves what was typed in the last 0.5 s while the store worker still runs.
     notes_window::destroy();
     popover::destroy();
