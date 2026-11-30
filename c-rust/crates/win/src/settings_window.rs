@@ -463,6 +463,8 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let mut pt = POINT { x: (lparam.0 & 0xFFFF) as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 };
             // SAFETY: converts a screen point to our own window's client coordinates in a local.
             let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
+            // shortcut: the faint shadow is HTCLIENT too, so a click there does nothing rather than reach
+            // the window behind (a layered window passes only zero-alpha pixels); fine for a rarely open window.
             let caption = with(|w| hit_at(w, pt.x as f32, pt.y as f32) == Some(Hit::Caption));
             return LRESULT(if caption == Some(true) { HTCAPTION } else { HTCLIENT } as isize);
         }

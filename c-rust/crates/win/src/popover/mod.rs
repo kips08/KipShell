@@ -657,3 +657,19 @@ pub fn destroy() {
     }
     POP.with(|p| p.borrow_mut().take());
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shadow_margin_never_reaches_up_over_the_bar() {
+        // The window's top (panel top minus the shadow margin) must stay below the bar, or its
+        // shadow pixels would catch clicks meant for the bar's items.
+        for s in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {
+            let bar_bottom = (28.0 * s as f32).round();
+            let panel_top = (bar_bottom + BELOW_BAR * s).round();
+            assert!(panel_top - shadow_margin(s).1 >= bar_bottom, "scale {s}");
+        }
+    }
+}
