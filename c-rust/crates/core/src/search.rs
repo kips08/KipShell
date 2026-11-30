@@ -31,6 +31,27 @@ pub const NOTES: &str = "notes";
 /// The "Tambah to-do: …" / "Catatan baru: …" row; Enter parses the query again.
 pub const ADD: &str = "add";
 
+/// Quick-search shortcuts in order of preference: Win32 `MOD_*` bits (Alt 1, Ctrl 2, Win 8) with
+/// Space, and the label shown. Alt+Space is often taken (Gemini, Copilot, PowerToys Run).
+pub const HOTKEYS: [(u32, &str); 3] = [(1, "Alt+Spasi"), (2 | 1, "Ctrl+Alt+Spasi"), (8 | 1, "Win+Alt+Spasi")];
+
+/// The label of the first shortcut `register` takes; None when other apps hold every one.
+pub fn first_hotkey(mut register: impl FnMut(u32) -> bool) -> Option<&'static str> {
+    HOTKEYS.iter().find(|(mods, _)| register(*mods)).map(|(_, label)| *label)
+}
+
+/// The toast (title, body) for a shortcut other than Alt+Space, unless `noticed` (the label last
+/// told, "" for none) already says it. The caller then saves `chosen.unwrap_or("")` as noticed.
+pub fn hotkey_notice(chosen: Option<&str>, noticed: Option<&str>) -> Option<(String, &'static str)> {
+    if chosen == Some(HOTKEYS[0].1) || noticed == Some(chosen.unwrap_or("")) {
+        return None;
+    }
+    Some(match chosen {
+        Some(label) => (format!("Pencarian cepat: {label}"), "Alt+Spasi sudah dipakai aplikasi lain."),
+        None => ("Pencarian cepat tidak aktif".to_string(), "Semua pintasan pencarian sudah dipakai aplikasi lain."),
+    })
+}
+
 pub fn section_title(kind: Kind) -> &'static str {
     match kind {
         Kind::App => "Aplikasi",
@@ -181,6 +202,28 @@ pub fn rank(query: &str, hits: Vec<Hit>, max: usize) -> Vec<Hit> {
 mod tests {
     use super::*;
     use crate::todo::{Group, Note, Priority, Task};
+
+    #[test]
+    fn first_hotkey_keeps_the_first_that_registers() {
+        let mut tried = Vec::new();
+        assert_eq!(first_hotkey(|m| { tried.push(m); m != 1 }), Some("Ctrl+Alt+Spasi"));
+        assert_eq!(tried, [1, 3]);
+        assert_eq!(first_hotkey(|_| true), Some("Alt+Spasi"));
+        assert_eq!(first_hotkey(|m| m == 9), Some("Win+Alt+Spasi"));
+        assert_eq!(first_hotkey(|_| false), None);
+    }
+
+    #[test]
+    fn hotkey_notice_tells_each_fallback_once() {
+        assert_eq!(hotkey_notice(Some("Alt+Spasi"), None), None);
+        assert_eq!(hotkey_notice(Some("Alt+Spasi"), Some("Ctrl+Alt+Spasi")), None);
+        let (title, body) = hotkey_notice(Some("Ctrl+Alt+Spasi"), None).unwrap();
+        assert_eq!((title.as_str(), body), ("Pencarian cepat: Ctrl+Alt+Spasi", "Alt+Spasi sudah dipakai aplikasi lain."));
+        assert_eq!(hotkey_notice(Some("Ctrl+Alt+Spasi"), Some("Ctrl+Alt+Spasi")), None);
+        assert_eq!(hotkey_notice(Some("Win+Alt+Spasi"), Some("Ctrl+Alt+Spasi")).unwrap().0, "Pencarian cepat: Win+Alt+Spasi");
+        assert_eq!(hotkey_notice(None, Some("Ctrl+Alt+Spasi")).unwrap().1, "Semua pintasan pencarian sudah dipakai aplikasi lain.");
+        assert_eq!(hotkey_notice(None, Some("")), None);
+    }
 
     fn hit(kind: Kind, label: &str) -> Hit {
         Hit { kind, label: label.into(), detail: String::new(), key: label.into() }

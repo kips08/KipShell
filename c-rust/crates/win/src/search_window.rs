@@ -69,6 +69,8 @@ struct Search {
 }
 
 thread_local! {
+    /// The shortcut the bar registered, shown dim beside the placeholder.
+    static HOTKEY: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
     static SEARCH: RefCell<Option<Search>> = const { RefCell::new(None) };
 }
 
@@ -222,6 +224,7 @@ fn render(s: &mut Search) {
     let text_r = (56.0, 0.0, WIDTH - 24.0, FIELD);
     if s.text.is_empty() {
         ui.label("Cari aplikasi, catatan, to-do…", big, text_r, false, 0.45);
+        ui.label(HOTKEY.with(|h| h.get()), Font::Sized(Face::Text, false, 120), text_r, true, 0.35);
     }
     // The end of what was typed stays in view, the caret after it.
     let room = (text_r.2 - text_r.0 - 4.0) * sc;
@@ -485,6 +488,11 @@ fn create(snap: Snapshot) -> windows::core::Result<HWND> {
 }
 
 /// Alt+Space: opens the search with `snap`'s to-dos and notes, or closes it when open.
+/// Called on the bar's thread, the one that opens the search.
+pub fn set_hotkey(label: &'static str) {
+    HOTKEY.with(|h| h.set(label));
+}
+
 pub fn toggle(snap: Snapshot) {
     if is_open() {
         close();

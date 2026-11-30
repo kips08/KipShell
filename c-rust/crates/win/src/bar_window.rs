@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
-use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, TrackMouseEvent, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT, VK_SPACE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT, VK_SPACE};
 use island_core::tray_protocol::TrayIconData;
 use std::path::PathBuf;
 use island_core::bar::{app_label, look, text_color, Fill, Look, Rgb};
@@ -78,7 +78,7 @@ const MSG_SYSTEM: u32 = WM_APP + 5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// The popover started closing.
 const MSG_POPOVER_CLOSED: u32 = WM_APP + 6;
-/// `RegisterHotKey` id of Alt+Space (quick search).
+/// `RegisterHotKey` id of the quick search shortcut (Alt+Space or a fallback).
 const HOTKEY_SEARCH: i32 = 1;
 /// `WM_COPYDATA` tag of a `kipshell:` toast link forwarded by a second kipshell.exe ("KT").
 const COPYDATA_LINK: usize = 0x4B54;
@@ -1322,11 +1322,22 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         })
     });
     appbar::register(hwnd, MSG_APPBAR);
-    // shortcut: fixed Alt+Space, make configurable when settings asks. Taken by another app: no
-    // quick search, nothing else changes. Unit tests leave the user's shortcut alone.
+    // shortcut: a fixed list of fallbacks, make configurable when settings asks. Unit tests leave
+    // the user's shortcuts alone.
     if !cfg!(test) {
-        // SAFETY: a hotkey on our own window.
-        let _ = unsafe { RegisterHotKey(hwnd, HOTKEY_SEARCH, MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32) };
+        let chosen = island_core::search::first_hotkey(|mods| {
+            // SAFETY: a hotkey on our own window.
+            unsafe { RegisterHotKey(hwnd, HOTKEY_SEARCH, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, VK_SPACE.0 as u32) }.is_ok()
+        });
+        if let Some(label) = chosen {
+            search_window::set_hotkey(label);
+        }
+        const NOTICED: &str = "search.hotkeyNoticed";
+        let noticed = island_core::settings::read_key::<String>(&settings_path, NOTICED);
+        if let Some((title, body)) = island_core::search::hotkey_notice(chosen, noticed.as_deref()) {
+            let _ = toast::notice(&title, body);
+            let _ = island_core::settings::write_key(&settings_path, NOTICED, &chosen.unwrap_or(""));
+        }
     }
     let _ = scene::watch_foreground(hwnd, MSG_FOREGROUND);
     tick_clock(hwnd);
