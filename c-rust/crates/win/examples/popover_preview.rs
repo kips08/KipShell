@@ -8,7 +8,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetSystemMetrics, PeekMessageW, TranslateMessage, MSG, PM_REMOVE, SM_CXSCREEN};
 
-/// Three overdue, three due later today and three undated to-dos (eight show), times from now.
+/// Three overdue, three due later today, three undated (eight show) and one in three days.
 fn sample_board(now: i64) -> island_core::todo::Board {
     use island_core::todo::{Board, Priority, Task};
     let tasks = [
@@ -21,6 +21,7 @@ fn sample_board(now: i64) -> island_core::todo::Board {
         ("Beli susu dan roti", None),
         ("Baca bab 3 buku Rust yang dipinjam dari perpustakaan kota", None),
         ("Cuci mobil", None),
+        ("Presentasi ke klien", Some(now + 3 * 86_400)),
     ];
     let tasks = tasks
         .iter()

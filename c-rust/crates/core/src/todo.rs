@@ -221,6 +221,37 @@ pub fn popup_rows<'a>(b: &'a Board, now: i64, offset: i64) -> Vec<(Bucket, &'a T
         .collect()
 }
 
+/// Undone, live, top-level tasks with a deadline: what the calendar shows.
+fn agenda(b: &Board) -> impl Iterator<Item = &Task> {
+    b.tasks.iter().filter(|t| t.done_at.is_none() && t.deleted_at.is_none() && t.parent.is_none() && t.due.is_some())
+}
+
+/// For each cell of `calendar::grid(year, month)`: Some(true) when an in-month day has an
+/// overdue to-do, Some(false) when it only has ones still to come, None otherwise.
+pub fn due_days(b: &Board, year: i32, month: u32, now: i64, offset: i64) -> [Option<bool>; 42] {
+    let first = local_day(from_local((year, month, 1, 0, 0), offset), offset);
+    let lead = i64::from(calendar::weekday(year, month, 1));
+    let days = i64::from(calendar::days_in_month(year, month));
+    let mut out = [None; 42];
+    for t in agenda(b) {
+        let due = t.due.unwrap_or_default();
+        let i = local_day(due, offset) - first;
+        if (0..days).contains(&i) {
+            let cell = &mut out[(lead + i) as usize];
+            *cell = Some(cell.unwrap_or(false) || due < now);
+        }
+    }
+    out
+}
+
+/// A local day's to-dos for the calendar's agenda, by deadline then priority.
+pub fn on_day(b: &Board, year: i32, month: u32, day: u32, offset: i64) -> Vec<&Task> {
+    let target = local_day(from_local((year, month, day, 0, 0), offset), offset);
+    let mut out: Vec<&Task> = agenda(b).filter(|t| t.due.is_some_and(|d| local_day(d, offset) == target)).collect();
+    out.sort_by_key(|t| (t.due, Reverse(t.priority)));
+    out
+}
+
 /// Every word of `query` appears in the title or body, ignoring case; an empty query matches.
 pub fn matches(query: &str, title: &str, body: &str) -> bool {
     let text = format!("{title}\n{body}").to_lowercase();
@@ -459,6 +490,48 @@ mod tests {
 
     fn ids(ts: &[&Task]) -> Vec<String> {
         ts.iter().map(|t| t.id.clone()).collect()
+    }
+
+    /// The calendar's month: 29 November 2026 sits in cell 34, the 30th in 35, 1 December in 36.
+    fn agenda_board() -> Board {
+        Board {
+            tasks: vec![
+                Task { priority: Priority::Low, ..task("late_low", Some(NOW + 13 * H + 59 * 60)) },
+                Task { priority: Priority::High, ..task("late_high", Some(NOW + 13 * H + 59 * 60)) },
+                task("overdue", Some(NOW - H)),
+                // 00:00 WIB on the 30th, still the 29th in UTC.
+                task("monday", Some(NOW + 14 * H)),
+                Task { done_at: Some(NOW), ..task("done", Some(NOW - 96 * H)) },
+                Task { deleted_at: Some(NOW), ..task("gone", Some(NOW - 72 * H)) },
+                Task { parent: Some("x".into()), ..task("sub", Some(NOW - 48 * H)) },
+                task("december", Some(NOW + 38 * H)),
+                task("undated", None),
+            ],
+            ..Board::default()
+        }
+    }
+
+    #[test]
+    fn due_days_mark_the_calendar_grid() {
+        let days = due_days(&agenda_board(), 2026, 11, NOW, WIB);
+        assert_eq!(days[34], Some(true), "an overdue one wins the day");
+        assert_eq!(days[35], Some(false), "local midnight starts the 30th");
+        assert_eq!(days.iter().filter(|d| d.is_some()).count(), 2, "done, deleted, subtasks and other months stay blank");
+        let utc = due_days(&agenda_board(), 2026, 11, NOW, 0);
+        assert_eq!((utc[34], utc[35]), (Some(true), Some(false)), "in UTC 1 December 00:00 WIB is still the 30th");
+        assert_eq!(due_days(&agenda_board(), 2026, 12, NOW, WIB)[0], None, "December's grid starts on 30 November, outside the month");
+        assert_eq!(due_days(&agenda_board(), 2026, 12, NOW, WIB)[1], Some(false));
+    }
+
+    #[test]
+    fn on_day_lists_a_day_by_due_then_priority() {
+        let b = agenda_board();
+        assert_eq!(ids(&on_day(&b, 2026, 11, 29, WIB)), ["overdue", "late_high", "late_low"]);
+        assert_eq!(ids(&on_day(&b, 2026, 11, 30, WIB)), ["monday"]);
+        assert_eq!(ids(&on_day(&b, 2026, 11, 29, 0)), ["overdue", "late_high", "late_low", "monday"], "the day follows the offset");
+        assert!(on_day(&b, 2026, 11, 25, WIB).is_empty(), "done ones leave the agenda");
+        assert!(on_day(&b, 2026, 11, 26, WIB).is_empty(), "deleted too");
+        assert!(on_day(&b, 2026, 11, 27, WIB).is_empty(), "and subtasks");
     }
 
     #[test]

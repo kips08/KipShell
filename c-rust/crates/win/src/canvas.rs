@@ -489,6 +489,17 @@ impl Canvas {
         }
     }
 
+    /// A circle's outline, `width` px wide (the calendar's selected day).
+    pub fn circle_outline(&mut self, center: (f32, f32), radius: f32, rgb: Rgb, alpha: f32, width: f32) {
+        let e = D2D1_ELLIPSE { point: D2D_POINT_2F { x: center.0, y: center.1 }, radiusX: radius, radiusY: radius };
+        // SAFETY: draws inside an open BeginDraw; the brush lives for the call.
+        unsafe {
+            if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
+                self.target.DrawEllipse(&e, &brush, width, None);
+            }
+        }
+    }
+
     /// `s` centred in `rect` (the fallback icon's letter).
     pub fn centered(&mut self, s: &str, font: Font, rect: (f32, f32, f32, f32), rgb: Rgb, alpha: f32) {
         let Some(format) = self.layout_format(font) else { return };

@@ -2,14 +2,18 @@
 //! (newest first; a click opens the app, ✕ or "Hapus semua" removes them), a month calendar
 //! (weeks from Monday; ‹ › or the wheel change month, the title returns to today) and two
 //! widgets, weather and what's playing. Without notification access a bell opens Windows' own.
+//! Days with to-dos carry a dot (red when one is overdue); a clicked day lists its to-dos in the
+//! agenda under the month, today by default.
 
-use super::ui::{Hovers, Ui, ACCENT, CHEVRON_LEFT, CHEVRON_RIGHT, WHITE};
+use super::ui::{Hovers, Ui, ACCENT, CHECK, CHEVRON_LEFT, CHEVRON_RIGHT, WHITE};
 use super::{Action, Page, PageId};
 use crate::canvas::{Face, Font};
 use crate::system::{Command, Notice, Snapshot, WeatherState};
-use island_core::calendar::{ago, grid, long_date, shift, DAYS, INITIALS, MONTHS};
+use island_core::bar::Rgb;
+use island_core::calendar::{ago, days_in_month, grid, long_date, shift, weekday, DAYS, INITIALS, MONTHS};
 use island_core::control_layout::Rect;
 use island_core::motion::{ease_out_cubic, Tween};
+use island_core::todo::{self, Edit, Task};
 use island_core::weather::{degrees, emoji, label};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -48,6 +52,17 @@ const CARD_GAP: f32 = 8.0;
 /// shortcut: no scrolling list, upgrade when people keep more than a handful.
 const MAX_CARDS: usize = 4;
 const CLOSE_SIZE: f32 = 20.0;
+/// Today's circle and the selected day's ring.
+const DAY_RADIUS: f32 = 14.0;
+/// Overdue dots and times, and Minggu's numbers.
+const RED: Rgb = Rgb(255, 105, 97);
+/// Agenda rows shown; "+N lainnya" opens the Notes & To-do window for the rest.
+const AGENDA_ROWS: usize = 4;
+/// From the agenda module's top edge to its first row (the title line).
+const AGENDA_HEAD: f32 = INSET + 22.0;
+const CHECK_RING: f32 = 8.0;
+const CHECK_W: f32 = 32.0;
+const TIME_W: f32 = 44.0;
 
 fn notices(v: &Snapshot) -> &[Notice] {
     v.notices.as_deref().unwrap_or(&[])
@@ -96,6 +111,26 @@ fn cell(c: usize, top: f32, bottom: f32) -> Rect {
     let w = (WIDTH - 2.0 * (EDGE + INSET)) / 7.0;
     (left + c as f32 * w, top, left + (c + 1) as f32 * w, bottom)
 }
+/// Day grid cell `i` (0..42) of the month card at `dy`.
+fn day_cell(i: usize, dy: f32) -> Rect {
+    let top = title_row(dy).3 + 6.0 + 22.0 + (i / 7) as f32 * ROW;
+    cell(i % 7, top, top + ROW)
+}
+/// The agenda module under the month, for `n` to-dos (one row at least, for the empty line).
+fn agenda_card(dy: f32, n: usize) -> Rect {
+    let top = month_card(dy).3 + GAP;
+    (EDGE, top, WIDTH - EDGE, top + AGENDA_HEAD + n.clamp(1, AGENDA_ROWS) as f32 * ROW + 6.0)
+}
+fn agenda_row(dy: f32, i: usize) -> Rect {
+    let a = agenda_card(dy, 1);
+    let top = a.1 + AGENDA_HEAD + i as f32 * ROW;
+    (a.0 + 6.0, top, a.2 - 6.0, top + ROW)
+}
+fn more_link(dy: f32) -> Rect {
+    let a = agenda_card(dy, 1);
+    (a.2 - INSET - 84.0, a.1 + INSET - 4.0, a.2 - INSET + 4.0, a.1 + INSET + 18.0)
+}
+/// The weather and media widgets; here `dy` also counts the agenda (`Calendar::widgets_dy`).
 fn weather_widget(dy: f32) -> Rect {
     let top = month_card(dy).3 + GAP;
     (EDGE, top, (WIDTH - GAP) / 2.0, top + WIDGET_H)
@@ -121,6 +156,10 @@ enum Spot {
     Next,
     Title,
     Media,
+    /// A day of the month shown (1-based).
+    Day(u32),
+    Check(usize),
+    More,
 }
 
 pub struct Calendar {
@@ -130,12 +169,16 @@ pub struct Calendar {
     hovers: Hovers<Spot>,
     /// The month slide: progress and its direction (-1 back, 1 forward).
     slide: (Tween, f32),
+    /// The day of `month` the agenda lists.
+    selected: Option<u32>,
+    /// To-dos ticked here, drawn done until the snapshot drops them.
+    ticked: Vec<String>,
 }
 
 impl Calendar {
     pub fn new(send: fn(Command)) -> Calendar {
-        let (y, m, _) = crate::clock::today();
-        Calendar { send, month: (y, m), hovers: Hovers::default(), slide: (Tween::rest(1.0), 0.0) }
+        let (y, m, d) = crate::clock::today();
+        Calendar { send, month: (y, m), hovers: Hovers::default(), slide: (Tween::rest(1.0), 0.0), selected: Some(d), ticked: Vec::new() }
     }
 
     fn go(&mut self, delta: i32, now: Instant) {
@@ -143,6 +186,22 @@ impl Calendar {
         self.slide.0 = Tween::rest(0.0);
         self.slide.0.to(1.0, SLIDE_SECS, ease_out_cubic, now);
         self.slide.1 = delta.signum() as f32;
+        let (y, m, d) = crate::clock::today();
+        self.selected = (self.month == (y, m)).then_some(d);
+    }
+
+    /// All of the selected day's to-dos (the agenda shows `AGENDA_ROWS`).
+    fn agenda<'a>(&self, v: &'a Snapshot) -> Vec<&'a Task> {
+        match (&v.board, self.selected) {
+            (Some(b), Some(d)) => todo::on_day(b, self.month.0, self.month.1, d, crate::clock::local_offset()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The notification section's `dy` plus the agenda module: where the widgets go.
+    fn widgets_dy(&self, v: &Snapshot, dy: f32) -> f32 {
+        let a = agenda_card(dy, self.agenda(v).len());
+        dy + a.3 - a.1 + GAP
     }
 
     fn spot_at(&self, v: &Snapshot, pt: (f32, f32)) -> Option<Spot> {
@@ -160,8 +219,21 @@ impl Calendar {
             spots.push((close_button(i), Spot::Close(i)));
             spots.push((card(i), Spot::Card(i)));
         }
+        let (y, m) = self.month;
+        let lead = weekday(y, m, 1) as usize;
+        for d in 1..=days_in_month(y, m) {
+            spots.push((day_cell(lead + d as usize - 1, dy), Spot::Day(d)));
+        }
+        let rows = self.agenda(v).len();
+        for i in 0..rows.min(AGENDA_ROWS) {
+            let r = agenda_row(dy, i);
+            spots.push(((r.0, r.1, r.0 + CHECK_W, r.3), Spot::Check(i)));
+        }
+        if rows > AGENDA_ROWS {
+            spots.push((more_link(dy), Spot::More));
+        }
         if v.media.is_some() {
-            spots.push((media_widget(dy), Spot::Media));
+            spots.push((media_widget(self.widgets_dy(v, dy)), Spot::Media));
         }
         spots.into_iter().find(|(r, _)| inside(*r, pt)).map(|(_, s)| s)
     }
@@ -214,7 +286,7 @@ impl Calendar {
         }
     }
 
-    fn draw_month(&self, ui: &mut Ui, dy: f32, today: (i32, u32, u32)) {
+    fn draw_month(&self, ui: &mut Ui, dy: f32, v: &Snapshot, today: (i32, u32, u32)) {
         let now = ui.now;
         ui.module(month_card(dy), MODULE_RADIUS, 0.0);
         let (y, m) = self.month;
@@ -232,19 +304,83 @@ impl Calendar {
         for (c, initial) in INITIALS.iter().enumerate() {
             ui.centered(initial, CAPTION, cell(c, initials_top, initials_top + 16.0), WHITE, 0.45);
         }
-        let rows_top = initials_top + 22.0;
         let this_month = (y, m) == (today.0, today.1);
+        let dots = v.board.as_ref().map(|b| todo::due_days(b, y, m, unix_now(), crate::clock::local_offset()));
+        let s = ui.scale;
         for (i, (day, current)) in grid(y, m).into_iter().enumerate() {
-            let top = rows_top + (i / 7) as f32 * ROW;
-            let r = shifted(cell(i % 7, top, top + ROW));
+            let r = shifted(day_cell(i, dy));
+            let p = ui.at(r);
+            let center = ((p.0 + p.2) / 2.0, (p.1 + p.3) / 2.0);
             let is_today = current && this_month && day == today.2;
+            let lit = if current { self.hovers.lit(Spot::Day(day), now).min(1.0) } else { 0.0 };
             if is_today {
-                let p = ui.at(r);
-                let radius = 14.0 * ui.scale;
-                ui.canvas.circle(((p.0 + p.2) / 2.0, (p.1 + p.3) / 2.0), radius, ACCENT, fade * ui.alpha);
+                ui.canvas.circle(center, DAY_RADIUS * s, ACCENT, fade * ui.alpha);
+            } else if lit > 0.0 {
+                ui.canvas.circle(center, DAY_RADIUS * s, WHITE, 0.1 * lit * fade * ui.alpha);
             }
-            let alpha = if is_today { 1.0 } else if current { 0.88 } else { 0.28 };
-            ui.centered(&day.to_string(), if is_today { DAY_TODAY } else { DAY }, r, WHITE, alpha * fade);
+            if current && !is_today && self.selected == Some(day) {
+                ui.canvas.circle_outline(center, DAY_RADIUS * s, ACCENT, fade * ui.alpha, 1.5 * s);
+            }
+            let (rgb, alpha) = match (is_today, current) {
+                (true, _) => (WHITE, 1.0),
+                (false, true) if i % 7 == 6 => (RED, 0.75),
+                (false, true) => (WHITE, 0.88),
+                (false, false) => (WHITE, 0.28),
+            };
+            ui.centered(&day.to_string(), if is_today { DAY_TODAY } else { DAY }, r, rgb, alpha * fade);
+            // 4 DIP, 3 DIP under the number; white on today's accent circle.
+            if let Some(overdue) = dots.and_then(|d| d[i]) {
+                let rgb = if is_today { WHITE } else if overdue { RED } else { ACCENT };
+                ui.canvas.circle((center.0, center.1 + 12.0 * s), 2.0 * s, rgb, fade * ui.alpha);
+            }
+        }
+    }
+
+    fn draw_agenda(&self, ui: &mut Ui, dy: f32, v: &Snapshot, today: (i32, u32, u32)) {
+        let now = ui.now;
+        let tasks = self.agenda(v);
+        let a = agenda_card(dy, tasks.len());
+        ui.module(a, MODULE_RADIUS, 0.0);
+        let head = (a.0 + INSET, a.1 + INSET, a.2 - INSET - 90.0, a.1 + INSET + 14.0);
+        let first = agenda_row(dy, 0);
+        let message = (first.0 + 6.0, first.1, first.2, first.3);
+        let (y, m) = self.month;
+        let Some(d) = self.selected else {
+            ui.label("Agenda", CAPTION, head, false, 0.6);
+            ui.label("Pilih tanggal untuk melihat to-do", BODY, message, false, 0.55);
+            return;
+        };
+        let title = format!("Agenda · {}, {d} {}", DAYS[weekday(y, m, d) as usize], &MONTHS[m as usize - 1][..3]);
+        ui.label(&title, CAPTION, head, false, 0.6);
+        if tasks.is_empty() {
+            let empty = if (y, m, d) == today { "Tidak ada to-do pada hari ini" } else { "Tidak ada to-do" };
+            ui.label(empty, BODY, message, false, 0.55);
+            return;
+        }
+        if tasks.len() > AGENDA_ROWS {
+            let link = more_link(dy);
+            ui.hover_box(link, self.hovers.lit(Spot::More, now));
+            ui.label(&format!("+{} lainnya", tasks.len() - AGENDA_ROWS), CAPTION, (link.0, link.1, link.2 - 8.0, link.3), true, 0.75);
+        }
+        let (unix, offset, s) = (unix_now(), crate::clock::local_offset(), ui.scale);
+        for (i, t) in tasks.iter().take(AGENDA_ROWS).enumerate() {
+            let r = agenda_row(dy, i);
+            // The check circle, drawn as on the to-do page.
+            let (cx, cy) = (r.0 + 8.0 + CHECK_RING, (r.1 + r.3) / 2.0);
+            let box_ = (cx - CHECK_RING, cy - CHECK_RING, cx + CHECK_RING, cy + CHECK_RING);
+            let lit = self.hovers.lit(Spot::Check(i), now).min(1.0);
+            ui.canvas.rounded(ui.at(box_), CHECK_RING * s, WHITE, 0.08 * lit * ui.alpha, Some((WHITE, (0.55 + 0.3 * lit) * ui.alpha)));
+            let ticked = self.ticked.contains(&t.id);
+            if ticked {
+                ui.canvas.circle(ui.point(cx, cy), CHECK_RING * s, ACCENT, ui.alpha);
+                ui.centered(CHECK, Font::Sized(Face::Icons, false, 100), box_, WHITE, 1.0);
+            }
+            let due = t.due.unwrap_or_default();
+            let (_, _, _, hh, mm) = todo::local_parts(due, offset);
+            let (rgb, ta) = if due < unix { (RED, 1.0) } else { (WHITE, crate::glass::text_alpha(0.9)) };
+            let tr = ui.at((r.0 + CHECK_W, r.1, r.0 + CHECK_W + TIME_W, r.3));
+            ui.canvas.text_in(&format!("{hh:02}.{mm:02}"), Font::Value, tr, false, rgb, ta * ui.alpha);
+            ui.label(&t.title, BODY, (r.0 + CHECK_W + TIME_W, r.1, r.2 - 8.0, r.3), false, if ticked { 0.5 } else { 0.92 });
         }
     }
 
@@ -300,7 +436,7 @@ impl Page for Calendar {
     }
 
     fn height(&self, v: &Snapshot) -> f32 {
-        weather_widget(section_height(v)).3 + EDGE
+        weather_widget(self.widgets_dy(v, section_height(v))).3 + EDGE
     }
 
     fn draw(&mut self, ui: &mut Ui, v: &Snapshot) {
@@ -308,9 +444,11 @@ impl Page for Calendar {
         let dy = section_height(v);
         self.draw_header(ui, v, today);
         self.draw_notices(ui, v);
-        self.draw_month(ui, dy, today);
-        self.draw_weather(ui, dy, v);
-        self.draw_media(ui, dy, v);
+        self.draw_month(ui, dy, v, today);
+        self.draw_agenda(ui, dy, v, today);
+        let wy = self.widgets_dy(v, dy);
+        self.draw_weather(ui, wy, v);
+        self.draw_media(ui, wy, v);
     }
 
     fn hover(&mut self, pt: Option<(f32, f32)>, v: &Snapshot, now: Instant) -> bool {
@@ -353,6 +491,15 @@ impl Page for Calendar {
                     self.go(delta, now);
                 }
             }
+            Some(Spot::Day(d)) => self.selected = Some(d),
+            Some(Spot::Check(i)) => {
+                if let Some(t) = self.agenda(v).get(i) {
+                    self.ticked.push(t.id.clone());
+                    (self.send)(Command::Todo(Edit::SetDone { id: t.id.clone(), done: true }));
+                }
+            }
+            // shortcut: the window has no per-day view, so it opens on its last view; add one if wanted.
+            Some(Spot::More) => return Action::OpenTodo(None),
             Some(Spot::Media) => {
                 if let Some(m) = &v.media {
                     return Action::Activate(m.aumid.clone());

@@ -4,7 +4,8 @@ pub const MONTHS: [&str; 12] =
     ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"];
 /// Monday first.
 pub const DAYS: [&str; 7] = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"];
-pub const INITIALS: [&str; 7] = ["S", "S", "R", "K", "J", "S", "M"];
+/// Two letters, so Senin, Selasa and Sabtu read apart.
+pub const INITIALS: [&str; 7] = ["Sn", "Sl", "Rb", "Km", "Jm", "Sb", "Mg"];
 
 pub fn days_in_month(year: i32, month: u32) -> u32 {
     match month {
@@ -105,6 +106,13 @@ mod tests {
     fn a_month_starting_on_monday_has_no_leading_days() {
         // 1 June 2026 is a Monday.
         assert_eq!(grid(2026, 6)[0], (1, true));
+    }
+
+    #[test]
+    fn initials_are_unique_and_monday_first() {
+        let unique: std::collections::HashSet<_> = INITIALS.iter().collect();
+        assert_eq!(unique.len(), 7);
+        assert_eq!((INITIALS[0], INITIALS[6]), ("Sn", "Mg"));
     }
 
     #[test]
