@@ -19,6 +19,8 @@ const INPUT: f32 = 32.0;
 const HEADER: f32 = 24.0;
 const ROW: f32 = 30.0;
 const MESSAGE: f32 = 40.0;
+/// Shown while `data.db` cannot be opened and the store keeps trying.
+pub const STORE_ERROR: &str = "Data catatan belum bisa dibuka — mencoba lagi…";
 const LINK: f32 = 30.0;
 const GAP: f32 = 6.0;
 const OVERDUE: Rgb = Rgb(255, 99, 99);
@@ -263,7 +265,11 @@ impl Page for Todo {
             }
         }
         if let Some(m) = l.message {
-            let text = if rows.is_some() { "Tidak ada to-do hari ini" } else { "Notes & To-do belum siap" };
+            let text = match (rows.is_some(), v.store_error) {
+                (true, _) => "Tidak ada to-do hari ini",
+                (false, true) => STORE_ERROR,
+                (false, false) => "Notes & To-do belum siap",
+            };
             ui.centered(text, Font::Value, m, WHITE, 0.55);
         }
         ui.link(l.open, "Buka Notes & To-do", self.hovers.lit(Spot::Open, ui.now));

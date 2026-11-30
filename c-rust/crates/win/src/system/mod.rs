@@ -96,6 +96,8 @@ pub struct Snapshot {
     pub dnd: Option<bool>,
     /// Notes and to-dos; None until loaded, or when `data.db` could not be opened.
     pub board: Option<Arc<island_core::todo::Board>>,
+    /// `data.db` failed to open and is being tried again (no board until it opens).
+    pub store_error: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

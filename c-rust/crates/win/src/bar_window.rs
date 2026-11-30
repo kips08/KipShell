@@ -952,6 +952,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 }
                 lyric_tick(hwnd);
                 redraw(hwnd);
+                notes_window::store_error(snap.store_error);
                 if let Some(board) = &snap.board {
                     notes_window::snapshot(board);
                 }

@@ -5,6 +5,7 @@
 use super::Shared;
 use crate::store::{Opened, Store};
 use crate::{clock, toast};
+use island_core::restart_policy;
 use island_core::todo::{self, Board, Edit};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -57,12 +58,39 @@ pub fn wait_for_store(limit: Duration) {
     }
 }
 
+/// Opens `data.db`, trying again after `backoff(n)` while it fails (locked by an antivirus or a
+/// sync app at login); `failed(n)` hears each failure, n counting from 1. None once `stopped`.
+fn open_retrying(dir: &Path, stopped: impl Fn() -> bool, backoff: impl Fn(u32) -> Duration, mut failed: impl FnMut(u32)) -> Option<(Store, Opened)> {
+    let mut n = 0;
+    loop {
+        if let Ok(s) = Store::open(dir, now()) {
+            return Some(s);
+        }
+        n += 1;
+        failed(n);
+        let end = Instant::now() + backoff(n - 1);
+        // In slices, so a stop is not held up by a long wait.
+        while !stopped() && Instant::now() < end {
+            std::thread::sleep(end.saturating_duration_since(Instant::now()).min(Duration::from_millis(250)));
+        }
+        if stopped() {
+            return None;
+        }
+    }
+}
+
 pub(super) fn run(shared: &Shared, rx: &Receiver<Edit>, dir: &Path) {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let Ok((mut store, opened)) = Store::open(dir, now()) else {
-        eprintln!("system: data.db could not be opened");
+    // Edits stay queued in `rx` meanwhile and are applied once it opens.
+    let Some((mut store, opened)) = open_retrying(dir, || shared.stopped(), restart_policy::open_backoff, |n| {
+        shared.update(|s| s.store_error = true);
+        if n == 3 {
+            let _ = toast::notice("Notes & To-do belum bisa dibuka", "KipShell akan terus mencoba. Tutup aplikasi yang mungkin mengunci data.db.");
+        }
+    }) else {
         return;
     };
+    shared.update(|s| s.store_error = false);
     if opened == Opened::Recovered {
         let _ = toast::notice("Data Notes & To-do dipulihkan", "File yang rusak disimpan sebagai salinan, isinya diambil kembali.");
     }
@@ -111,4 +139,39 @@ pub(super) fn run(shared: &Shared, rx: &Receiver<Edit>, dir: &Path) {
     }
     // Edits since the last hourly copy are kept on the way out (exit or a settings restart).
     store.backup(now(), changed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_is_retried_until_data_db_frees_up() {
+        let d = std::env::temp_dir().join(format!("kipshell-store-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        // A directory named data.db: SQLite cannot open it, like a file held by another app.
+        std::fs::create_dir_all(d.join("data.db")).unwrap();
+        let mut fails = Vec::new();
+        let got = open_retrying(&d, || false, |_| Duration::ZERO, |n| {
+            fails.push(n);
+            if n == 2 {
+                std::fs::remove_dir(d.join("data.db")).unwrap();
+            }
+        });
+        assert!(got.is_some());
+        assert_eq!(fails, [1, 2]);
+        drop(got);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_stop_ends_the_retries() {
+        let d = std::env::temp_dir().join(format!("kipshell-store-retry-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("data.db")).unwrap();
+        let fails = std::cell::Cell::new(0);
+        assert!(open_retrying(&d, || fails.get() > 0, |_| Duration::from_secs(60), |_| fails.set(fails.get() + 1)).is_none());
+        assert_eq!(fails.get(), 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

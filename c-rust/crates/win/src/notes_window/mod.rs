@@ -189,6 +189,8 @@ thread_local! {
     static BOARD: RefCell<Arc<Board>> = RefCell::new(Arc::default());
     /// A board has come from the store; until then nothing can be saved, so nothing can be made.
     static LOADED: Cell<bool> = const { Cell::new(false) };
+    /// `data.db` cannot be opened yet; the store keeps trying.
+    static STORE_ERROR: Cell<bool> = const { Cell::new(false) };
     /// Set while we change a control's text ourselves (its EN_CHANGE is not typing).
     static QUIET: Cell<bool> = const { Cell::new(false) };
 }
@@ -511,6 +513,13 @@ pub fn open(focus: Option<String>) {
     let _ = hwnd;
     if let Some(id) = focus {
         focus_on(&id);
+    }
+}
+
+/// Whether `data.db` is failing to open (each new snapshot's `store_error`).
+pub fn store_error(failing: bool) {
+    if STORE_ERROR.with(|e| e.replace(failing)) != failing {
+        invalidate();
     }
 }
 
@@ -1134,7 +1143,13 @@ fn draw_detail(w: &mut Win, width: f32, height: f32, now: i64) {
     let x0 = list_end(width) + PAD;
     let right = width - PAD;
     let Some(draft) = w.draft.clone() else {
-        let text = if LOADED.with(Cell::get) { "Pilih atau buat item" } else { "Notes & To-do belum siap" };
+        let text = if LOADED.with(Cell::get) {
+            "Pilih atau buat item"
+        } else if STORE_ERROR.with(Cell::get) {
+            crate::popover::todo::STORE_ERROR
+        } else {
+            "Notes & To-do belum siap"
+        };
         w.canvas.centered(text, ROW_FONT, px(s, (list_end(width), height / 2.0 - 15.0, width, height / 2.0 + 15.0)), TEXT, 0.4);
         return;
     };

@@ -11,6 +11,17 @@ pub const MAX_CRASHES: u32 = 3;
 pub const CRASH_WINDOW: Duration = Duration::from_secs(5 * 60);
 pub const PING_INTERVAL: Duration = Duration::from_secs(2);
 
+/// How long to wait before opening `data.db` again after `attempt` (0-based) failed opens:
+/// a brief lock at login clears fast, a lasting one is not hammered.
+pub fn open_backoff(attempt: u32) -> Duration {
+    Duration::from_secs(match attempt {
+        0 => 2,
+        1 => 10,
+        2 => 30,
+        _ => 60,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExitKind {
     Clean,
@@ -93,6 +104,13 @@ mod tests {
 
     fn secs(n: u64) -> Duration {
         Duration::from_secs(n)
+    }
+
+    #[test]
+    fn open_backoff_grows_then_holds() {
+        let got: Vec<u64> = (0..6).map(|n| open_backoff(n).as_secs()).collect();
+        assert_eq!(got, [2, 10, 30, 60, 60, 60]);
+        assert_eq!(open_backoff(u32::MAX), secs(60));
     }
 
     #[test]

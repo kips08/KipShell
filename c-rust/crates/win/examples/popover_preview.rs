@@ -1,5 +1,5 @@
 //! Opens one popover page under a fake bar item with sample values, for screenshots.
-//! Usage: popover_preview [control|battery|usage|weather|calendar|todo] [seconds] [glass]
+//! Usage: popover_preview [control|battery|usage|weather|calendar|todo|todo-error] [seconds] [glass]
 
 use island_core::weather::Weather;
 use island_win::popover::{self, PageId};
@@ -87,7 +87,7 @@ fn main() {
         Some("usage") => PageId::Usage,
         Some("weather") => PageId::Weather,
         Some("calendar") => PageId::Calendar,
-        Some("todo") => PageId::Todo,
+        Some("todo" | "todo-error") => PageId::Todo,
         _ => PageId::Control,
     };
     let seconds: u64 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(4);
@@ -123,7 +123,11 @@ fn main() {
         }
         stripes.present(hwnd, width as i32 - sw, 0, 1.0).unwrap();
     }
-    popover::toggle(page, slot, 36.0, (0.0, width), scale, sample(), ignore, closed);
+    let mut snap = sample();
+    if std::env::args().nth(1).as_deref() == Some("todo-error") {
+        (snap.board, snap.store_error) = (None, true);
+    }
+    popover::toggle(page, slot, 36.0, (0.0, width), scale, snap, ignore, closed);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     let mut msg = MSG::default();
     while std::time::Instant::now() < end {
