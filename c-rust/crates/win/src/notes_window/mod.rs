@@ -561,6 +561,11 @@ fn follow_group(d: &mut Draft, b: &Board) {
     }
 }
 
+/// Saves what is typed, keeping the window (the session is ending); nothing without one.
+pub fn save_now() {
+    leave();
+}
+
 /// Saves what is typed, then closes the window (before exit, like the other windows).
 pub fn destroy() {
     leave();

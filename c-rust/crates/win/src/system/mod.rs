@@ -545,7 +545,8 @@ impl System {
         spawn("system-fast", shared.clone(), move |s| fast_loop(s, &fast_rx));
         spawn("system-slow", shared.clone(), move |s| slow_loop(s, &slow_rx));
         let (store, store_rx) = channel();
-        spawn("system-store", shared.clone(), move |s| store_worker::run(s, &store_rx));
+        let dir = island_core::paths::data_dir();
+        spawn("system-store", shared.clone(), move |s| store_worker::run(s, &store_rx, &dir));
         if config.weather {
             let city = config.city.clone();
             spawn("system-weather", shared.clone(), move |s| weather_loop(s, city.as_deref()));
@@ -589,6 +590,16 @@ impl System {
     /// Asks the workers to finish; they are not waited for (process exit ends them).
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Only the store worker, on `dir`: tests need no radios, media or network.
+    #[cfg(test)]
+    pub(crate) fn store_only(dir: std::path::PathBuf) -> System {
+        let (state, stop, media) = (Arc::new(Mutex::new(Snapshot::default())), Arc::new(AtomicBool::new(false)), Arc::new(MediaSlot::default()));
+        let shared = Shared { state: state.clone(), stop: stop.clone(), notify: 0, msg: 0, media: media.clone(), epoch: Instant::now() };
+        let (store, store_rx) = channel();
+        spawn("system-store", shared, move |s| store_worker::run(s, &store_rx, &dir));
+        System { fast: channel().0, slow: channel().0, store, state, stop, media }
     }
 }
 

@@ -205,6 +205,12 @@ thread_local! {
     static BAR_HWND: Cell<HWND> = Cell::new(HWND(std::ptr::null_mut()));
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests hand `run` a System here; it starts none of its own under test.
+    static TEST_SYSTEM: RefCell<Option<System>> = const { RefCell::new(None) };
+}
+
 /// Runs a callback with no borrow held: a message re-entering wndproc while it runs
 /// (any cross-process send can dispatch one) finds the slot empty and skips it.
 fn call(slot: &'static std::thread::LocalKey<Callback>) {
@@ -1098,6 +1104,13 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             }
             TASKBAR_CREATED_MSG.with(|m| m.set(0));
             appbar::unregister(hwnd);
+            // Windows may end the process once this returns: run()'s teardown never comes, so
+            // save typed text, close the store's channel and let it apply what is queued.
+            notes_window::save_now();
+            if let Some(system) = with_bar(|bar| bar.system.take()).flatten() {
+                system.stop();
+            }
+            system::wait_for_store(std::time::Duration::from_secs(2));
             call(&END_SESSION);
             LRESULT(0)
         }
@@ -1195,7 +1208,10 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     if !cfg!(test) {
         toast::install();
     }
-    let system = (!cfg!(test)).then(|| System::start(hwnd, MSG_SYSTEM, system::Config { weather: settings.weather, city: settings.city.clone(), lyrics: settings.lyrics }, Snapshot::default()));
+    #[cfg(test)]
+    let system = TEST_SYSTEM.with(|s| s.borrow_mut().take());
+    #[cfg(not(test))]
+    let system = Some(System::start(hwnd, MSG_SYSTEM, system::Config { weather: settings.weather, city: settings.city.clone(), lyrics: settings.lyrics }, Snapshot::default()));
     BAR.with(|b| {
         *b.borrow_mut() = Some(Bar {
             canvas,
@@ -1334,6 +1350,39 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         });
+    }
+
+    #[test]
+    fn ending_the_session_lets_the_store_apply_queued_edits_and_finish() {
+        use island_core::todo::Kind;
+        let dir = std::env::temp_dir().join(format!("kipshell-test-endsession-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let group = {
+            let (s, _) = crate::store::Store::open(&dir, 0).unwrap();
+            s.load().unwrap().groups.iter().find(|g| g.builtin && g.kind == Kind::Task).unwrap().id.clone()
+        };
+        let id = "{00000000-0000-0000-0000-0000000000B1}".to_owned();
+        let sys = System::store_only(dir.clone());
+        sys.send(system::Command::Todo(Edit::AddTask { id: id.clone(), group, title: "Beli susu".into(), due: None, parent: None }));
+        TEST_SYSTEM.with(|s| *s.borrow_mut() = Some(sys));
+        let waited = std::rc::Rc::new(Cell::new(std::time::Duration::MAX));
+        let seen = waited.clone();
+        end_session_soon();
+        let code = run(None, move || {
+            // Windows may end the process right after WM_ENDSESSION: the store must be done by now.
+            let t = Instant::now();
+            system::wait_for_store(std::time::Duration::from_secs(2));
+            seen.set(t.elapsed());
+            // SAFETY: reads this thread's id; posts a close to our own window.
+            let _ = unsafe { PostMessageW(bar_of(GetCurrentThreadId()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        });
+        assert_eq!(code, 0);
+        assert!(waited.get() < std::time::Duration::from_millis(500), "store still running at end of session: {:?}", waited.get());
+        let (s, _) = crate::store::Store::open(&dir, 0).unwrap();
+        assert!(s.load().unwrap().tasks.iter().any(|t| t.id == id));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

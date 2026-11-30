@@ -6,6 +6,7 @@ use super::Shared;
 use crate::store::{Opened, Store};
 use crate::{clock, toast};
 use island_core::todo::{self, Board, Edit};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -56,9 +57,9 @@ pub fn wait_for_store(limit: Duration) {
     }
 }
 
-pub(super) fn run(shared: &Shared, rx: &Receiver<Edit>) {
+pub(super) fn run(shared: &Shared, rx: &Receiver<Edit>, dir: &Path) {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let Ok((mut store, opened)) = Store::open(&island_core::paths::data_dir(), now()) else {
+    let Ok((mut store, opened)) = Store::open(dir, now()) else {
         eprintln!("system: data.db could not be opened");
         return;
     };
