@@ -1336,7 +1336,9 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         let noticed = island_core::settings::read_key::<String>(&settings_path, NOTICED);
         if let Some((title, body)) = island_core::search::hotkey_notice(chosen, noticed.as_deref()) {
             let _ = toast::notice(&title, body);
-            let _ = island_core::settings::write_key(&settings_path, NOTICED, &chosen.unwrap_or(""));
+        }
+        if let Some(now) = island_core::search::hotkey_noticed(chosen, noticed.as_deref()) {
+            let _ = island_core::settings::write_key(&settings_path, NOTICED, &now);
         }
     }
     let _ = scene::watch_foreground(hwnd, MSG_FOREGROUND);

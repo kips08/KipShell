@@ -41,7 +41,7 @@ pub fn first_hotkey(mut register: impl FnMut(u32) -> bool) -> Option<&'static st
 }
 
 /// The toast (title, body) for a shortcut other than Alt+Space, unless `noticed` (the label last
-/// told, "" for none) already says it. The caller then saves `chosen.unwrap_or("")` as noticed.
+/// told, "" for none) already says it.
 pub fn hotkey_notice(chosen: Option<&str>, noticed: Option<&str>) -> Option<(String, &'static str)> {
     if chosen == Some(HOTKEYS[0].1) || noticed == Some(chosen.unwrap_or("")) {
         return None;
@@ -50,6 +50,13 @@ pub fn hotkey_notice(chosen: Option<&str>, noticed: Option<&str>) -> Option<(Str
         Some(label) => (format!("Pencarian cepat: {label}"), "Alt+Spasi sudah dipakai aplikasi lain."),
         None => ("Pencarian cepat tidak aktif".to_string(), "Semua pintasan pencarian sudah dipakai aplikasi lain."),
     })
+}
+
+/// What to save as noticed (None: unchanged). Missing counts as Alt+Space, and Alt+Space coming
+/// back is saved too, so losing it again later is told again.
+pub fn hotkey_noticed(chosen: Option<&'static str>, noticed: Option<&str>) -> Option<&'static str> {
+    let now = chosen.unwrap_or("");
+    (noticed.unwrap_or(HOTKEYS[0].1) != now).then_some(now)
 }
 
 pub fn section_title(kind: Kind) -> &'static str {
@@ -223,6 +230,18 @@ mod tests {
         assert_eq!(hotkey_notice(Some("Win+Alt+Spasi"), Some("Ctrl+Alt+Spasi")).unwrap().0, "Pencarian cepat: Win+Alt+Spasi");
         assert_eq!(hotkey_notice(None, Some("Ctrl+Alt+Spasi")).unwrap().1, "Semua pintasan pencarian sudah dipakai aplikasi lain.");
         assert_eq!(hotkey_notice(None, Some("")), None);
+    }
+
+    #[test]
+    fn hotkey_noticed_forgets_a_fallback_once_alt_space_is_back() {
+        assert_eq!(hotkey_noticed(Some("Alt+Spasi"), None), None);
+        assert_eq!(hotkey_noticed(Some("Ctrl+Alt+Spasi"), None), Some("Ctrl+Alt+Spasi"));
+        assert_eq!(hotkey_noticed(Some("Ctrl+Alt+Spasi"), Some("Ctrl+Alt+Spasi")), None);
+        assert_eq!(hotkey_noticed(None, Some("Ctrl+Alt+Spasi")), Some(""));
+        // Alt+Space free again: remember it, so losing it later is told again.
+        assert_eq!(hotkey_noticed(Some("Alt+Spasi"), Some("Ctrl+Alt+Spasi")), Some("Alt+Spasi"));
+        assert_eq!(hotkey_noticed(Some("Alt+Spasi"), Some("Alt+Spasi")), None);
+        assert!(hotkey_notice(Some("Ctrl+Alt+Spasi"), Some("Alt+Spasi")).is_some());
     }
 
     fn hit(kind: Kind, label: &str) -> Hit {

@@ -487,12 +487,12 @@ fn create(snap: Snapshot) -> windows::core::Result<HWND> {
     Ok(hwnd)
 }
 
-/// Alt+Space: opens the search with `snap`'s to-dos and notes, or closes it when open.
-/// Called on the bar's thread, the one that opens the search.
+/// The shortcut shown in the empty field. Called on the bar's thread, the one that opens the search.
 pub fn set_hotkey(label: &'static str) {
     HOTKEY.with(|h| h.set(label));
 }
 
+/// The shortcut: opens the search with `snap`'s to-dos and notes, or closes it when open.
 pub fn toggle(snap: Snapshot) {
     if is_open() {
         close();
