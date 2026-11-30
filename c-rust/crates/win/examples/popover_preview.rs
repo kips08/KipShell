@@ -117,9 +117,16 @@ fn main() {
         };
         let (sw, sh) = (700, 700);
         stripes.begin(sw, sh, 1.0).unwrap();
-        for i in 0..18 {
-            let rgb = [Rgb(255, 60, 60), Rgb(60, 200, 90), Rgb(60, 120, 255), Rgb(255, 220, 40)][i % 4];
-            stripes.fill((i as f32 * 40.0, 0.0, i as f32 * 40.0 + 20.0, sh as f32), rgb, 1.0);
+        // PREVIEW_BACKDROP=bright|dark: a solid page instead, to check the glass dim adapts.
+        match std::env::var("PREVIEW_BACKDROP").as_deref() {
+            Ok("bright") => stripes.fill((0.0, 0.0, sw as f32, sh as f32), Rgb(245, 245, 240), 1.0),
+            Ok("dark") => stripes.fill((0.0, 0.0, sw as f32, sh as f32), Rgb(20, 22, 30), 1.0),
+            _ => {
+                for i in 0..18 {
+                    let rgb = [Rgb(255, 60, 60), Rgb(60, 200, 90), Rgb(60, 120, 255), Rgb(255, 220, 40)][i % 4];
+                    stripes.fill((i as f32 * 40.0, 0.0, i as f32 * 40.0 + 20.0, sh as f32), rgb, 1.0);
+                }
+            }
         }
         stripes.present(hwnd, width as i32 - sw, 0, 1.0).unwrap();
     }

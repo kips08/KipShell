@@ -19,6 +19,7 @@ pub mod usage;
 pub mod weather;
 pub mod wifi;
 pub mod motion;
+pub mod glass;
 pub mod control_layout;
 pub mod media;
 pub mod lyrics;

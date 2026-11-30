@@ -38,9 +38,11 @@ pub const FILL_ALPHA: f32 = 0.34;
 const DOWN: i32 = 4;
 /// Box-blur passes over the small capture (each 3x3).
 const BLUR_PASSES: usize = 2;
-/// The dimming over the glass that keeps white text readable on bright backgrounds.
+/// The dimming over the glass that keeps white text readable on bright backgrounds; how much
+/// follows the backdrop's brightness (island_core::glass::glass_dim).
 const DIM: Rgb = Rgb(18, 18, 22);
-const DIM_ALPHA: f32 = 0.32;
+/// Vibrancy: the capture's colour is pushed this much away from grey, so the glass looks alive.
+const SATURATION: f32 = 1.2;
 /// Without a capture yet (glass just turned on with the window open): nearly solid.
 const NO_SHOT_ALPHA: f32 = 0.9;
 
@@ -52,6 +54,25 @@ pub struct Shot {
     pub origin: (i32, i32),
     /// Bumped per capture, so canvases know when to rebuild their bitmap of it.
     pub generation: u64,
+}
+
+impl Shot {
+    /// Mean relative luminance (0..1, on gamma values, which errs toward dimming more) of the
+    /// capture under `rect` (screen px: left, top, right, bottom), every 2nd pixel; 0 off the shot.
+    pub fn mean_luminance(&self, rect: (i32, i32, i32, i32)) -> f32 {
+        let col = |x: i32| ((x - self.origin.0) / DOWN).clamp(0, self.w as i32) as usize;
+        let row = |y: i32| ((y - self.origin.1) / DOWN).clamp(0, self.h as i32) as usize;
+        let (mut sum, mut n) = (0.0f32, 0u32);
+        for y in (row(rect.1)..row(rect.3)).step_by(2) {
+            for x in (col(rect.0)..col(rect.2)).step_by(2) {
+                let i = (y * self.w as usize + x) * 4;
+                let p = &self.px[i..i + 3];
+                sum += 0.0722 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.2126 * p[2] as f32;
+                n += 1;
+            }
+        }
+        if n == 0 { 0.0 } else { sum / n as f32 / 255.0 }
+    }
 }
 
 thread_local! {
@@ -145,6 +166,7 @@ fn grab(screen: RECT) -> Option<Shot> {
     for _ in 0..BLUR_PASSES {
         px = box_blur(&px, sw as usize, sh as usize);
     }
+    saturate(&mut px, SATURATION);
     px.chunks_mut(4).for_each(|p| p[3] = 255);
     Some(Shot { px, w: sw as u32, h: sh as u32, origin: (screen.left, screen.top), generation: 0 })
 }
@@ -169,6 +191,14 @@ fn box_blur(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
+/// Pushes each BGRA pixel's colour `amount` times away from its grey (alpha left as is).
+fn saturate(px: &mut [u8], amount: f32) {
+    for p in px.chunks_mut(4) {
+        let l = 0.0722 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.2126 * p[2] as f32;
+        p[..3].iter_mut().for_each(|c| *c = (l + (*c as f32 - l) * amount).round().clamp(0.0, 255.0) as u8);
+    }
+}
+
 /// A panel's background at window position `at` (screen px): solid with a faint border, or
 /// glass (the capture behind it, dimmed, with the specular edge).
 pub fn panel(canvas: &mut Canvas, shape: (f32, f32, f32, f32), radius: f32, bg: Rgb, at: (i32, i32)) {
@@ -179,7 +209,9 @@ pub fn panel(canvas: &mut Canvas, shape: (f32, f32, f32, f32), radius: f32, bg: 
     match SHOT.with(|s| s.borrow().clone()) {
         Some(shot) => {
             canvas.backdrop(&shot, DOWN as f32, (shot.origin.0 - at.0) as f32, (shot.origin.1 - at.1) as f32, shape, radius);
-            canvas.rounded(shape, radius, DIM, DIM_ALPHA, None);
+            // Shapes are window px and `at` is the window's screen px.
+            let rect = (at.0 + shape.0 as i32, at.1 + shape.1 as i32, at.0 + shape.2 as i32, at.1 + shape.3 as i32);
+            canvas.rounded(shape, radius, DIM, island_core::glass::glass_dim(shot.mean_luminance(rect)), None);
         }
         None => canvas.rounded(shape, radius, bg, NO_SHOT_ALPHA, None),
     }
@@ -236,5 +268,31 @@ mod tests {
         let out = box_blur(&src, 3, 1);
         assert_eq!(&out[4..8], &[85, 85, 85, 255], "the middle averages all three");
         assert_eq!(&out[0..4], &[127, 127, 127, 255], "an edge averages the two it has");
+    }
+
+    #[test]
+    fn saturate_pushes_colour_away_from_grey_and_leaves_grey_alone() {
+        let mut px = [100, 100, 100, 255, 50, 100, 250, 255];
+        saturate(&mut px, 1.2);
+        assert_eq!(&px[0..4], &[100, 100, 100, 255]);
+        // BGRA: red 250 rises (clamped), blue 50 falls.
+        assert!(px[6] == 255 && px[4] < 50, "{px:?}");
+    }
+
+    #[test]
+    fn mean_luminance_reads_only_the_pixels_under_the_rect() {
+        // 4x2 at DOWN: left half white, right half black, origin (100, 0).
+        let mut px = Vec::new();
+        for _ in 0..2 {
+            for x in 0..4 {
+                let v = if x < 2 { 255 } else { 0 };
+                px.extend([v, v, v, 255]);
+            }
+        }
+        let shot = Shot { px, w: 4, h: 2, origin: (100, 0), generation: 1 };
+        let d = DOWN;
+        assert!((shot.mean_luminance((100, 0, 100 + 2 * d, 2 * d)) - 1.0).abs() < 1e-3);
+        assert_eq!(shot.mean_luminance((100 + 2 * d, 0, 100 + 4 * d, 2 * d)), 0.0);
+        assert_eq!(shot.mean_luminance((0, 0, 10, 10)), 0.0, "off the shot");
     }
 }
