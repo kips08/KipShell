@@ -119,6 +119,25 @@ pub fn drop_word(s: &mut String) {
     s.truncate(kept);
 }
 
+/// The row selected after typing: none while the search words are empty (Spotlight does the
+/// same), so a reflex Enter on a fresh panel does not run the first action (Kunci layar).
+pub fn first_selected(query: &str, rows: usize) -> Option<usize> {
+    (!query.trim().is_empty() && rows > 0).then_some(0)
+}
+
+/// WM_CHAR hands over UTF-16 units one at a time: a high surrogate waits in `high` for its low half.
+pub fn utf16_char(high: &mut Option<u16>, unit: u32) -> Option<char> {
+    let unit = unit as u16;
+    match (high.take(), unit) {
+        (_, 0xD800..=0xDBFF) => {
+            *high = Some(unit);
+            None
+        }
+        (Some(h), 0xDC00..=0xDFFF) => char::decode_utf16([h, unit]).next()?.ok(),
+        (_, u) => char::from_u32(u32::from(u)),
+    }
+}
+
 /// Results in section order, best first in each, at most `PER_SECTION` per section and `max` in
 /// all; the same app twice (all-users and own Start menu) shows once. An empty query shows the
 /// actions only. To-do and note hits come already matched on title and body (`board_hits`), so
@@ -143,7 +162,8 @@ pub fn rank(query: &str, hits: Vec<Hit>, max: usize) -> Vec<Hit> {
     let mut out: Vec<Hit> = Vec::new();
     for (_, h) in scored {
         let in_section = out.iter().filter(|o| o.kind == h.kind).count();
-        let twin = out.iter().any(|o| o.kind == h.kind && o.label.eq_ignore_ascii_case(&h.label));
+        // Only apps: two to-dos or notes may share a title and each must stay reachable.
+        let twin = h.kind == Kind::App && out.iter().any(|o| o.kind == Kind::App && o.label.eq_ignore_ascii_case(&h.label));
         if in_section < PER_SECTION && !twin && out.len() < max {
             out.push(h);
         }
@@ -224,6 +244,32 @@ mod tests {
     fn the_same_app_from_both_start_menus_shows_once() {
         let out = rank("code", vec![hit(Kind::App, "Visual Studio Code"), hit(Kind::App, "Visual Studio Code")], MAX_ROWS);
         assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn nothing_is_selected_until_something_is_typed() {
+        // Enter on an empty field must not lock the screen by reflex.
+        assert_eq!(first_selected("  ", 4), None);
+        assert_eq!(first_selected("kun", 0), None);
+        assert_eq!(first_selected("kun", 3), Some(0));
+    }
+
+    #[test]
+    fn two_to_dos_with_the_same_title_both_show() {
+        let a = Hit { kind: Kind::Todo, label: "Beli susu".into(), detail: String::new(), key: "a".into() };
+        let b = Hit { key: "b".into(), ..a.clone() };
+        assert_eq!(rank("susu", vec![a, b], MAX_ROWS).len(), 2);
+    }
+
+    #[test]
+    fn surrogate_pairs_make_one_char() {
+        let mut high = None;
+        assert_eq!(utf16_char(&mut high, 0xD83D), None);
+        assert_eq!(utf16_char(&mut high, 0xDE00), Some('\u{1F600}'));
+        assert_eq!(utf16_char(&mut high, u32::from('a')), Some('a'));
+        // A lone low half is dropped.
+        assert_eq!(utf16_char(&mut high, 0xDE00), None);
+        assert_eq!(high, None);
     }
 
     #[test]

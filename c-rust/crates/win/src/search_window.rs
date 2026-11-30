@@ -20,7 +20,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
     SetTimer, ShowWindow, SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_TIMER,
     WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -56,7 +56,13 @@ struct Search {
     typed: Instant,
     text: String,
     hits: Vec<Hit>,
-    sel: usize,
+    /// None until something is typed (`search::first_selected`).
+    sel: Option<usize>,
+    /// A high surrogate from WM_CHAR waiting for its low half.
+    high: Option<u16>,
+    /// The foreground window right after the open: when it changes and it is not us (the
+    /// foreground lock refused us, so no WA_INACTIVE ever comes), the panel closes.
+    fg: HWND,
     snap: Snapshot,
     /// Where the cursor last was (window px): the move Windows sends when the panel appears
     /// under a still cursor must not take the selection from the keyboard.
@@ -117,7 +123,7 @@ fn apps() -> Arc<Vec<(String, String)>> {
     APPS.lock().ok().and_then(|a| a.as_ref().map(|(_, l)| l.clone())).unwrap_or_default()
 }
 
-/// Recomputes the results for what is typed; the first row is selected.
+/// Recomputes the results for what is typed; the first row is selected once something is.
 fn refresh(s: &mut Search) {
     let terms = search::terms(&s.text);
     let mut hits: Vec<Hit> = apps().iter().map(|(name, path)| Hit { kind: Kind::App, label: name.clone(), detail: String::new(), key: path.clone() }).collect();
@@ -135,7 +141,7 @@ fn refresh(s: &mut Search) {
     if let Some(label) = add {
         s.hits.insert(0, Hit { kind: Kind::Action, label, detail: "Enter".into(), key: search::ADD.into() });
     }
-    s.sel = 0;
+    s.sel = search::first_selected(terms, s.hits.len());
 }
 
 enum Line {
@@ -241,7 +247,7 @@ fn render(s: &mut Search) {
             Line::Header(kind) => ui.label(search::section_title(kind), Font::Sized(Face::Text, true, 110), (24.0, y0 + 6.0, WIDTH - 24.0, y1), false, 0.6),
             Line::Row(i) => {
                 let hit = &s.hits[i];
-                if i == s.sel {
+                if Some(i) == s.sel {
                     let rr = ui.at((8.0, y0, WIDTH - 8.0, y1));
                     ui.canvas.rounded(rr, 10.0 * sc, ACCENT, 0.85, None);
                 }
@@ -336,13 +342,19 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             });
         }
         WM_TIMER if wparam.0 == BLINK => {
-            with(render);
+            // SAFETY: reads the foreground window; no arguments.
+            let fg = unsafe { GetForegroundWindow() };
+            if with(|s| fg != s.hwnd && fg != s.fg) == Some(true) {
+                close();
+            } else {
+                with(render);
+            }
         }
         MSG_APPS => {
             with(|s| {
                 let sel = s.sel;
                 refresh(s);
-                s.sel = sel.min(s.hits.len().saturating_sub(1));
+                s.sel = sel.map(|i| i.min(s.hits.len().saturating_sub(1))).filter(|_| !s.hits.is_empty());
                 render(s);
             });
         }
@@ -352,9 +364,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let todo = with(|s| {
                 let n = s.hits.len();
                 match vk {
-                    _ if vk == VK_DOWN.0 && n > 0 => s.sel = (s.sel + 1) % n,
-                    _ if vk == VK_UP.0 && n > 0 => s.sel = (s.sel + n - 1) % n,
-                    _ if vk == VK_RETURN.0 => return s.hits.get(s.sel).cloned().map(|h| Some((h, s.text.clone(), s.snap.dnd))),
+                    _ if vk == VK_DOWN.0 && n > 0 => s.sel = Some(s.sel.map_or(0, |i| (i + 1) % n)),
+                    _ if vk == VK_UP.0 && n > 0 => s.sel = Some(s.sel.map_or(n - 1, |i| (i + n - 1) % n)),
+                    _ if vk == VK_RETURN.0 => return s.sel.and_then(|i| s.hits.get(i)).cloned().map(|h| Some((h, s.text.clone(), s.snap.dnd))),
                     // Esc clears what was typed first, closes on a second press.
                     _ if vk == VK_ESCAPE.0 && !s.text.is_empty() => {
                         s.text.clear();
@@ -375,34 +387,33 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             }
         }
         WM_CHAR => {
-            if let Some(c) = char::from_u32(wparam.0 as u32) {
-                with(|s| {
-                    match c {
-                        '\u{8}' => {
-                            s.text.pop();
-                        }
-                        // Ctrl+Backspace.
-                        '\u{7f}' => search::drop_word(&mut s.text),
-                        // Ctrl+V.
-                        '\u{16}' => {
-                            let pasted = clipboard_text(HWND::default()).unwrap_or_default();
-                            s.text.extend(pasted.chars().filter(|c| !c.is_control()));
-                        }
-                        c if !c.is_control() => s.text.push(c),
-                        _ => return,
+            with(|s| {
+                let Some(c) = search::utf16_char(&mut s.high, wparam.0 as u32) else { return };
+                match c {
+                    '\u{8}' => {
+                        s.text.pop();
                     }
-                    s.text = s.text.chars().take(TEXT_MAX).collect();
-                    typed(s);
-                });
-            }
+                    // Ctrl+Backspace.
+                    '\u{7f}' => search::drop_word(&mut s.text),
+                    // Ctrl+V.
+                    '\u{16}' => {
+                        let pasted = clipboard_text(HWND::default()).unwrap_or_default();
+                        s.text.extend(pasted.chars().filter(|c| !c.is_control()));
+                    }
+                    c if !c.is_control() => s.text.push(c),
+                    _ => return,
+                }
+                s.text = s.text.chars().take(TEXT_MAX).collect();
+                typed(s);
+            });
         }
         WM_MOUSEMOVE => {
             with(|s| {
                 if std::mem::replace(&mut s.mouse, Some(lparam.0)).is_none_or(|m| m == lparam.0) {
                     return;
                 }
-                if let Some(i) = row_at(s, lparam).filter(|&i| i != s.sel) {
-                    s.sel = i;
+                if let Some(i) = row_at(s, lparam).filter(|&i| Some(i) != s.sel) {
+                    s.sel = Some(i);
                     render(s);
                 }
             });
@@ -455,7 +466,9 @@ fn create(snap: Snapshot) -> windows::core::Result<HWND> {
         typed: now,
         text: String::new(),
         hits: Vec::new(),
-        sel: 0,
+        sel: None,
+        high: None,
+        fg: HWND::default(),
         snap,
         mouse: None,
     };
@@ -482,6 +495,9 @@ pub fn toggle(snap: Snapshot) {
         let _ = ShowWindow(hwnd, SW_SHOWNA);
         let _ = SetForegroundWindow(hwnd);
     }
+    // SAFETY: reads the foreground window; no arguments.
+    let fg = unsafe { GetForegroundWindow() };
+    with(|s| s.fg = fg);
 }
 
 pub fn is_open() -> bool {
