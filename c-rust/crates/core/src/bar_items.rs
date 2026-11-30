@@ -11,11 +11,13 @@ pub enum ItemId {
     Volume,
     Battery,
     ControlCenter,
+    /// The nearest deadline ("Kirim laporan · 14.30"); clicking opens the to-do window.
+    Next,
     Todo,
     Clock,
 }
 
-pub const DEFAULT_ITEMS: [ItemId; 11] = [
+pub const DEFAULT_ITEMS: [ItemId; 12] = [
     ItemId::Tray,
     ItemId::Lyrics,
     ItemId::Media,
@@ -25,6 +27,7 @@ pub const DEFAULT_ITEMS: [ItemId; 11] = [
     ItemId::Volume,
     ItemId::Battery,
     ItemId::ControlCenter,
+    ItemId::Next,
     ItemId::Todo,
     ItemId::Clock,
 ];
@@ -45,7 +48,7 @@ pub enum PageKind {
 }
 
 impl ItemId {
-    /// None for the tray, whose icons act on click themselves.
+    /// None for the tray and the next deadline, which act on click themselves.
     pub fn page(self) -> Option<PageKind> {
         Some(match self {
             ItemId::Wifi => PageKind::Wifi,
@@ -58,7 +61,7 @@ impl ItemId {
             ItemId::Lyrics => PageKind::Lyrics,
             ItemId::Clock => PageKind::Calendar,
             ItemId::Todo => PageKind::Todo,
-            ItemId::Tray => return None,
+            ItemId::Tray | ItemId::Next => return None,
         })
     }
 
@@ -74,6 +77,7 @@ impl ItemId {
             ItemId::Volume => "volume",
             ItemId::Battery => "battery",
             ItemId::ControlCenter => "controlCenter",
+            ItemId::Next => "next",
             ItemId::Todo => "todo",
             ItemId::Clock => "clock",
         }
@@ -91,6 +95,7 @@ impl ItemId {
             ItemId::Volume => "Volume",
             ItemId::Battery => "Baterai",
             ItemId::ControlCenter => "Pusat Kontrol",
+            ItemId::Next => "Tenggat berikutnya",
             ItemId::Todo => "To-do",
             ItemId::Clock => "Jam",
         }
@@ -107,6 +112,7 @@ impl ItemId {
             "volume" => ItemId::Volume,
             "battery" => ItemId::Battery,
             "controlCenter" => ItemId::ControlCenter,
+            "next" => ItemId::Next,
             "todo" => ItemId::Todo,
             "clock" => ItemId::Clock,
             _ => return None,
@@ -131,12 +137,24 @@ pub fn items(list: Option<&[String]>, weather: bool, usage: bool) -> Vec<ItemId>
     out
 }
 
-/// A saved `bar.items` from before the to-do item: `"todo"` goes before the clock (or last).
-/// Run once (`bar.itemsVersion` < 2), so a user who removes it later keeps it removed.
-pub fn with_new_items(mut saved: Vec<String>) -> Vec<String> {
-    if !saved.iter().any(|s| s == "todo") {
-        let at = saved.iter().position(|s| s == "clock").unwrap_or(saved.len());
-        saved.insert(at, "todo".to_owned());
+/// The `bar.itemsVersion` that has every item below.
+pub const ITEMS_VERSION: u32 = 3;
+
+/// Adds the items newer than a saved `bar.items` of `version`: `"todo"` (2) before the clock,
+/// `"next"` (3) before the to-do or the clock (or last). Run once per version, so a user who
+/// removes one later keeps it removed.
+pub fn with_new_items(mut saved: Vec<String>, version: u32) -> Vec<String> {
+    let mut add = |name: &str, before: &[&str]| {
+        if !saved.iter().any(|s| s == name) {
+            let at = before.iter().find_map(|b| saved.iter().position(|s| s == b)).unwrap_or(saved.len());
+            saved.insert(at, name.to_owned());
+        }
+    };
+    if version < 2 {
+        add("todo", &["clock"]);
+    }
+    if version < 3 {
+        add("next", &["todo", "clock"]);
     }
     saved
 }
@@ -154,7 +172,7 @@ mod tests {
     fn default_order_when_missing() {
         assert_eq!(items(None, true, true), DEFAULT_ITEMS.to_vec());
         assert_eq!(DEFAULT_ITEMS[0], Tray);
-        assert_eq!(DEFAULT_ITEMS[10], Clock);
+        assert_eq!(DEFAULT_ITEMS[11], Clock);
     }
 
     #[test]
@@ -189,14 +207,29 @@ mod tests {
     #[test]
     fn todo_opens_its_page() {
         assert_eq!(Todo.page(), Some(PageKind::Todo));
-        assert_eq!(DEFAULT_ITEMS[9], Todo);
+        assert_eq!(DEFAULT_ITEMS[10], Todo);
     }
 
     #[test]
     fn saved_list_gets_todo_before_clock_once() {
-        assert_eq!(with_new_items(list(&["wifi", "clock"])), list(&["wifi", "todo", "clock"]));
-        assert_eq!(with_new_items(list(&["clock", "todo"])), list(&["clock", "todo"]));
-        assert_eq!(with_new_items(list(&["wifi"])), list(&["wifi", "todo"]));
+        assert_eq!(with_new_items(list(&["wifi", "clock"]), 0), list(&["wifi", "next", "todo", "clock"]));
+        assert_eq!(with_new_items(list(&["clock", "todo"]), 1), list(&["clock", "next", "todo"]));
+        assert_eq!(with_new_items(list(&["wifi"]), 0), list(&["wifi", "next", "todo"]));
+    }
+
+    #[test]
+    fn next_sits_before_todo_and_opens_no_page() {
+        assert_eq!(Next.page(), None);
+        assert_eq!(DEFAULT_ITEMS[9], Next);
+        assert_eq!(Next.label(), "Tenggat berikutnya");
+    }
+
+    #[test]
+    fn saved_list_gets_next_before_todo_once() {
+        assert_eq!(with_new_items(list(&["todo", "clock"]), 2), list(&["next", "todo", "clock"]));
+        assert_eq!(with_new_items(list(&["wifi", "clock"]), 2), list(&["wifi", "next", "clock"]), "a removed to-do stays removed");
+        assert_eq!(with_new_items(list(&["wifi"]), 2), list(&["wifi", "next"]));
+        assert_eq!(with_new_items(list(&["next", "todo"]), 2), list(&["next", "todo"]));
     }
 
     #[test]

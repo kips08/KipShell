@@ -84,11 +84,12 @@ impl Settings {
 
     /// Adds items newer than the saved `bar.items` once; true when something changed (save it).
     pub fn upgrade_items(&mut self) -> bool {
-        if self.items_version >= 2 {
+        let version = self.items_version;
+        if version >= crate::bar_items::ITEMS_VERSION {
             return false;
         }
-        self.items = self.items.take().map(crate::bar_items::with_new_items);
-        self.items_version = 2;
+        self.items = self.items.take().map(|l| crate::bar_items::with_new_items(l, version));
+        self.items_version = crate::bar_items::ITEMS_VERSION;
         true
     }
 
@@ -185,8 +186,8 @@ mod tests {
     fn saved_items_get_todo_once() {
         let mut s = Settings { items: Some(vec!["wifi".into(), "clock".into()]), ..Settings::default() };
         assert!(s.upgrade_items());
-        assert_eq!(s.items, Some(vec!["wifi".to_string(), "todo".to_string(), "clock".to_string()]));
-        assert_eq!(s.items_version, 2);
+        assert_eq!(s.items, Some(vec!["wifi".to_string(), "next".to_string(), "todo".to_string(), "clock".to_string()]));
+        assert_eq!(s.items_version, 3);
         // Removed by the user afterwards: stays removed.
         s.items = Some(vec!["clock".into()]);
         assert!(!s.upgrade_items());

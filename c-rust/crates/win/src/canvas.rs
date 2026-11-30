@@ -298,13 +298,18 @@ impl Canvas {
 
     /// Width of `s` in pixels on one line.
     pub fn measure(&mut self, s: &str, font: Font) -> f32 {
+        self.measure_cut(s, font, f32::MAX)
+    }
+
+    /// Width `text` would use with the same `max_width`: the ellipsis-cut width when it doesn't fit.
+    pub fn measure_cut(&mut self, s: &str, font: Font, max_width: f32) -> f32 {
         let Some(format) = self.layout_format(font) else { return 0.0 };
         let text: Vec<u16> = s.encode_utf16().collect();
         let mut metrics = DWRITE_TEXT_METRICS::default();
         // SAFETY: lays out an owned UTF-16 buffer and reads its metrics.
         unsafe {
-            match self.dwrite.CreateTextLayout(&text, &format, f32::MAX, self.height as f32) {
-                Ok(layout) if layout.GetMetrics(&mut metrics).is_ok() => metrics.width,
+            match self.dwrite.CreateTextLayout(&text, &format, max_width.max(1.0), self.height as f32) {
+                Ok(layout) if layout.GetMetrics(&mut metrics).is_ok() => metrics.width.min(max_width),
                 _ => 0.0,
             }
         }

@@ -136,6 +136,8 @@ pub const MAX_CATCH_UP: usize = 3;
 /// A reminder this late still counts as on time (the store worker wakes at least every 30 s).
 pub const ON_TIME_SECS: i64 = 60;
 pub const POPUP_ROWS: usize = 8;
+/// How far ahead the bar looks for the next deadline.
+pub const NEXT_HORIZON_SECS: i64 = 12 * 3600;
 pub const TITLE_MAX: usize = 300;
 
 fn local_day(t: i64, offset: i64) -> i64 {
@@ -219,6 +221,12 @@ pub fn popup_rows<'a>(b: &'a Board, now: i64, offset: i64) -> Vec<(Bucket, &'a T
         .chain(undated.into_iter().map(|t| (Bucket::Undated, t)))
         .take(POPUP_ROWS)
         .collect()
+}
+
+/// The bar's next deadline: the earliest due of the agenda up to `now + horizon` (overdue ones
+/// come first by being earlier), then higher priority, then the older one.
+pub fn next_up(b: &Board, now: i64, horizon: i64) -> Option<&Task> {
+    agenda(b).filter(|t| t.due.is_some_and(|d| d <= now + horizon)).min_by_key(|t| (t.due, Reverse(t.priority), t.created_at))
 }
 
 /// Undone, live, top-level tasks with a deadline: what the calendar shows.
@@ -509,6 +517,17 @@ mod tests {
             ],
             ..Board::default()
         }
+    }
+
+    #[test]
+    fn next_up_picks_the_most_urgent_deadline() {
+        let b = agenda_board();
+        assert_eq!(next_up(&b, NOW, NEXT_HORIZON_SECS).map(|t| t.id.as_str()), Some("overdue"), "overdue beats upcoming; done, deleted and subtasks skipped");
+        let b = Board { tasks: b.tasks.into_iter().filter(|t| t.id != "overdue").collect(), ..Board::default() };
+        assert_eq!(next_up(&b, NOW, 13 * H).map(|t| t.id.as_str()), None, "nothing within the horizon");
+        assert_eq!(next_up(&b, NOW, 14 * H).map(|t| t.id.as_str()), Some("late_high"), "same deadline: higher priority first");
+        let tie = Board { tasks: vec![Task { created_at: 5, ..task("b", Some(NOW + H)) }, Task { created_at: 1, ..task("a", Some(NOW + H)) }], ..Board::default() };
+        assert_eq!(next_up(&tie, NOW, NEXT_HORIZON_SECS).map(|t| t.id.as_str()), Some("a"), "then the older one");
     }
 
     #[test]

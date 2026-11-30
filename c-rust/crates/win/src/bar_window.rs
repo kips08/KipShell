@@ -110,6 +110,12 @@ const PLAY_GLYPH: &str = "\u{E768}";
 const PAUSE_GLYPH: &str = "\u{E769}";
 /// Song or lyric change: the old text rises 10 px and fades while the new one rises in (TEXT_CHANGE, ease-out).
 const RISE: f32 = 10.0;
+/// The next deadline on the bar: at most 220 px, the title giving way first.
+const NEXT_MAX: f32 = 220.0;
+/// Within 15 minutes of the deadline the item turns orange; past it, red.
+const NEXT_SOON_SECS: i64 = 15 * 60;
+const NEXT_SOON: Rgb = Rgb(255, 159, 10);
+const NEXT_LATE: Rgb = Rgb(255, 105, 97);
 /// The lyric line on the bar: at most 360 px.
 const LYRIC_MAX: f32 = 360.0;
 const LYRIC_TIMER: usize = 5;
@@ -129,6 +135,8 @@ enum Hit {
     Volume,
     Battery,
     ControlCenter,
+    /// The next deadline: opens the to-do window on it.
+    Next,
     Todo,
     Clock,
     /// Cover and title: opens the player.
@@ -194,7 +202,11 @@ struct Bar {
     /// The line leaving and when the change began.
     lyric_old: Option<String>,
     lyric_since: Option<Instant>,
+    /// The next deadline last drawn: task id, title, " · due", colour.
+    next: Option<NextUp>,
 }
+
+type NextUp = (String, String, String, Rgb);
 
 thread_local! {
     static END_SESSION: Callback = const { RefCell::new(None) };
@@ -293,6 +305,7 @@ fn draw_item(bar: &mut Bar, id: ItemId, right: f32, fg: Rgb) -> f32 {
             glyph_item(bar, Hit::Clock, &[(t, Font::Text)], right, fg)
         }
         ItemId::ControlCenter => glyph_item(bar, Hit::ControlCenter, &[(CONTROL_GLYPH.to_string(), Font::Icon)], right, fg),
+        ItemId::Next => next_item(bar, right),
         ItemId::Todo => {
             let next = glyph_item(bar, Hit::Todo, &[(TODO_GLYPH.to_string(), Font::Icon)], right, fg);
             todo_badge(bar, right);
@@ -349,7 +362,7 @@ fn glyph_item(bar: &mut Bar, hit: Hit, parts: &[(String, Font)], right: f32, fg:
 /// Overdue + today's undone to-dos in a small accent circle on the glyph's top-right corner.
 fn todo_badge(bar: &mut Bar, right: f32) {
     let Some(board) = bar.snap.board.as_ref() else { return };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let now = unix_now();
     let n = island_core::todo::badge(board, now, crate::clock::local_offset());
     if n == 0 {
         return;
@@ -360,6 +373,41 @@ fn todo_badge(bar: &mut Bar, right: f32) {
     let w = (bar.canvas.measure(&text, Font::Small) / 2.0 + 2.5 * s).max(r);
     bar.canvas.rounded((cx - w, cy - r, cx + w, cy + r), r, popover::ui::ACCENT, 1.0, None);
     bar.canvas.centered(&text, Font::Small, (cx - w, cy - r, cx + w, cy + r), Rgb(255, 255, 255), 1.0);
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// What the next-deadline item shows now (None: nothing due within the horizon).
+fn next_up(snap: &Snapshot, fg: Rgb) -> Option<NextUp> {
+    use island_core::todo;
+    let now = unix_now();
+    let t = todo::next_up(snap.board.as_ref()?, now, todo::NEXT_HORIZON_SECS)?;
+    let due = t.due?;
+    let colour = match due - now {
+        d if d < 0 => NEXT_LATE,
+        d if d <= NEXT_SOON_SECS => NEXT_SOON,
+        _ => fg,
+    };
+    Some((t.id.clone(), t.title.clone(), format!(" · {}", todo::due_text(due, now, clock::local_offset())), colour))
+}
+
+/// "<title> · <deadline>", the title cut with an ellipsis to keep the item within NEXT_MAX.
+fn next_item(bar: &mut Bar, right: f32) -> f32 {
+    let fg = text_color(bar.fill);
+    bar.next = next_up(&bar.snap, fg);
+    let Some((_, title, when, colour)) = bar.next.clone() else { return right };
+    let (s, pad) = (bar.scale, PILL_PAD * bar.scale);
+    let ww = bar.canvas.measure(&when, Font::Text);
+    let room = (NEXT_MAX * s - ww).max(0.0);
+    let tw = bar.canvas.measure_cut(&title, Font::Text, room);
+    let r = (right - tw - ww - 2.0 * pad, right);
+    begin_item(bar, &Hit::Next, r, fg);
+    bar.canvas.text(&title, Font::Text, r.0 + pad, room, colour, 0.95);
+    bar.canvas.text(&when, Font::Text, r.0 + pad + tw, ww + 1.0, colour, 0.95);
+    end_item(bar, r, Hit::Next);
+    r.0 - ITEM_GAP * s
 }
 
 fn usage_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
@@ -805,7 +853,9 @@ fn tick_clock(hwnd: HWND) {
     let clock_changed = with_bar(|bar| std::mem::replace(&mut bar.clock, text.clone()) != text).unwrap_or(false);
     // The mod also rechecks the app title once a second (titles change without a focus change).
     let label_changed = refresh_label();
-    if clock_changed || label_changed {
+    // Redrawing recomputes the next deadline; only do it when its text or colour moved on.
+    let next_changed = with_bar(|bar| bar.order.contains(&ItemId::Next) && next_up(&bar.snap, text_color(bar.fill)) != bar.next).unwrap_or(false);
+    if clock_changed || label_changed || next_changed {
         redraw(hwnd);
     }
     // SAFETY: re-arms our own clock timer to fire just after the next whole second.
@@ -1035,6 +1085,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 Chevron((i32, i32), f32, Vec<tray_overflow::Entry>),
                 Page(Hit, popover::PageId, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot),
                 Tray(TrayIconData),
+                Next(String),
                 Nothing,
             }
             let target = with_bar(|bar| {
@@ -1048,6 +1099,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                     }
                     Some((_, _, Hit::Tray(key))) => match (0..bar.tray.len()).find(|&i| bar.tray_keys[i] == key && shows(&bar.tray[i])) {
                         Some(i) => Target::Tray(bar.tray[i].clone()),
+                        None => Target::Nothing,
+                    },
+                    Some((_, _, Hit::Next)) => match &bar.next {
+                        Some((id, ..)) => Target::Next(id.clone()),
                         None => Target::Nothing,
                     },
                     Some((_, _, Hit::MediaToggle)) => {
@@ -1070,7 +1125,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             });
             start_animation(hwnd);
             // Items without a page close the popover first.
-            if matches!(target, Some(Target::Logo | Target::Chevron(..) | Target::Tray(_))) {
+            if matches!(target, Some(Target::Logo | Target::Chevron(..) | Target::Tray(_) | Target::Next(_))) {
                 popover::close();
             }
             // Acted on with no borrow held: menus and the apps' answers can pump messages.
@@ -1085,6 +1140,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 }
                 Some(Target::Chevron(anchor, scale, entries)) => tray_overflow::toggle(anchor, scale, entries, toggle_tray_pin),
                 Some(Target::Tray(icon)) => tray_host::send_click(&icon, right),
+                Some(Target::Next(id)) => notes_window::open(Some(id)),
                 _ => {}
             }
             LRESULT(0)
@@ -1253,6 +1309,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             lyric: None,
             lyric_old: None,
             lyric_since: None,
+            next: None,
         })
     });
     appbar::register(hwnd, MSG_APPBAR);
