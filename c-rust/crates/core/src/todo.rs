@@ -275,10 +275,15 @@ pub fn next_wake(b: &Board, now: i64) -> Option<i64> {
     armed(b).map(|(at, _)| at).filter(|at| *at > now).min()
 }
 
-/// After a task's deadline moves: reminders whose new time is still ahead go off again.
+/// After a task's deadline moves: reminders whose new time is still ahead go off again; those
+/// whose time has already passed count as fired, so setting a deadline never shows a late toast.
 pub fn rearm(rs: &mut [Reminder], new_due: i64, now: i64) {
-    for r in rs.iter_mut().filter(|r| new_due - r.offset_min * 60 > now) {
-        r.fired_at = None;
+    for r in rs.iter_mut() {
+        if new_due - r.offset_min * 60 > now {
+            r.fired_at = None;
+        } else {
+            r.fired_at = r.fired_at.or(Some(now));
+        }
         r.snoozed_until = None;
     }
 }
@@ -619,6 +624,14 @@ mod tests {
         assert!(rs[0].fired_at.is_some(), "a time in the past stays fired");
         rearm(&mut rs, NOW + H, NOW);
         assert_eq!((rs[0].fired_at, rs[0].snoozed_until), (None, None));
+    }
+
+    #[test]
+    fn rearm_into_the_past_never_toasts() {
+        // A deadline moved to a time whose reminder already passed: marked fired, no catch-up toast.
+        let mut rs = vec![reminder("r0", "t", 0), Reminder { snoozed_until: Some(NOW + 60), ..reminder("r15", "t", 15) }];
+        rearm(&mut rs, NOW + 5 * 60, NOW);
+        assert_eq!((rs[0].fired_at, rs[1].fired_at, rs[1].snoozed_until), (None, Some(NOW), None));
     }
 
     #[test]

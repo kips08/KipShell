@@ -214,7 +214,7 @@ impl Store {
                 let sql = "INSERT INTO tasks(id, group_id, parent_task_id, title, due_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)";
                 tx.execute(sql, params![id, group, parent, title(t), due, now])?;
                 if due.is_some() {
-                    add_reminders(&tx, id, &DEFAULT_OFFSETS)?;
+                    add_reminders(&tx, id, &DEFAULT_OFFSETS, *due, now)?;
                 }
             }
             Edit::UpdateTask { id, title: t, description, due, priority, group } => {
@@ -226,7 +226,7 @@ impl Store {
                     if let Some(new_due) = due.filter(|d| Some(*d) != old) {
                         let mut rs = all(&tx, &format!("{REMINDERS} WHERE task_id = ?1"), [id], reminder)?;
                         if old.is_none() && rs.is_empty() {
-                            add_reminders(&tx, id, &DEFAULT_OFFSETS)?;
+                            add_reminders(&tx, id, &DEFAULT_OFFSETS, Some(new_due), now)?;
                         }
                         todo::rearm(&mut rs, new_due, now);
                         for r in &rs {
@@ -247,7 +247,8 @@ impl Store {
                 let mut new: Vec<i64> = offsets.iter().copied().filter(|o| !have.contains(o)).collect();
                 new.sort();
                 new.dedup();
-                add_reminders(&tx, task, &new)?;
+                let due: Option<i64> = tx.query_row("SELECT due_at FROM tasks WHERE id = ?1", [task], |r| r.get(0)).optional()?.flatten();
+                add_reminders(&tx, task, &new, due, now)?;
                 tx.execute("UPDATE tasks SET updated_at = ?2 WHERE id = ?1", params![task, now])?;
             }
             Edit::AddNote { id, group, title: t, body: b } => {
@@ -343,11 +344,14 @@ fn reminder(r: &Row) -> rusqlite::Result<Reminder> {
     Ok(Reminder { id: r.get(0)?, task: r.get(1)?, offset_min: r.get(2)?, fired_at: r.get(3)?, snoozed_until: r.get(4)? })
 }
 
-fn add_reminders(tx: &Transaction, task: &str, offsets: &[i64]) -> rusqlite::Result<()> {
+/// New reminders of a task due at `due`; one whose time has already passed counts as fired, so
+/// it never shows a late toast.
+fn add_reminders(tx: &Transaction, task: &str, offsets: &[i64], due: Option<i64>, now: i64) -> rusqlite::Result<()> {
     for o in offsets {
         let raw: Vec<u8> = tx.query_row("SELECT randomblob(16)", [], |r| r.get(0))?;
         let id = guid_string(&raw.try_into().unwrap_or([0; 16]));
-        tx.execute("INSERT INTO reminders(id, task_id, offset_min) VALUES (?1, ?2, ?3)", params![id, task, o])?;
+        let fired = due.filter(|d| d - o * 60 <= now).map(|_| now);
+        tx.execute("INSERT INTO reminders(id, task_id, offset_min, fired_at) VALUES (?1, ?2, ?3, ?4)", params![id, task, o, fired])?;
     }
     Ok(())
 }
@@ -453,6 +457,28 @@ mod tests {
         assert!(groups.iter().any(|g| g.name == "Tugas" && g.kind == Kind::Task && g.builtin));
         assert!(groups.iter().any(|g| g.name == "Catatan" && g.kind == Kind::Note && g.builtin));
         assert_eq!(groups.len(), 2);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn reminders_already_past_when_armed_are_marked_fired() {
+        let d = dir("past");
+        let (mut s, _) = Store::open(&d, NOW).unwrap();
+        let t = tugas(&s);
+        // Due in 5 minutes: "15 menit" is already past, "Saat tenggat" is ahead.
+        add_task(&mut s, 1, &t, None, Some(NOW + 300));
+        // A deadline set later, to a time already gone (the picker's 09.00 at night).
+        add_task(&mut s, 2, &t, None, None);
+        let e = Edit::UpdateTask { id: id(2), title: "t2".into(), description: String::new(), due: Some(NOW - 3600), priority: Priority::None, group: t.clone() };
+        s.apply(&e, NOW).unwrap();
+        // A chip switched off and on after its time.
+        s.apply(&Edit::SetReminders { task: id(1), offsets: vec![0] }, NOW).unwrap();
+        s.apply(&Edit::SetReminders { task: id(1), offsets: vec![0, 15] }, NOW).unwrap();
+        let b = s.load().unwrap();
+        let fired = |task: u32, o: i64| b.reminders.iter().find(|r| r.task == id(task) && r.offset_min == o).unwrap().fired_at;
+        assert_eq!((fired(1, 0), fired(1, 15), fired(2, 0), fired(2, 15)), (None, Some(NOW), Some(NOW), Some(NOW)));
+        assert!(todo::due_reminders(&b, NOW).fire.is_empty());
         drop(s);
         let _ = std::fs::remove_dir_all(&d);
     }
