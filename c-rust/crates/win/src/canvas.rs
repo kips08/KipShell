@@ -309,7 +309,8 @@ impl Canvas {
         // SAFETY: lays out an owned UTF-16 buffer and reads its metrics.
         unsafe {
             match self.dwrite.CreateTextLayout(&text, &format, max_width.max(1.0), self.height as f32) {
-                Ok(layout) if layout.GetMetrics(&mut metrics).is_ok() => metrics.width.min(max_width),
+                // Trailing spaces count: a caret after "beli " must move past the space.
+                Ok(layout) if layout.GetMetrics(&mut metrics).is_ok() => metrics.widthIncludingTrailingWhitespace.min(max_width),
                 _ => 0.0,
             }
         }
@@ -627,6 +628,15 @@ impl Drop for Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measure_counts_trailing_spaces_so_a_caret_moves_past_them() {
+        let mut c = Canvas::new().unwrap();
+        c.begin(200, 60, 1.25).unwrap();
+        let font = Font::Sized(Face::Text, false, 200);
+        let (a, b) = (c.measure("beli ", font), c.measure("beli", font));
+        assert!(a > b + 1.0, "{a} {b}");
+    }
 
     #[test]
     fn shadow_margin_rounds_to_whole_pixels() {

@@ -7,7 +7,7 @@ use crate::popover::ui::{clipboard_text, Ui, ACCENT, WHITE};
 use crate::system::{Command, Snapshot};
 use island_core::bar::Rgb;
 use island_core::control_layout::Rect;
-use island_core::motion::ease_out_cubic;
+use island_core::motion::{pop_open, OPEN_SCALE};
 use island_core::search::{self, Hit, Kind};
 use island_core::todo::{Edit, Quick};
 use std::cell::RefCell;
@@ -35,7 +35,6 @@ const RADIUS: f32 = 26.0;
 const BG: Rgb = Rgb(28, 28, 32);
 /// The panel's top, as a share of the screen's height.
 const TOP: f32 = 0.22;
-const OPEN: f32 = 0.18;
 const FRAME: usize = 1;
 const BLINK: usize = 2;
 const BLINK_MS: u32 = 530;
@@ -87,6 +86,8 @@ fn scan(dir: &Path, out: &mut Vec<(String, String)>) {
         if e.file_type().is_ok_and(|t| t.is_dir()) {
             scan(&path, out);
         } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+            // shortcut: the name is the .lnk file stem, so desktop.ini LocalizedResourceName names
+            // (what the Indonesian Start menu shows) are not used; read them if a name looks wrong.
             let Some(name) = path.file_stem().and_then(|s| s.to_str()) else { continue };
             // Uninstallers sit next to the apps in many Start menu folders; nobody searches for them.
             if !name.to_lowercase().contains("uninstall") {
@@ -207,8 +208,8 @@ fn render(s: &mut Search) {
         return;
     }
     let at = ((r.0 - side) as i32, (r.1 - top) as i32);
-    let u = ease_out_cubic((now - s.opened).as_secs_f32() / OPEN);
-    s.canvas.scale_around((side + w / 2.0, top + h / 2.0), 0.97 + 0.03 * u);
+    let (u, scale) = pop_open((now - s.opened).as_secs_f32());
+    s.canvas.scale_around((side + w / 2.0, top + h / 2.0), scale);
     let shape = (side, top, side + w, top + h);
     s.canvas.shadow(shape, RADIUS * sc, 1.0);
     crate::glass::panel(&mut s.canvas, shape, RADIUS * sc, BG, at);
@@ -232,7 +233,7 @@ fn render(s: &mut Search) {
     }
     ui.label(shown, big, text_r, false, 0.95);
     if (now - s.typed).as_millis() / u128::from(BLINK_MS) % 2 == 0 {
-        let x = text_r.0 + if shown.is_empty() { 0.0 } else { ui.canvas.measure(shown, big) / sc + 1.0 };
+        let x = text_r.0 + if shown.is_empty() { -2.0 } else { ui.canvas.measure(shown, big) / sc + 1.0 };
         let cr = ui.at((x, FIELD / 2.0 - 12.0, x + 1.5, FIELD / 2.0 + 12.0));
         ui.canvas.fill(cr, ACCENT, 1.0);
     }
@@ -335,7 +336,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         WM_TIMER if wparam.0 == FRAME => {
             with(|s| {
                 render(s);
-                if (Instant::now() - s.opened).as_secs_f32() >= OPEN {
+                if (Instant::now() - s.opened).as_secs_f32() >= OPEN_SCALE {
                     // SAFETY: stops a timer on our own window.
                     let _ = unsafe { KillTimer(hwnd, FRAME) };
                 }
@@ -352,9 +353,12 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         MSG_APPS => {
             with(|s| {
-                let sel = s.sel;
+                // Apps land above the to-dos: keep the picked row by what it is, not where it was.
+                let key = s.sel.and_then(|i| s.hits.get(i)).map(|h| (h.kind, h.key.clone()));
                 refresh(s);
-                s.sel = sel.map(|i| i.min(s.hits.len().saturating_sub(1))).filter(|_| !s.hits.is_empty());
+                if let Some(i) = key.and_then(|k| s.hits.iter().position(|h| (h.kind, &h.key) == (k.0, &k.1))) {
+                    s.sel = Some(i);
+                }
                 render(s);
             });
         }
@@ -398,7 +402,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                     // Ctrl+V.
                     '\u{16}' => {
                         let pasted = clipboard_text(HWND::default()).unwrap_or_default();
-                        s.text.extend(pasted.chars().filter(|c| !c.is_control()));
+                        s.text.push_str(&search::one_line(&pasted));
                     }
                     c if !c.is_control() => s.text.push(c),
                     _ => return,

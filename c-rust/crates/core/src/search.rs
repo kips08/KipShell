@@ -113,6 +113,12 @@ pub fn board_hits(b: &Board, query: &str, now: i64, offset: i64) -> Vec<Hit> {
     tasks.chain(notes).collect()
 }
 
+/// Pasted text for the one-line field: line breaks and tabs become spaces, other control
+/// characters go.
+pub fn one_line(s: &str) -> String {
+    s.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()).collect()
+}
+
 /// Ctrl+Backspace: drops the last word and the spaces after it.
 pub fn drop_word(s: &mut String) {
     let kept = s.trim_end().trim_end_matches(|c: char| !c.is_whitespace()).len();
@@ -270,6 +276,11 @@ mod tests {
         // A lone low half is dropped.
         assert_eq!(utf16_char(&mut high, 0xDE00), None);
         assert_eq!(high, None);
+    }
+
+    #[test]
+    fn pasted_line_breaks_and_tabs_become_spaces() {
+        assert_eq!(one_line("beli\r\nsusu\tdan\nroti\u{7}"), "beli  susu dan roti");
     }
 
     #[test]
