@@ -12,7 +12,8 @@ pub enum Kind {
     Action,
 }
 
-/// One result row. `key` is what Enter acts on: a .lnk path, a task or note id, or an action key.
+/// One result row. `key` is what Enter acts on: a .lnk path or shell:AppsFolder target, a task or
+/// note id, or an action key.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Hit {
     pub kind: Kind,
@@ -205,9 +206,45 @@ pub fn rank(query: &str, hits: Vec<Hit>, max: usize) -> Vec<Hit> {
     out
 }
 
+/// A Start menu shortcut's name: the shell's (localized) display name, else the file stem; None
+/// for an uninstaller (they sit next to the apps in many folders and nobody searches for them).
+pub fn app_name(display: &str, stem: &str) -> Option<String> {
+    if stem.to_lowercase().contains("uninstall") || display.to_lowercase().contains("uninstall") {
+        return None;
+    }
+    let display = display.trim();
+    let display = display.strip_suffix(".lnk").unwrap_or(display);
+    Some(if display.is_empty() { stem } else { display }.to_owned())
+}
+
+/// An Apps folder entry that is a packaged (Store/UWP) app: its parsing name is an AUMID
+/// "Family!App". Desktop apps there already come from the Start menu shortcuts.
+pub fn packaged_app(parsing: &str) -> bool {
+    parsing.split_once('!').is_some_and(|(family, app)| !family.is_empty() && !app.is_empty() && !parsing.contains('\\'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_name_prefers_the_display_name_and_skips_uninstallers() {
+        assert_eq!(app_name("Prompt Perintah", "Command Prompt").as_deref(), Some("Prompt Perintah"));
+        assert_eq!(app_name("", "Command Prompt").as_deref(), Some("Command Prompt"));
+        assert_eq!(app_name("Notepad++.lnk", "Notepad++").as_deref(), Some("Notepad++"), "extension shown");
+        assert_eq!(app_name("  ", "Paint").as_deref(), Some("Paint"));
+        assert_eq!(app_name("Uninstall Zoom", "Uninstall Zoom"), None);
+        assert_eq!(app_name("Hapus Zoom", "Uninstall Zoom"), None, "the stem says uninstaller");
+    }
+
+    #[test]
+    fn only_aumids_with_an_app_part_are_packaged() {
+        assert!(packaged_app("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+        assert!(!packaged_app(r"{6D809377-6AF0-444B-8957-A3773F02200E}\Notepad++\notepad++.exe"));
+        assert!(!packaged_app("Microsoft.Office.WINWORD.EXE.15"));
+        assert!(!packaged_app("!App"));
+        assert!(!packaged_app("Family!"));
+    }
     use crate::todo::{Group, Note, Priority, Task};
 
     #[test]

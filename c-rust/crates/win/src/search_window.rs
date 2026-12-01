@@ -14,7 +14,13 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::core::{w, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
+use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::Shell::{
+    BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SHGetFileInfoW, SHFILEINFOW, SHGFI_DISPLAYNAME,
+    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Shutdown::LockWorkStation;
@@ -65,6 +71,8 @@ struct Search {
     /// Where the cursor last was (window px): the move Windows sends when the panel appears
     /// under a still cursor must not take the selection from the keyboard.
     mouse: Option<isize>,
+    /// App icons of the rows shown, read on first draw; gone with the panel on close.
+    icons: crate::icons::Icons,
 }
 
 thread_local! {
@@ -87,12 +95,42 @@ fn scan(dir: &Path, out: &mut Vec<(String, String)>) {
         if e.file_type().is_ok_and(|t| t.is_dir()) {
             scan(&path, out);
         } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
-            // shortcut: the name is the .lnk file stem, so desktop.ini LocalizedResourceName names
-            // (what the Indonesian Start menu shows) are not used; read them if a name looks wrong.
-            let Some(name) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-            // Uninstallers sit next to the apps in many Start menu folders; nobody searches for them.
-            if !name.to_lowercase().contains("uninstall") {
-                out.push((name.to_owned(), path.to_string_lossy().into_owned()));
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            let path = path.to_string_lossy().into_owned();
+            // The name the Start menu shows (desktop.ini LocalizedResourceName), else the stem.
+            let mut info = SHFILEINFOW::default();
+            // SAFETY: fills a local SHFILEINFOW of the size given; COM is initialized on this worker.
+            let ok = unsafe { SHGetFileInfoW(&HSTRING::from(&path), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_DISPLAYNAME) } != 0;
+            let display = if ok { String::from_utf16_lossy(&info.szDisplayName[..info.szDisplayName.iter().position(|&c| c == 0).unwrap_or(0)]) } else { String::new() };
+            if let Some(name) = search::app_name(&display, stem) {
+                out.push((name, path));
+            }
+        }
+    }
+}
+
+/// Store/UWP apps from the Apps folder (desktop apps there come from the shortcuts), by their
+/// localized name, opened through `apps::apps_folder`.
+fn packaged_apps(out: &mut Vec<(String, String)>) {
+    // SAFETY: COM calls on shell objects we create and own; strings COM allocates are freed.
+    unsafe {
+        let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(w!("shell:AppsFolder"), None) else { return };
+        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return };
+        loop {
+            let (mut one, mut n) = ([None], 0u32);
+            if items.Next(&mut one, Some(&mut n)).is_err() || n == 0 {
+                break;
+            }
+            let Some(item) = one[0].take() else { break };
+            let text = |kind| {
+                let p = item.GetDisplayName(kind).ok()?;
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as _));
+                s
+            };
+            let Some(aumid) = text(SIGDN_PARENTRELATIVEPARSING).filter(|a| search::packaged_app(a)) else { continue };
+            if let Some(name) = text(SIGDN_NORMALDISPLAY).and_then(|n| search::app_name(&n, &n)) {
+                out.push((name, crate::apps::apps_folder(&aumid)));
             }
         }
     }
@@ -106,11 +144,18 @@ fn refresh_apps(hwnd: HWND) {
     }
     let hwnd = hwnd.0 as isize;
     std::thread::spawn(move || {
+        // SAFETY: COM for this worker (shell display names, the Apps folder), undone before it ends.
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
         let mut out = Vec::new();
         for var in ["ProgramData", "APPDATA"] {
             if let Some(base) = std::env::var_os(var) {
                 scan(&Path::new(&base).join(r"Microsoft\Windows\Start Menu\Programs"), &mut out);
             }
+        }
+        packaged_apps(&mut out);
+        if com {
+            // SAFETY: pairs the CoInitializeEx above; every COM object here is already dropped.
+            unsafe { CoUninitialize() };
         }
         out.sort_by_key(|(name, _)| name.to_lowercase());
         if let Ok(mut a) = APPS.lock() {
@@ -268,7 +313,18 @@ fn render(s: &mut Search) {
                     let rr = ui.at((8.0, y0, WIDTH - 8.0, y1));
                     ui.canvas.rounded(rr, 10.0 * sc, ACCENT, 0.85, None);
                 }
-                ui.label(glyph(hit), Font::Sized(Face::Icons, false, 160), (22.0, y0, 48.0, y1), false, 0.9);
+                let icon = if hit.kind == Kind::App {
+                    s.icons.for_app(ui.canvas, &hit.key, std::slice::from_ref(&hit.key), (24.0 * sc).round() as u32).cloned()
+                } else {
+                    None
+                };
+                match icon {
+                    Some(b) => {
+                        let ir = ui.at((23.0, y0 + 8.0, 47.0, y0 + 32.0));
+                        ui.canvas.image(&b, ir, 1.0);
+                    }
+                    None => ui.label(glyph(hit), Font::Sized(Face::Icons, false, 160), (22.0, y0, 48.0, y1), false, 0.9),
+                }
                 let detail_w = if hit.detail.is_empty() { 0.0 } else { ui.canvas.measure(&hit.detail, small) / sc + 16.0 };
                 ui.label(&hit.label, label, (56.0, y0, WIDTH - 24.0 - detail_w, y1), false, 0.95);
                 if !hit.detail.is_empty() {
@@ -494,6 +550,7 @@ fn create(snap: Snapshot) -> windows::core::Result<HWND> {
         fg: HWND::default(),
         snap,
         mouse: None,
+        icons: crate::icons::Icons::default(),
     };
     refresh(&mut s);
     // The glass behind it, taken before it shows.
@@ -556,6 +613,18 @@ mod tests {
 
     fn hit(kind: Kind, key: &str) -> Hit {
         Hit { kind, label: key.into(), detail: String::new(), key: key.into() }
+    }
+
+    /// Reads the real Apps folder (read-only): Windows 11 always has a few Store apps.
+    #[test]
+    fn packaged_apps_have_names_and_apps_folder_targets() {
+        // SAFETY: COM for this test thread, as the worker has it.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut out = Vec::new();
+        packaged_apps(&mut out);
+        eprintln!("{} packaged apps", out.len());
+        assert!(!out.is_empty());
+        assert!(out.iter().all(|(name, key)| !name.is_empty() && key.starts_with("shell:AppsFolder") && key.contains('!')));
     }
 
     #[test]

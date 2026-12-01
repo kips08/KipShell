@@ -154,6 +154,8 @@ fn main() {
     }
     let search = std::env::args().nth(1).as_deref() == Some("search");
     if search {
+        // SAFETY: COM on this thread for the app icons, as the bar thread has it.
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
         island_win::search_window::toggle(snap);
         if let Ok(q) = std::env::var("PREVIEW_QUERY") {
             island_win::search_window::type_text(&q);

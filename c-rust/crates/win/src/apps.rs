@@ -124,12 +124,17 @@ pub fn import_taskbar_pins() -> Vec<Pin> {
     pins
 }
 
+/// What opens a packaged app (or any Apps folder entry) by its AppUserModelID.
+pub fn apps_folder(aumid: &str) -> String {
+    format!(r"shell:AppsFolder\{aumid}")
+}
+
 /// What to open for an item: its shortcut, its exe, or its packaged-app id.
 pub fn launch_target(item: &Item) -> String {
     match &item.pin {
         Some(pin) => pin.path.clone(),
         None if item.app_id.contains('\\') => item.app_id.clone(),
-        None => format!(r"shell:AppsFolder\{}", item.app_id),
+        None => apps_folder(&item.app_id),
     }
 }
 
@@ -137,7 +142,7 @@ pub fn launch_target(item: &Item) -> String {
 pub fn icon_sources(item: &Item, exe: Option<&str>) -> Vec<String> {
     let mut out = vec![launch_target(item)];
     if item.pin.is_some() && !item.app_id.contains('\\') {
-        out.push(format!(r"shell:AppsFolder\{}", item.app_id));
+        out.push(apps_folder(&item.app_id));
     }
     out.extend(exe.map(str::to_owned));
     out
