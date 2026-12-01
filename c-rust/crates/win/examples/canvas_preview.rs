@@ -50,6 +50,10 @@ fn draw(hwnd: HWND) {
         x += c.windows_logo(x, 13.0 * s, fg, 0.95) + 10.0 * s;
         x += c.text("Google Chrome · YouTube", Font::Text, x, 280.0 * s, fg, 0.95) + 12.0 * s;
         c.text("Judul yang sangat panjang sekali sampai harus dipotong", Font::Text, x, 140.0 * s, fg, 0.95);
+        // PREVIEW_BANNER=<seconds>: the notification banner that far into its motion.
+        if let Some(t) = std::env::var("PREVIEW_BANNER").ok().and_then(|t| t.parse().ok()) {
+            island_win::bar_window::draw_banner(c, None, "Rapat tim dipindah ke jam 15.00", w as f32, h as f32, s, t);
+        }
         // SAFETY: reads screen metrics.
         let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
         if let Err(e) = c.present(hwnd, (sw - w) / 2, sh / 2, 1.0) {

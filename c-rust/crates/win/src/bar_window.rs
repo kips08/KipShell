@@ -126,6 +126,13 @@ const NEXT_LATE: Rgb = Rgb(255, 105, 97);
 /// The lyric line on the bar: at most 360 px.
 const LYRIC_MAX: f32 = 360.0;
 const LYRIC_TIMER: usize = 5;
+/// Fires when the notification banner is to fold (no frames while it just holds).
+const BANNER_TIMER: usize = 6;
+/// The banner's title is cut with an ellipsis past this many DIP.
+const BANNER_TEXT_MAX: f32 = 300.0;
+const BANNER_ICON: f32 = 16.0;
+/// Segoe Fluent Icons' bell, for an app whose icon can't be read.
+const BELL_GLYPH: &str = "\u{EA8F}";
 
 type Callback = RefCell<Option<Box<dyn FnMut()>>>;
 
@@ -151,6 +158,8 @@ enum Hit {
     MediaToggle,
     /// The current lyric line: opens the lyrics.
     Lyrics,
+    /// The notification banner: opens the calendar and notifications panel.
+    Banner,
 }
 
 struct Bar {
@@ -211,6 +220,8 @@ struct Bar {
     lyric_since: Option<Instant>,
     /// The next deadline last drawn: task id, title, " · due", colour.
     next: Option<NextUp>,
+    /// The notification banner showing: when it began, the app's AUMID and the notice's title.
+    banner: Option<(Instant, String, String)>,
     idle: island_core::idle::IdleTrim,
 }
 
@@ -300,9 +311,51 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     let limit = if bar.label.contains(" · ") { LABEL_MAX } else { LABEL_MAX_NAME_ONLY };
     let room = left_end - 2.0 * SPACING * s - x;
     c.text(&bar.label, Font::Text, x, (limit * s).min(room), fg, 0.95);
+    banner_item(bar, w);
+    let c = &mut bar.canvas;
     let opacity = bar.opacity.value(Instant::now());
     let (px, py) = if opacity <= 0.0 { (OFFSCREEN, OFFSCREEN) } else { (bar.monitor.left, bar.top) };
     let _ = c.present(hwnd, px, py, opacity);
+}
+
+/// The notification banner over the bar's centre (`bar.banner`), hit first.
+fn banner_item(bar: &mut Bar, w: f32) {
+    let Some((since, aumid, title)) = bar.banner.clone() else { return };
+    let px = (BANNER_ICON * bar.scale).round() as u32;
+    let icon = if aumid.is_empty() { None } else { bar.icons.for_app(&bar.canvas, &aumid, &[format!("shell:AppsFolder\\{aumid}")], px).cloned() };
+    let (h, s, t) = (bar.height as f32, bar.scale, since.elapsed().as_secs_f32());
+    if let Some((a, b)) = draw_banner(&mut bar.canvas, icon.as_ref(), &title, w, h, s, t) {
+        bar.items.insert(0, (a, b, Hit::Banner));
+    }
+}
+
+/// The banner `t` s in on a bar `w` x `h` px: a dark pill centred on it that springs open with
+/// the app's `icon` (a bell without one) and `title`, then folds away (island_core::banner).
+/// Returns the pill's x from and to; None once it is gone. Public for examples/canvas_preview.
+pub fn draw_banner(c: &mut Canvas, icon: Option<&ID2D1Bitmap>, title: &str, w: f32, h: f32, s: f32, t: f32) -> Option<(f32, f32)> {
+    use island_core::motion::moving;
+    let (k, alpha) = island_core::banner::phase(t)?;
+    // Reduced motion: full width at once, only the fades.
+    let (k, pill) = (moving(k, 1.0), moving((k * 3.0).min(1.0), alpha));
+    let (ph, size, pad, gap) = (PILL_HEIGHT * s, BANNER_ICON * s, 8.0 * s, 6.0 * s);
+    let tw = c.measure(title, Font::Text).min(BANNER_TEXT_MAX * s);
+    let full = pad + size + gap + tw + 1.5 * pad;
+    let width = ph + (full - ph) * k;
+    let top = ((h - ph) / 2.0).round();
+    let r = (w / 2.0 - width / 2.0, top, w / 2.0 + width / 2.0, top + ph);
+    let white = Rgb(255, 255, 255);
+    c.rounded(r, ph / 2.0, Rgb(0, 0, 0), 0.92 * pill, None);
+    c.clip(r);
+    let (ix, iy) = ((r.0 + pad).round(), (top + (ph - size) / 2.0).round());
+    match icon {
+        Some(b) => c.image(b, (ix, iy, ix + size, iy + size), alpha),
+        None => {
+            c.text(BELL_GLYPH, Font::Icon, ix, size + 2.0 * s, white, 0.9 * alpha);
+        }
+    }
+    c.text(title, Font::Text, ix + size + gap, tw, white, 0.95 * alpha);
+    c.unclip();
+    Some((r.0, r.2))
 }
 
 /// Draws one right-side item ending at `right`; returns the next item's right edge.
@@ -863,6 +916,15 @@ fn animate(hwnd: HWND) {
                 moving = true;
             }
         }
+        if let Some((since, ..)) = &bar.banner {
+            use island_core::banner::{phase, GROW, HOLD};
+            let t = since.elapsed().as_secs_f32();
+            match phase(t) {
+                None => bar.banner = None,
+                // Frames only while it springs open or folds; BANNER_TIMER wakes the fold.
+                Some(_) => moving |= t < GROW || t >= HOLD - 0.1,
+            }
+        }
         if let Some(at) = bar.lyric_since {
             if at.elapsed().as_secs_f32() < TEXT_CHANGE {
                 moving = true;
@@ -955,6 +1017,12 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             animate(hwnd);
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == BANNER_TIMER => {
+            // SAFETY: a one-shot: stops our own timer, then the fold animates.
+            let _ = unsafe { KillTimer(hwnd, BANNER_TIMER) };
+            start_animation(hwnd);
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == LYRIC_TIMER => {
             lyric_tick(hwnd);
             LRESULT(0)
@@ -1016,8 +1084,19 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             LRESULT(0)
         }
         MSG_SYSTEM => {
+            // The open notifications panel lists a new notice already: no banner over it.
+            let panel = popover::open_page() == Some(popover::PageId::Calendar);
+            let mut banner = false;
             let changed = with_bar(|bar| {
                 let snap = bar.system.as_ref().map(System::latest).unwrap_or_default();
+                let ids = |s: &Snapshot| s.notices.as_ref().map(|l| l.iter().map(|n| (n.id, n.time)).collect::<Vec<_>>());
+                let quiet = panel || snap.dnd == Some(true);
+                if let Some(id) = island_core::banner::fresh(ids(&bar.snap).as_deref(), &ids(&snap).unwrap_or_default(), unix_now(), quiet) {
+                    if let Some(n) = snap.notices.iter().flatten().find(|n| n.id == id) {
+                        bar.banner = Some((Instant::now(), n.aumid.clone(), n.title.clone()));
+                        banner = true;
+                    }
+                }
                 let new_song = snap.media.as_ref().filter(|m| bar.snap.media.as_ref().map(|o| &o.key) != Some(&m.key)).is_some();
                 if new_song {
                     // The old title (if any) leaves upward while the new one rises in.
@@ -1028,6 +1107,12 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 }
                 (std::mem::replace(&mut bar.snap, snap.clone()) != snap).then_some((snap, new_song))
             });
+            if banner {
+                let hold = (island_core::banner::HOLD * 1000.0) as u32 + 20;
+                // SAFETY: a one-shot timer on our own window (re-armed by a newer notice).
+                unsafe { SetTimer(hwnd, BANNER_TIMER, hold, None) };
+                start_animation(hwnd);
+            }
             if let Some(Some((snap, new_song))) = changed {
                 if new_song {
                     start_animation(hwnd);
@@ -1040,7 +1125,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 }
                 popover::update(snap);
                 // The open popover's item is gone (media stopped, Wi-Fi radio removed): close it.
-                let gone = with_bar(|bar| bar.panel_origin.as_ref().is_some_and(|o| !bar.items.iter().any(|(_, _, h)| h == o)));
+                let gone = with_bar(|bar| bar.panel_origin.as_ref().is_some_and(|o| *o != Hit::Banner && !bar.items.iter().any(|(_, _, h)| h == o)));
                 if gone == Some(true) {
                     popover::close();
                 }
@@ -1142,6 +1227,13 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                             bar.system.as_ref().map(|s| s.send(system::Command::MediaToggle));
                         }
                         Target::Nothing
+                    }
+                    Some((a, b, Hit::Banner)) => {
+                        bar.banner = None;
+                        // The panel opens where the clock opens it, when the clock is on the bar.
+                        let (hit, a, b) = bar.items.iter().find(|i| i.2 == Hit::Clock).map_or((Hit::Banner, a, b), |i| (Hit::Clock, i.0, i.1));
+                        let screen = (bar.monitor.left as f32, bar.monitor.right as f32);
+                        Target::Page(hit, popover::PageId::Calendar, slot_of(bar, a, b), (bar.top + bar.height) as f32, screen, bar.scale, bar.snap.clone())
                     }
                     // The media items open on a left click only (a right click there is the app's).
                     Some((_, _, Hit::Media | Hit::Lyrics)) if right => Target::Nothing,
@@ -1369,6 +1461,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             lyric_old: None,
             lyric_since: None,
             next: None,
+            banner: None,
             idle: island_core::idle::IdleTrim::new(Instant::now()),
         })
     });

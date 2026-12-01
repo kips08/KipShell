@@ -457,7 +457,8 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
             shared.update(|s| s.wifi = w);
         }
         if now >= next_notices {
-            next_notices = now + Duration::from_secs(if panel_open { 3 } else { 30 });
+            // 5 s while closed: the bar's banner announces a new one soon after it arrives.
+            next_notices = now + Duration::from_secs(if panel_open { 3 } else { 5 });
             if let Some(list) = notices.as_ref().and_then(notices::Notices::list) {
                 shared.update(|s| s.notices = Some(list));
             }

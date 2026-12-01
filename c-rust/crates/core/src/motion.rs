@@ -1,4 +1,5 @@
-//! Motion shared by the bar and the popovers: eased tweens, no springs, no bounce.
+//! Motion shared by the bar and the popovers: eased tweens, no bounce (the notification
+//! banner's light spring is its own, in `banner`).
 
 use std::time::{Duration, Instant};
 
