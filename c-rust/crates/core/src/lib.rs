@@ -6,7 +6,7 @@ pub mod restart_policy;
 pub mod taskbar_state;
 pub mod tray_protocol;
 
-pub use taskbar_state::TaskbarState;
+pub use taskbar_state::{is_taskbar_class, RehideBudget, TaskbarState};
 pub mod bar;
 pub mod bar_items;
 pub mod settings;

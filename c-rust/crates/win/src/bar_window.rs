@@ -73,7 +73,7 @@ const MSG_RESCALE: u32 = WM_APP + 3;
 const ABN_POSCHANGED: usize = 1;
 const OFFSCREEN: i32 = -32000;
 const TASKBAR_TIMER: usize = 4;
-/// Explorer restarts or another program can show the taskbar again; hide it within a second.
+/// Backstop for the show watch (`taskbar::watch`): another program can show the taskbar again.
 const TASKBAR_MS: u32 = 1000;
 const MSG_TRAY: u32 = WM_APP + 4;
 const TRAY_SLOT: f32 = 26.0;
@@ -1050,8 +1050,11 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let taskbar_created = TASKBAR_CREATED_MSG.with(Cell::get);
     match msg {
         _ if msg == taskbar_created && taskbar_created != 0 => {
-            // Explorer restarted and forgot every appbar.
+            // Explorer restarted and forgot every appbar, and shows its new taskbar.
             reregister(hwnd);
+            if let Some(file) = with_bar(|bar| bar.taskbar_file.clone()).flatten() {
+                let _ = taskbar::hide(&file);
+            }
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == CHECK_TIMER => {
@@ -1541,11 +1544,12 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         })
         .ok()
     };
-    if let Some(file) = &taskbar_file {
+    let watch = taskbar_file.as_ref().map(|file| {
         let _ = taskbar::hide(file);
         // SAFETY: a timer on our own window.
         unsafe { SetTimer(hwnd, TASKBAR_TIMER, TASKBAR_MS, None) };
-    }
+        taskbar::watch()
+    });
 
     // SAFETY: timers on our own window, then the standard message loop on its thread.
     let code = unsafe {
@@ -1561,6 +1565,9 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         }
         msg.wParam.0 as i32
     };
+    if let Some(hook) = watch {
+        taskbar::unwatch(hook);
+    }
     if let Some(tray) = tray {
         tray.close();
     }

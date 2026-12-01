@@ -51,6 +51,32 @@ impl TaskbarState {
     }
 }
 
+/// The window classes of Explorer's taskbars: the main one and one per extra monitor.
+pub fn is_taskbar_class(name: &str) -> bool {
+    matches!(name, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+/// Caps immediate re-hides of a re-shown taskbar, so a show/hide fight with
+/// Explorer cannot spin the bar thread; the slow timer still catches the rest.
+#[derive(Default, Debug, Clone, Copy)]
+pub struct RehideBudget {
+    since_ms: u64,
+    used: u32,
+}
+
+impl RehideBudget {
+    pub const PER_SECOND: u32 = 20;
+
+    /// Whether one more re-hide may run now (`now_ms`: a monotonic clock).
+    pub fn allow(&mut self, now_ms: u64) -> bool {
+        if now_ms.saturating_sub(self.since_ms) >= 1_000 {
+            *self = RehideBudget { since_ms: now_ms, used: 0 };
+        }
+        self.used += 1;
+        self.used <= Self::PER_SECOND
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,5 +143,32 @@ mod tests {
         let p = tmp("notmp");
         TaskbarState { was_autohide: false, hidden_by_us: true }.save(&p).unwrap();
         assert!(!p.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn taskbar_classes_are_the_main_and_secondary_trays_only() {
+        assert!(is_taskbar_class("Shell_TrayWnd"));
+        assert!(is_taskbar_class("Shell_SecondaryTrayWnd"));
+        assert!(!is_taskbar_class("Shell_traywnd"));
+        assert!(!is_taskbar_class("Progman"));
+        assert!(!is_taskbar_class(""));
+    }
+
+    #[test]
+    fn rehide_budget_caps_a_burst_then_refills_after_a_second() {
+        let mut b = RehideBudget::default();
+        let start = 5_000;
+        for i in 0..RehideBudget::PER_SECOND {
+            assert!(b.allow(start + u64::from(i)), "re-hide {i} within budget");
+        }
+        assert!(!b.allow(start + 500));
+        assert!(!b.allow(start + 999));
+        assert!(b.allow(start + 1_000));
+    }
+
+    #[test]
+    fn rehide_budget_allows_the_first_call_at_any_clock_value() {
+        assert!(RehideBudget::default().allow(0));
+        assert!(RehideBudget::default().allow(123));
     }
 }
