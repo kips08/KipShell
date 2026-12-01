@@ -38,8 +38,7 @@ pub fn append(path: &Path, line: &str, max: u64) {
 /// The part of a panic message that is ours: Rust appends the values involved (a string sliced
 /// at a bad index, an `unwrap`ped error, assert operands), which may be the user's text.
 pub fn panic_text(msg: &str) -> &str {
-    let end = [": ", "
-", " '", " of `"].iter().filter_map(|m| msg.find(m)).min().unwrap_or(msg.len());
+    let end = [": ", "\n", " '", " of `", " when slicing `"].iter().filter_map(|m| msg.find(m)).min().unwrap_or(msg.len());
     &msg[..end]
 }
 
@@ -75,5 +74,6 @@ mod tests {
         assert_eq!(panic_text("tray pins: rahasia"), "tray pins");
         assert_eq!(panic_text("assertion `left == right` failed\n  left: \"x\""), "assertion `left == right` failed");
         assert_eq!(panic_text("index out of bounds: the len is 3 but the index is 5"), "index out of bounds");
+        assert_eq!(panic_text("begin <= end (4 <= 2) when slicing `rahasia`"), "begin <= end (4 <= 2)");
     }
 }
