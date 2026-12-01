@@ -625,6 +625,11 @@ pub fn switch(id: PageId, slot: Rect) -> bool {
     .unwrap_or(false)
 }
 
+/// On screen, closing included (a borrowed slot counts as shown).
+pub fn is_shown() -> bool {
+    POP.with(|p| p.try_borrow().map_or(true, |p| p.as_ref().is_some_and(|p| p.shown)))
+}
+
 /// The page that is open (not closing), if any.
 pub fn open_page() -> Option<PageId> {
     with(|p| p.open.then(|| p.page.id())).flatten()

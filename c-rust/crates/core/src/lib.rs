@@ -26,3 +26,4 @@ pub mod lyrics;
 pub mod media_layout;
 pub mod todo;
 pub mod search;
+pub mod idle;

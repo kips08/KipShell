@@ -30,6 +30,7 @@ use std::cell::{Cell, RefCell};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI};
@@ -206,6 +207,7 @@ struct Bar {
     lyric_since: Option<Instant>,
     /// The next deadline last drawn: task id, title, " · due", colour.
     next: Option<NextUp>,
+    idle: island_core::idle::IdleTrim,
 }
 
 type NextUp = (String, String, String, Rgb);
@@ -806,6 +808,16 @@ fn check(hwnd: HWND) {
         start_animation(hwnd);
         redraw(hwnd);
     }
+    trim_when_idle();
+}
+
+/// Gives the pages back to Windows once per quiet stretch with nothing open (they fault back in softly when used).
+fn trim_when_idle() {
+    let busy = popover::is_shown() || search_window::is_open() || notes_window::is_open() || crate::settings_window::is_open();
+    if with_bar(|bar| bar.idle.poll(busy, Instant::now())) == Some(true) {
+        // SAFETY: trims our own process's working set; the pseudo-handle needs no closing.
+        let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+    }
 }
 
 fn animate(hwnd: HWND) {
@@ -1319,6 +1331,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             lyric_old: None,
             lyric_since: None,
             next: None,
+            idle: island_core::idle::IdleTrim::new(Instant::now()),
         })
     });
     appbar::register(hwnd, MSG_APPBAR);

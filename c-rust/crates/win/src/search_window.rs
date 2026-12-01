@@ -513,7 +513,7 @@ pub fn toggle(snap: Snapshot) {
 }
 
 pub fn is_open() -> bool {
-    SEARCH.with(|s| s.borrow().is_some())
+    SEARCH.with(|s| s.try_borrow().map_or(true, |s| s.is_some()))
 }
 
 /// Types `text` into the open search, for previews.

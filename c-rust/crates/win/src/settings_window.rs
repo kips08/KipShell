@@ -68,6 +68,10 @@ fn with<T>(f: impl FnOnce(&mut Win) -> T) -> Option<T> {
     WIN.with(|w| w.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
+pub fn is_open() -> bool {
+    WIN.with(|w| w.try_borrow().map_or(true, |w| w.is_some()))
+}
+
 /// Opens the window (or brings it forward when open). Call with no borrow held.
 pub fn open() {
     if let Some(hwnd) = with(|w| {

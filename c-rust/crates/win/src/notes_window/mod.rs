@@ -516,6 +516,10 @@ pub fn open(focus: Option<String>) {
     }
 }
 
+pub fn is_open() -> bool {
+    WIN.with(|w| w.try_borrow().map_or(true, |w| w.is_some()))
+}
+
 /// Whether `data.db` is failing to open (each new snapshot's `store_error`).
 pub fn store_error(failing: bool) {
     if STORE_ERROR.with(|e| e.replace(failing)) != failing {
