@@ -335,7 +335,10 @@ fn render(s: &mut Search) {
     }
     s.canvas.unclip();
     s.canvas.scale_around((0.0, 0.0), 1.0);
-    let _ = s.canvas.present(s.hwnd, at.0, at.1, u);
+    if s.canvas.present(s.hwnd, at.0, at.1, u).is_err() {
+        // A lost render target invalidates every app icon made from it.
+        s.icons.clear();
+    }
 }
 
 /// Destroys the window; the state is taken out first, so the messages that come during
