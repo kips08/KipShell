@@ -36,6 +36,8 @@ fn main() {
 
     let exe = island_exe();
     let mut policy = RestartPolicy::new(MAX_CRASHES, CRASH_WINDOW);
+    // Since this watchdog started: how many times it started the island again, and why last.
+    let (mut restarts, mut last) = (0u32, None::<ExitKind>);
     loop {
         let mut child = match Command::new(&exe).spawn() {
             Ok(child) => child,
@@ -45,11 +47,15 @@ fn main() {
                 return;
             }
         };
-        log.write(&format!("started island pid {}", child.id()));
+        match last {
+            None => log.write(&format!("started island pid {}", child.id())),
+            Some(kind) => log.write(&format!("started island pid {} (restart {restarts}, last stop {kind:?})", child.id())),
+        }
         let kind = watch(&mut child, &log);
         // Only undoes a hide the island made; never touches a taskbar it left alone.
         taskbar::recover_if_needed(&state_file);
         let decision = policy.on_exit(Instant::now(), kind);
+        (restarts, last) = (restarts + 1, Some(kind));
         log.write(&format!("island stopped: {kind:?} -> {decision:?}"));
         match decision {
             // Logoff kills the island after WM_ENDSESSION; a new one would hide the
