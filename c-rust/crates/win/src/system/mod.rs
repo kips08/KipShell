@@ -223,7 +223,7 @@ fn media_watchdog(shared: &Shared, lyrics: &Sender<media::Ask>) {
     while !shared.stopped() {
         std::thread::sleep(Duration::from_secs(2));
         if shared.millis().saturating_sub(shared.media.beat.load(Ordering::SeqCst)) > limit {
-            eprintln!("system: media thread stalled, starting a new one");
+            island_core::log::write("system: media thread stalled, starting a new one");
             start_media(shared, lyrics.clone());
             limit = (limit * 2).min(MEDIA_STALL_MAX_MS);
         }
@@ -245,7 +245,7 @@ fn restarting(stopped: impl Fn() -> bool, body: impl Fn(), pause: Duration) {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(&body)).is_ok() {
             return;
         }
-        eprintln!("system: worker panicked, starting it again");
+        island_core::log::write("system: worker panicked, starting it again");
         std::thread::sleep(pause);
     }
 }

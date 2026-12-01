@@ -85,7 +85,7 @@ pub fn connect_flow(ops: &impl WlanOps, net: &Network, pw: Option<Secret>, wait:
             let state = connect_then(ops, &name, wait);
             if state != ConnectState::Connected {
                 if let Err(code) = ops.set_profile(&name, &old, old_flags).or_else(|_| ops.set_profile(&name, &old, old_flags)) {
-                    eprintln!("wifi: restoring the saved profile failed ({code})");
+                    island_core::log::write(&format!("wifi: restoring the saved profile failed ({code})"));
                 }
             }
             state

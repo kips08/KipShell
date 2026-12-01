@@ -724,7 +724,7 @@ fn toggle_tray_pin(key: &str) {
         let existing = bar.tray_pins.pinned.iter().find(|p| p.eq_ignore_ascii_case(key) || (key.starts_with("|{") && p.to_lowercase().ends_with(&key.to_lowercase()))).cloned();
         bar.tray_pins.toggle(existing.as_deref().unwrap_or(key));
         if let Err(e) = bar.tray_pins.save(&bar.tray_pins_path) {
-            eprintln!("bar: saving tray pins failed: {e}");
+            island_core::log::write(&format!("bar: saving tray pins failed: {e}"));
         }
         overflow_entries(bar)
     });

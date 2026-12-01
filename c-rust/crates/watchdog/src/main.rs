@@ -8,10 +8,9 @@ use island_core::restart_policy::{
 };
 use island_core::{paths, TaskbarState};
 use island_win::{bar_window, ping, single_instance, taskbar};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 const PING_TIMEOUT_MS: u32 = 2000;
 
@@ -117,10 +116,6 @@ struct Log(PathBuf);
 
 impl Log {
     fn write(&self, line: &str) {
-        let _ = std::fs::create_dir_all(self.0.parent().unwrap_or(Path::new(".")));
-        let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&self.0) {
-            let _ = writeln!(file, "{secs} {line}");
-        }
+        island_core::log::append(&self.0, line, island_core::log::MAX_BYTES);
     }
 }

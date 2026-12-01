@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 
-use island_core::{paths, TaskbarState};
+use island_core::{log, paths, TaskbarState};
 use island_win::{bar_window, single_instance, taskbar};
 
 fn main() {
@@ -19,6 +19,15 @@ fn main() {
     let Some(_old) = single_instance::acquire("Local\\IslandDock.Island") else {
         return;
     };
+    // Our own panic message and place only (see `log::panic_text`), never the values involved.
+    std::panic::set_hook(Box::new(|info| {
+        let p = info.payload();
+        let msg = p.downcast_ref::<&str>().copied().or_else(|| p.downcast_ref::<String>().map(String::as_str)).unwrap_or("");
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let thread = std::thread::current().name().unwrap_or("?").to_owned();
+        log::write(&format!("panic in {thread} at {at}: {}", log::panic_text(msg)));
+    }));
+    log::write("started");
     let state_file = TaskbarState::file(&paths::data_dir());
     // Undo a hide a crash left behind, so the saved auto-hide setting is the user's own.
     taskbar::recover_if_needed(&state_file);

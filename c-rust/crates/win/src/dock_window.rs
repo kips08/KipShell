@@ -459,7 +459,7 @@ fn refresh_items(hwnd: HWND) {
 
 fn save_pins(d: &Dock) {
     if let Err(e) = Pins::save(&d.pins_path, &d.pins) {
-        eprintln!("dock: saving pins failed: {e}");
+        island_core::log::write(&format!("dock: saving pins failed: {e}"));
     }
 }
 
