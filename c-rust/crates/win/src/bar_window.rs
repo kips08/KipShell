@@ -109,7 +109,7 @@ pub(crate) const FOCUS_GLYPH: &str = "\u{E916}";
 /// Segoe Fluent Icons chevron-down: opens the grid of every tray icon.
 const CHEVRON_GLYPH: &str = "\u{E70D}";
 // The media item, from the mod's media group: 15 px cover with radius 4, title 60..150 px
-// ("title · artist" when the title is under 90), Segoe Fluent play/pause.
+// ("title · artist" when the title is under 90); no play/pause (it is in the player).
 const COVER: f32 = 15.0;
 const COVER_RADIUS: f32 = 4.0;
 const COVER_INSET: f32 = 4.0;
@@ -117,8 +117,6 @@ const TITLE_GAP: f32 = 6.0;
 const TITLE_MIN: f32 = 60.0;
 const TITLE_MAX: f32 = 150.0;
 const TITLE_SHORT: f32 = 90.0;
-const PLAY_GLYPH: &str = "\u{E768}";
-const PAUSE_GLYPH: &str = "\u{E769}";
 /// Song or lyric change: the old text rises 10 px and fades while the new one rises in (TEXT_CHANGE, ease-out).
 const RISE: f32 = 10.0;
 /// The next deadline on the bar: at most 220 px, the title giving way first.
@@ -159,7 +157,6 @@ enum Hit {
     Clock,
     /// Cover and title: opens the player.
     Media,
-    MediaToggle,
     /// The current lyric line: opens the lyrics.
     Lyrics,
     /// The notification banner: opens the calendar and notifications panel.
@@ -586,17 +583,9 @@ fn cover_bitmap(bar: &mut Bar, m: &Media) -> Option<ID2D1Bitmap> {
     bar.cover.as_ref()?.1.clone()
 }
 
-/// Play/pause, then cover and title, right to left; returns the new right edge.
+/// Cover and title (the controls are in the player it opens); returns the new right edge.
 fn media_item(bar: &mut Bar, m: &Media, right: f32, fg: Rgb) -> f32 {
     let (s, h, pad) = (bar.scale, bar.height as f32, PILL_PAD * bar.scale);
-    let glyph = if m.playing { PAUSE_GLYPH } else { PLAY_GLYPH };
-    let gw = bar.canvas.measure(glyph, Font::Icon);
-    let r = (right - gw - 2.0 * pad, right);
-    begin_item(bar, &Hit::MediaToggle, r, fg);
-    bar.canvas.text(glyph, Font::Icon, r.0 + pad, gw + 1.0, fg, if m.can_toggle { 0.92 } else { 0.4 });
-    end_item(bar, r, Hit::MediaToggle);
-    let right = r.0 - ITEM_GAP * s;
-
     let (text, tw) = media_text(&mut bar.canvas, m, s);
     let p = bar.title_in.value(Instant::now()).clamp(0.0, 1.0);
     let old = bar.title_old.clone();
@@ -1267,12 +1256,6 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         Some((id, ..)) => Target::Next(id.clone()),
                         None => Target::Nothing,
                     },
-                    Some((_, _, Hit::MediaToggle)) => {
-                        if !right {
-                            bar.system.as_ref().map(|s| s.send(system::Command::MediaToggle));
-                        }
-                        Target::Nothing
-                    }
                     Some((a, b, Hit::Banner)) => {
                         bar.banner = None;
                         // The panel opens where the clock opens it, when the clock is on the bar.
