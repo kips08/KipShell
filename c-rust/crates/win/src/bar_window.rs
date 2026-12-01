@@ -321,6 +321,11 @@ fn render(hwnd: HWND, bar: &mut Bar) {
 /// The notification banner over the bar's centre (`bar.banner`), hit first.
 fn banner_item(bar: &mut Bar, w: f32) {
     let Some((since, aumid, title)) = bar.banner.clone() else { return };
+    // The panel opened over it lists the notice already (and a click here would close it).
+    if popover::open_page() == Some(popover::PageId::Calendar) {
+        bar.banner = None;
+        return;
+    }
     let px = (BANNER_ICON * bar.scale).round() as u32;
     let icon = if aumid.is_empty() { None } else { bar.icons.for_app(&bar.canvas, &aumid, &[format!("shell:AppsFolder\\{aumid}")], px).cloned() };
     let (h, s, t) = (bar.height as f32, bar.scale, since.elapsed().as_secs_f32());
