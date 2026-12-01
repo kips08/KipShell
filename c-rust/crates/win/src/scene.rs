@@ -2,7 +2,7 @@
 //! a fullscreen app, the cursor at the top edge, and the app in front.
 //! Nothing here sends messages to other windows, so a hung app can't stall the bar.
 
-use island_core::bar::{is_shell_overlay, shell_app, Rgb, Scene, ShellApp};
+use island_core::bar::{is_fullscreen_window, is_shell_overlay, shell_app, Rgb, Scene, ShellApp};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
@@ -154,10 +154,6 @@ pub fn forget_color() {
     COLOR.with(|c| c.set(None));
 }
 
-fn covers(outer: RECT, inner: RECT) -> bool {
-    outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom
-}
-
 fn fullscreen(monitor: RECT) -> bool {
     // SAFETY: plain query with no arguments.
     let busy = unsafe { SHQueryUserNotificationState() }
@@ -172,8 +168,8 @@ fn fullscreen(monitor: RECT) -> bool {
             return false;
         }
         let mut rect = RECT::default();
-        // A maximized window also overhangs the monitor; only a borderless cover is fullscreen.
-        if !(GetWindowRect(front, &mut rect).is_ok() && !IsZoomed(front).as_bool() && covers(rect, monitor)) {
+        let side = |r: RECT| [r.left, r.top, r.right, r.bottom];
+        if !(GetWindowRect(front, &mut rect).is_ok() && is_fullscreen_window(side(rect), side(monitor), IsZoomed(front).as_bool())) {
             return false;
         }
         // Task View, Alt+Tab, Start and snipping cover the monitor too, for a moment.

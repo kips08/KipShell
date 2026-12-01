@@ -50,6 +50,14 @@ pub fn look(scene: &Scene, hide_when_maximized: bool) -> Look {
     }
 }
 
+/// The window in front (left, top, right, bottom) covers `monitor` as a fullscreen app does.
+/// A maximized window overhangs the monitor by its hidden border, so it only counts when it sits
+/// exactly on the monitor: browsers keep the maximized flag when a video goes fullscreen.
+pub fn is_fullscreen_window(window: [i32; 4], monitor: [i32; 4], zoomed: bool) -> bool {
+    let covers = window[0] <= monitor[0] && window[1] <= monitor[1] && window[2] >= monitor[2] && window[3] >= monitor[3];
+    covers && (!zoomed || window == monitor)
+}
+
 /// Shell processes whose overlays (Task View, Alt+Tab, Start, search, snipping) cover the
 /// monitor briefly; they must not count as a fullscreen app, or maximized windows jump.
 pub fn is_shell_overlay(exe_file_name: &str) -> bool {
@@ -153,6 +161,20 @@ mod tests {
         // Default: the bar stays, reserved, so it never covers the window's caption buttons.
         let l = look(&Scene { maximized: Some(Some(BLUE)), ..Scene::default() }, false);
         assert_eq!(l, Look { shown: true, reserve: true, fill: Fill::Solid(BLUE) });
+    }
+
+    #[test]
+    fn a_maximized_browser_gone_fullscreen_counts_but_a_maximized_window_does_not() {
+        let monitor = [0, 0, 1920, 1080];
+        // Chrome/Edge keep WS_MAXIMIZE when a video goes fullscreen: exactly the monitor.
+        assert!(is_fullscreen_window([0, 0, 1920, 1080], monitor, true));
+        // A plain maximized window overhangs every edge by its hidden border.
+        assert!(!is_fullscreen_window([-8, -8, 1928, 1088], monitor, true));
+        // Maximized under the bar's reserved strip: does not even cover the monitor.
+        assert!(!is_fullscreen_window([-8, 27, 1928, 1088], monitor, true));
+        // A borderless game or player window covering the monitor.
+        assert!(is_fullscreen_window([-8, -8, 1928, 1088], monitor, false));
+        assert!(!is_fullscreen_window([100, 100, 800, 600], monitor, false));
     }
 
     #[test]
