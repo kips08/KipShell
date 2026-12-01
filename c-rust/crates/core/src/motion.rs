@@ -1,6 +1,6 @@
 //! Motion shared by the bar and the popovers: eased tweens, no springs, no bounce.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub fn ease_out_cubic(u: f32) -> f32 {
     1.0 - (1.0 - u.clamp(0.0, 1.0)).powi(3)
@@ -26,6 +26,13 @@ pub const CROSSFADE: f32 = 0.12;
 pub const TEXT_CHANGE: f32 = 0.3;
 pub const APPEAR: f32 = 0.25;
 pub const DISAPPEAR: f32 = 0.2;
+/// A text field's caret: lit this long, then dark this long.
+pub const BLINK_MS: u32 = 530;
+
+/// Whether the caret shows `since` the last keystroke (solid right after typing, then blinking).
+pub fn caret_on(since: Duration) -> bool {
+    since.as_millis() / u128::from(BLINK_MS) % 2 == 0
+}
 
 /// A value moving from `from` to `to` over `seconds` along `ease`; time-based, never overshoots.
 #[derive(Clone, Copy, Debug)]
@@ -108,7 +115,13 @@ pub fn pop_close(t: f32, from: (f32, f32)) -> (f32, f32) {
 mod tests {
     use super::*;
 
-    use std::time::{Duration, Instant};
+    #[test]
+    fn caret_is_solid_after_a_keystroke_then_blinks() {
+        let ms = |m: u64| Duration::from_millis(m);
+        assert!(caret_on(ms(0)) && caret_on(ms(u64::from(BLINK_MS) - 1)));
+        assert!(!caret_on(ms(u64::from(BLINK_MS))));
+        assert!(caret_on(ms(2 * u64::from(BLINK_MS) + 10)));
+    }
 
     fn at(t0: Instant, s: f32) -> Instant {
         t0 + Duration::from_secs_f32(s)

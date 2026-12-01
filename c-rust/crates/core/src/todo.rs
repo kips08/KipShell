@@ -390,6 +390,23 @@ pub fn due_text(due: i64, now: i64, offset: i64) -> String {
     format!("{weekday} {d} {} {time}", &calendar::MONTHS[m as usize - 1][..3])
 }
 
+/// A deadline in a narrow row: "14.00" today, "Besok 14.00", "Sen 09.00" this week, else the
+/// date alone ("5 Des", "8 Jan 2027" in another year).
+pub fn short_due(due: i64, now: i64, offset: i64) -> String {
+    let (day, today) = (local_day(due, offset), local_day(now, offset));
+    let (y, m, d) = civil(day);
+    let month = &calendar::MONTHS[m as usize - 1][..3];
+    match day - today {
+        0 | 1 => due_text(due, now, offset),
+        2..=6 => {
+            let full = due_text(due, now, offset);
+            format!("{} {}", &calendar::DAYS[calendar::weekday(y, m, d) as usize][..3], &full[full.len() - 5..])
+        }
+        _ if y != civil(today).0 => format!("{d} {month} {y}"),
+        _ => format!("{d} {month}"),
+    }
+}
+
 /// The shape `tray_pins::guid_string` writes ("{8-4-4-4-12}" hex, either case). Ids reach file
 /// names and toast arguments, so anything else is refused.
 pub fn is_id(s: &str) -> bool {
@@ -770,6 +787,19 @@ mod tests {
         // Thursday 2026-12-03 14:00 WIB.
         assert_eq!(due_text(NOW + 4 * 86_400 + 4 * H, NOW, WIB), "Kam 3 Des 14.00");
         assert_eq!(due_text(NOW - 86_400 - H, NOW, WIB), "Sab 28 Nov 09.00");
+    }
+
+    #[test]
+    fn short_due_names_the_day_then_only_the_date() {
+        assert_eq!(short_due(NOW + 4 * H, NOW, WIB), "14.00");
+        assert_eq!(short_due(NOW + 28 * H, NOW, WIB), "Besok 14.00");
+        // Monday 2026-11-30 is tomorrow; Thursday 2026-12-03 and Saturday 2026-12-05 are this week.
+        assert_eq!(short_due(NOW + 4 * 86_400 - H, NOW, WIB), "Kam 09.00");
+        assert_eq!(short_due(NOW + 6 * 86_400 - H, NOW, WIB), "Sab 09.00");
+        // A week or more ahead, or already past: the date alone.
+        assert_eq!(short_due(NOW + 7 * 86_400, NOW, WIB), "6 Des");
+        assert_eq!(short_due(NOW - 86_400, NOW, WIB), "28 Nov");
+        assert_eq!(short_due(NOW + 40 * 86_400, NOW, WIB), "8 Jan 2027");
     }
 
     #[test]

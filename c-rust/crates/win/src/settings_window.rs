@@ -27,6 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER: usize = 1;
+/// The city caret's blink, while the field has focus.
+const BLINK: usize = 2;
 const FRAME_MS: u32 = 16;
 const RADIUS: f32 = 12.0;
 const BG: Rgb = Rgb(30, 30, 34);
@@ -56,6 +58,8 @@ struct Win {
     tracking: bool,
     /// The city being typed while the field has focus.
     editing: Option<String>,
+    /// Last keystroke in the city field, for the caret's blink.
+    typed: Instant,
     save_failed: bool,
     timer: bool,
 }
@@ -132,6 +136,7 @@ fn create(path: PathBuf) -> windows::core::Result<()> {
             hovers: Hovers::default(),
             tracking: false,
             editing: None,
+            typed: now,
             save_failed: false,
             timer: false,
         })
@@ -163,6 +168,13 @@ fn ensure_timer(w: &mut Win) {
         // SAFETY: a timer on our own window.
         unsafe { SetTimer(w.hwnd, TIMER, FRAME_MS, None) };
     }
+}
+
+/// Restarts the city caret's blink from now (lit first).
+fn blink(w: &mut Win) {
+    w.typed = Instant::now();
+    // SAFETY: a timer on our own window; setting it again restarts it.
+    unsafe { SetTimer(w.hwnd, BLINK, island_core::motion::BLINK_MS, None) };
 }
 
 fn knob(w: &Win, s: Switch, now: Instant) -> f32 {
@@ -348,7 +360,8 @@ fn draw_row(w: &mut Win, row: &Row, r: Rect, fade: f32, now: Instant) {
                     let width = w.canvas.measure(&typed, Font::Title) / s;
                     w.canvas.text_in(&typed, Font::Title, px(s, text_rect), false, WHITE, 0.95 * fade);
                     let x = (text_rect.0 + width + 1.0).min(text_rect.2);
-                    w.canvas.line((x * s, (f.1 + 7.0) * s), (x * s, (f.3 - 7.0) * s), ACCENT, fade, 1.5 * s);
+                    let lit = island_core::motion::caret_on(now.saturating_duration_since(w.typed));
+                    w.canvas.line((x * s, (f.1 + 7.0) * s), (x * s, (f.3 - 7.0) * s), ACCENT, if lit { fade } else { 0.0 }, 1.5 * s);
                 }
                 None => {
                     let (text, a) = match &w.settings.city {
@@ -422,6 +435,7 @@ fn click(w: &mut Win, hit: Hit) -> Option<Settings> {
         if w.editing.is_none() {
             w.editing = Some(w.settings.city.clone().unwrap_or_default());
         }
+        blink(w);
         return None;
     }
     let committed = commit_city(w);
@@ -472,6 +486,14 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let caption = with(|w| hit_at(w, pt.x as f32, pt.y as f32) == Some(Hit::Caption));
             return LRESULT(if caption == Some(true) { HTCAPTION } else { HTCLIENT } as isize);
         }
+        WM_TIMER if wparam.0 == BLINK => {
+            with(|w| match (w.editing.is_some(), w.timer) {
+                (true, false) => render(w, Instant::now()),
+                (true, true) => {}
+                // SAFETY: stops a timer on our own window.
+                (false, _) => drop(unsafe { KillTimer(w.hwnd, BLINK) }),
+            });
+        }
         WM_TIMER if wparam.0 == TIMER => {
             if with(tick) == Some(true) {
                 destroy();
@@ -494,6 +516,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let vk = wparam.0 as u16;
             changed = with(|w| {
                 ensure_timer(w);
+                if w.editing.is_some() {
+                    blink(w);
+                }
                 match (vk, w.editing.is_some()) {
                     (v, true) if v == VK_RETURN.0 => commit_city(w),
                     (v, true) if v == VK_ESCAPE.0 => {
@@ -525,6 +550,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         WM_CHAR => {
             if let Some(c) = char::from_u32(wparam.0 as u32) {
                 with(|w| {
+                    if w.editing.is_some() {
+                        blink(w);
+                    }
                     if let Some(typed) = w.editing.as_mut() {
                         if form::city_char(c, typed.chars().count()) {
                             typed.push(c);

@@ -7,7 +7,7 @@ use super::{Action, Page, PageId};
 use crate::canvas::Font;
 use crate::system::{Command, ConnectState, ListError, Network, Secret, Snapshot};
 use island_core::control_layout::{contains, wifi_list, Rect, PAD, WIFI_WIDTH as WIDTH};
-use island_core::motion::{ease_out_cubic, Tween, TEXT_CHANGE};
+use island_core::motion::{caret_on, ease_out_cubic, Tween, BLINK_MS, TEXT_CHANGE};
 use island_core::status::wifi_glyph;
 use island_core::wifi::{password_ok, Security};
 use std::sync::Arc;
@@ -40,6 +40,8 @@ struct Field {
     ssid: String,
     text: Secret,
     show: bool,
+    /// Last keystroke, for the caret's blink.
+    typed: Instant,
 }
 
 pub struct Wifi {
@@ -178,7 +180,7 @@ impl Wifi {
     }
 
     fn open_field(&mut self, ssid: &str) {
-        self.field = Some(Field { ssid: ssid.to_string(), text: Secret::empty(), show: false });
+        self.field = Some(Field { ssid: ssid.to_string(), text: Secret::empty(), show: false, typed: Instant::now() });
     }
 }
 
@@ -282,7 +284,9 @@ impl Page for Wifi {
                 ui.label("Password", Font::Value, text_r, false, 0.4);
             } else {
                 ui.label(shown, Font::Value, text_r, false, 0.95);
-                let caret = (text_r.0 + ui.canvas.measure(shown, Font::Value) / ui.scale).min(text_r.2);
+            }
+            if caret_on(now.saturating_duration_since(field.typed)) {
+                let caret = (text_r.0 + ui.canvas.measure(shown, Font::Value) / ui.scale).min(text_r.2) - if shown.is_empty() { 3.0 } else { 0.0 };
                 ui.label("|", Font::Value, (caret, text_r.1, text_r.2 + 8.0, text_r.3), false, 0.95);
             }
             let eye = (input.2 - 30.0, input.1, input.2, input.3);
@@ -376,8 +380,9 @@ impl Page for Wifi {
         }
     }
 
-    fn char(&mut self, c: char, _now: Instant) -> bool {
+    fn char(&mut self, c: char, now: Instant) -> bool {
         let Some(f) = self.field.as_mut() else { return false };
+        f.typed = now;
         match c {
             '\u{8}' => f.text.pop(),
             '\u{16}' => {
@@ -403,6 +408,11 @@ impl Page for Wifi {
     fn busy(&mut self, now: Instant) -> bool {
         let hovering = self.hovers.busy(now);
         hovering || !self.scroll.done(now)
+    }
+
+    /// The password caret blinks while the field is open.
+    fn live_ms(&self, _v: &Snapshot) -> Option<u32> {
+        self.field.is_some().then_some(BLINK_MS)
     }
 
     fn snapshot(&mut self, v: &Snapshot) -> bool {

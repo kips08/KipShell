@@ -129,7 +129,7 @@ pub fn board_hits(b: &Board, query: &str, now: i64, offset: i64) -> Vec<Hit> {
     let tasks = b.tasks.iter().filter(|t| t.done_at.is_none() && t.deleted_at.is_none() && todo::matches(query, &t.title, &t.description)).map(|t| Hit {
         kind: Kind::Todo,
         label: t.title.clone(),
-        detail: t.due.map_or_else(|| group(&t.group), |d| todo::due_text(d, now, offset)),
+        detail: t.due.map_or_else(|| group(&t.group), |d| todo::short_due(d, now, offset)),
         key: t.id.clone(),
     });
     let notes = todo::notes_in(b, None, query).into_iter().map(|n| Hit {

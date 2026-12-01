@@ -394,7 +394,7 @@ fn next_up(snap: &Snapshot, fg: Rgb) -> Option<NextUp> {
         d if d <= NEXT_SOON_SECS => NEXT_SOON,
         _ => fg,
     };
-    Some((t.id.clone(), t.title.clone(), format!(" · {}", todo::due_text(due, now, clock::local_offset())), colour))
+    Some((t.id.clone(), t.title.clone(), format!(" · {}", todo::short_due(due, now, clock::local_offset())), colour))
 }
 
 /// "<title> · <deadline>", the title cut with an ellipsis to keep the item within NEXT_MAX.

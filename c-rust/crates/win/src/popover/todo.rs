@@ -8,7 +8,7 @@ use crate::store::{CATATAN, TUGAS};
 use crate::system::{Command, Snapshot};
 use island_core::bar::Rgb;
 use island_core::control_layout::{Rect, PAD};
-use island_core::motion::ease_out_cubic;
+use island_core::motion::{caret_on, ease_out_cubic, BLINK_MS};
 use island_core::todo::{self, Bucket, Edit, Quick, Task, TITLE_MAX};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::HWND;
@@ -134,11 +134,13 @@ pub struct Todo {
     hovers: Hovers<Spot>,
     /// Ticked rows: task id, when, and whether `SetDone` went out.
     ticked: Vec<(String, Instant, bool)>,
+    /// Last keystroke, for the caret's blink.
+    typed: Instant,
 }
 
 impl Todo {
     pub fn new(send: fn(Command)) -> Todo {
-        Todo { send, text: String::new(), hovers: Hovers::default(), ticked: Vec::new() }
+        Todo { send, text: String::new(), hovers: Hovers::default(), ticked: Vec::new(), typed: Instant::now() }
     }
 
     fn spot_at(&self, l: &Layout, pt: (f32, f32)) -> Option<Spot> {
@@ -190,8 +192,12 @@ impl Todo {
         let ir = ui.at(input);
         ui.canvas.rounded(ir, 6.0 * ui.scale, WHITE, 0.1 * ui.alpha, Some((ACCENT, 0.8 * ui.alpha)));
         let text_r = (input.0 + 10.0, input.1, input.2 - 14.0, input.3);
+        let caret_lit = caret_on(ui.now.saturating_duration_since(self.typed));
         if self.text.is_empty() {
             ui.label("Tambah to-do…", Font::Value, text_r, false, 0.55);
+            if caret_lit {
+                ui.label("|", Font::Value, (text_r.0 - 3.0, text_r.1, text_r.2, text_r.3), false, 0.95);
+            }
             return;
         }
         // The end of what was typed stays in view, the caret after it.
@@ -204,7 +210,9 @@ impl Todo {
         }
         ui.label(shown, Font::Value, text_r, false, 0.95);
         let caret = (text_r.0 + ui.canvas.measure(shown, Font::Value) / ui.scale).min(text_r.2);
-        ui.label("|", Font::Value, (caret, text_r.1, text_r.2 + 12.0, text_r.3), false, 0.95);
+        if caret_lit {
+            ui.label("|", Font::Value, (caret, text_r.1, text_r.2 + 12.0, text_r.3), false, 0.95);
+        }
     }
 
     fn draw_row(&self, ui: &mut Ui, r: Rect, i: usize, bucket: Bucket, t: &Task, (now, offset): (i64, i64)) {
@@ -221,7 +229,7 @@ impl Todo {
             ui.canvas.circle(center, RING * s * fill, ACCENT, ui.alpha);
             ui.centered(CHECK, Font::Sized(Face::Icons, false, 100), (cx - RING, cy - RING, cx + RING, cy + RING), WHITE, fill);
         }
-        let due = t.due.map(|d| todo::due_text(d, now, offset));
+        let due = t.due.map(|d| todo::short_due(d, now, offset));
         let due_w = due.as_ref().map_or(0.0, |d| ui.canvas.measure(d, Font::Value) / s + 10.0);
         let title_a = if fill > 0.0 { 0.5 } else { 0.92 };
         ui.label(&t.title, Font::Value, (r.0 + CHECK_W, r.1, r.2 - 8.0 - due_w, r.3), false, title_a);
@@ -308,7 +316,8 @@ impl Page for Todo {
         }
     }
 
-    fn key(&mut self, vk: u32, v: &Snapshot, _now: Instant) -> bool {
+    fn key(&mut self, vk: u32, v: &Snapshot, now: Instant) -> bool {
+        self.typed = now;
         match vk {
             0x0D if v.board.is_some() => {
                 self.submit();
@@ -323,7 +332,8 @@ impl Page for Todo {
         }
     }
 
-    fn char(&mut self, c: char, _now: Instant) -> bool {
+    fn char(&mut self, c: char, now: Instant) -> bool {
+        self.typed = now;
         match c {
             '\u{8}' => self.text.pop().is_some(),
             '\u{16}' => {
@@ -356,6 +366,11 @@ impl Page for Todo {
 
     fn closed(&mut self) {
         self.flush(Instant::now(), true);
+    }
+
+    /// The quick-add caret blinks while the box shows.
+    fn live_ms(&self, v: &Snapshot) -> Option<u32> {
+        v.board.is_some().then_some(BLINK_MS)
     }
 }
 

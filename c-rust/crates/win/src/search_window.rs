@@ -37,7 +37,6 @@ const BG: Rgb = Rgb(28, 28, 32);
 const TOP: f32 = 0.22;
 const FRAME: usize = 1;
 const BLINK: usize = 2;
-const BLINK_MS: u32 = 530;
 /// The worker finished scanning the Start menu.
 const MSG_APPS: u32 = WM_APP + 1;
 /// Apps are scanned again on an open after this long.
@@ -235,7 +234,7 @@ fn render(s: &mut Search) {
         shown = it.as_str();
     }
     ui.label(shown, big, text_r, false, 0.95);
-    if (now - s.typed).as_millis() / u128::from(BLINK_MS) % 2 == 0 {
+    if island_core::motion::caret_on(now - s.typed) {
         let x = text_r.0 + if shown.is_empty() { -2.0 } else { ui.canvas.measure(shown, big) / sc + 1.0 };
         let cr = ui.at((x, FIELD / 2.0 - 12.0, x + 1.5, FIELD / 2.0 + 12.0));
         ui.canvas.fill(cr, ACCENT, 1.0);
@@ -503,7 +502,7 @@ pub fn toggle(snap: Snapshot) {
     // SAFETY: timers on our own window, then shows it and gives it the keyboard.
     unsafe {
         SetTimer(hwnd, FRAME, 16, None);
-        SetTimer(hwnd, BLINK, BLINK_MS, None);
+        SetTimer(hwnd, BLINK, island_core::motion::BLINK_MS, None);
         let _ = ShowWindow(hwnd, SW_SHOWNA);
         let _ = SetForegroundWindow(hwnd);
     }

@@ -394,6 +394,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 if p.page.key(vk, &snap, now) {
                     ensure_timer(p);
                     redraw(p);
+                    arm_live(p);
                 } else if vk == VK_ESCAPE.0 as u32 {
                     close_pop(p);
                 }
@@ -404,6 +405,8 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 with(|p| {
                     if p.page.char(c, Instant::now()) {
                         ensure_timer(p);
+                        // Restarts a caret's blink from this keystroke.
+                        arm_live(p);
                     }
                 });
             }
