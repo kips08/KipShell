@@ -1,23 +1,31 @@
-//! Battery page: the percent, charging or time left, and a link to battery settings.
+//! Battery page: the percent, charging or time left, the battery's wear, and a link to battery settings.
 
 use super::ui::{link_box, Hovers, Ui, WHITE};
 use super::{Action, Page, PageId};
 use crate::canvas::{Face, Font};
 use crate::system::Snapshot;
 use island_core::control_layout::{column, contains, Rect};
-use island_core::status::time_left;
+use island_core::status::{battery_health, time_left};
 use std::time::Instant;
 
 const WIDTH: f32 = 260.0;
 const BIG: Font = Font::Sized(Face::Display, true, 300);
 
 fn layout() -> (Vec<Rect>, f32) {
-    column(WIDTH, &[20.0, 40.0, 18.0, 30.0], 6.0)
+    column(WIDTH, &[20.0, 40.0, 18.0, 18.0, 30.0], 6.0)
 }
 
-#[derive(Default)]
 pub struct Battery {
     hovers: Hovers<()>,
+    /// "Kondisi 92% · 312 siklus", read once per open.
+    health: Option<String>,
+}
+
+impl Battery {
+    pub fn new() -> Battery {
+        let health = crate::system::battery::capacity().and_then(|(design, full, cycles)| battery_health(design, full, cycles));
+        Battery { hovers: Hovers::default(), health }
+    }
 }
 
 /// "Mengisi daya", "Terisi penuh", the time left, or plain "Memakai baterai".
@@ -53,25 +61,28 @@ impl Page for Battery {
                 let b = ui.at((g.2 - 36.0, g.1, g.2, g.3));
                 ui.canvas.battery(b, percent, charging, WHITE, 0.9 * ui.alpha);
                 ui.label(&status(percent, charging, v.battery_secs), Font::Body, rows[2], false, 0.65);
+                if let Some(h) = &self.health {
+                    ui.label(h, Font::Body, rows[3], false, 0.65);
+                }
             }
             None => ui.label("Tidak ada baterai", Font::Body, rows[1], false, 0.6),
         }
-        ui.link(rows[3], "Pengaturan baterai…", self.hovers.lit((), ui.now));
+        ui.link(rows[4], "Pengaturan baterai…", self.hovers.lit((), ui.now));
     }
 
     fn hover(&mut self, pt: Option<(f32, f32)>, _v: &Snapshot, now: Instant) -> bool {
-        let on = pt.is_some_and(|(x, y)| contains(link_box(layout().0[3]), x, y));
+        let on = pt.is_some_and(|(x, y)| contains(link_box(layout().0[4]), x, y));
         self.hovers.set(on.then_some(()), now)
     }
 
     fn down(&mut self, (x, y): (f32, f32), _v: &Snapshot, _now: Instant) -> bool {
-        self.hovers.pressed = contains(link_box(layout().0[3]), x, y).then_some(());
+        self.hovers.pressed = contains(link_box(layout().0[4]), x, y).then_some(());
         false
     }
 
     fn up(&mut self, (x, y): (f32, f32), _v: &Snapshot, _now: Instant) -> Action {
         let pressed = self.hovers.pressed.take().is_some();
-        if pressed && contains(link_box(layout().0[3]), x, y) {
+        if pressed && contains(link_box(layout().0[4]), x, y) {
             Action::Uri("ms-settings:batterysaver")
         } else {
             Action::None

@@ -38,9 +38,34 @@ pub fn percent_text(v: f32) -> String {
     format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round() as u32)
 }
 
+/// "Kondisi 92% · 312 siklus" from the design and full-charge capacities (mWh) and the cycle
+/// count (0: the battery doesn't report one). None when the capacities make no sense.
+pub fn battery_health(design: u32, full: u32, cycles: u32) -> Option<String> {
+    if design == 0 || design == u32::MAX || full == 0 || full == u32::MAX {
+        return None;
+    }
+    // Capped like macOS's Maximum Capacity: a fresh battery often reports a little over design.
+    let pct = (full as u64 * 100 / design as u64).min(100);
+    Some(match cycles {
+        0 => format!("Kondisi {pct}%"),
+        n => format!("Kondisi {pct}% · {n} siklus"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battery_health_is_full_over_design_with_cycles_when_known() {
+        assert_eq!(battery_health(50_000, 46_000, 312).as_deref(), Some("Kondisi 92% · 312 siklus"));
+        assert_eq!(battery_health(50_000, 46_000, 0).as_deref(), Some("Kondisi 92%"), "no cycle count reported");
+        assert_eq!(battery_health(50_000, 52_000, 3).as_deref(), Some("Kondisi 100% · 3 siklus"), "a new battery can exceed its design");
+        assert_eq!(battery_health(0, 46_000, 5), None, "no design capacity");
+        assert_eq!(battery_health(50_000, 0, 5), None, "no full-charge capacity");
+        // Relative-capacity batteries report BATTERY_UNKNOWN_CAPACITY (u32::MAX).
+        assert_eq!(battery_health(u32::MAX, 46_000, 5), None);
+    }
 
     #[test]
     fn wifi_bars_follow_signal_and_disconnected_is_crossed() {

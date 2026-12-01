@@ -10,6 +10,7 @@
 //! changed; the bar copies it with `latest()`. A panicking thread is started again.
 
 mod audio;
+pub mod battery;
 mod brightness;
 mod dnd;
 mod http;

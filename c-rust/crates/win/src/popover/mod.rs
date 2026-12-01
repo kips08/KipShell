@@ -124,7 +124,7 @@ pub trait Page {
 fn make(id: PageId, send: fn(Command)) -> Box<dyn Page> {
     match id {
         PageId::Sound => Box::new(sound::Sound::new(send)),
-        PageId::Battery => Box::new(battery::Battery::default()),
+        PageId::Battery => Box::new(battery::Battery::new()),
         PageId::Usage => Box::new(usage::Usage::default()),
         PageId::Weather => Box::new(weather::WeatherPage),
         PageId::Wifi => Box::new(wifi::Wifi::new(send)),
