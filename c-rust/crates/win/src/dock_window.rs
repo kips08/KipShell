@@ -12,7 +12,7 @@ use island_core::bar::Rgb;
 use island_core::dock::{self, bounce, follow, hit, label_box, layout, magnify, metrics, rect_to_window, side_label_box, to_local, to_window, DockMetrics, Edge};
 use island_core::settings::Settings;
 use island_core::motion::{moving, ease_out_cubic, linear, Tween, HOVER_FADE};
-use island_core::dock_model::{items, keep_order, on_click, ClickAction, Item, Pin, Pins, Window};
+use island_core::dock_model::{fallback_name, items, keep_order, on_click, ClickAction, Item, Pin, Pins, Window};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -95,6 +95,8 @@ struct Bounce {
 struct Dock {
     canvas: Canvas,
     icons: Icons,
+    /// Shell display names of unpinned apps by app id (resolved once in `refresh_items`).
+    names: HashMap<String, String>,
     scale: f32,
     monitor: RECT,
     edge: Edge,
@@ -216,14 +218,14 @@ fn frame(d: &Dock) -> Frame {
     Frame { rest, centers, shelf, icon_bottom: top + d.m.pad_top + icon }
 }
 
-fn item_name(item: &Item, windows: &[Window]) -> String {
+fn item_name(d: &Dock, item: &Item) -> String {
+    if item.app_id == START_ID {
+        return "Start".into();
+    }
     if let Some(pin) = &item.pin {
         return pin.name.clone();
     }
-    let exe = item.windows.first().and_then(|h| windows.iter().find(|w| w.hwnd == *h)).map(|w| w.exe.as_str()).unwrap_or("");
-    let file = exe.rsplit('\\').next().unwrap_or(exe);
-    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
-    if stem.is_empty() { item.app_id.clone() } else { stem.to_owned() }
+    d.names.get(&item.app_id).cloned().unwrap_or_else(|| fallback_name(&item.app_id, &exe_of(item, &d.windows).unwrap_or_default()))
 }
 
 fn exe_of(item: &Item, windows: &[Window]) -> Option<String> {
@@ -282,7 +284,7 @@ fn render(hwnd: HWND, d: &mut Dock) {
             None => {
                 // A broken shortcut or an app without an icon: a grey tile with its first letter.
                 d.canvas.rounded(px(rect), size * 0.22 * s, Rgb(110, 110, 120), 1.0, None);
-                let letter: String = item_name(item, &d.windows).chars().take(1).collect::<String>().to_uppercase();
+                let letter: String = item_name(d, item).chars().take(1).collect::<String>().to_uppercase();
                 d.canvas.centered(&letter, Font::Text, px(rect), Rgb(255, 255, 255), 0.95);
             }
         }
@@ -295,7 +297,7 @@ fn render(hwnd: HWND, d: &mut Dock) {
     // The hovered icon's name, above it (follows the magnified icon).
     let alpha = d.label.value(now);
     if let (Some(i), true) = (d.label_item.filter(|&i| i < d.items.len()), alpha > 0.001) {
-        let name = item_name(&d.items[i], &d.windows);
+        let name = item_name(d, &d.items[i]);
         let text_w = d.canvas.measure(&name, Font::Text) / s;
         let size = icon_dip * d.scales[i];
         let top = f.icon_bottom - size;
@@ -442,12 +444,13 @@ fn tick(hwnd: HWND) {
 
 fn refresh_items(hwnd: HWND) {
     let windows = apps::windows();
-    with_dock(|d| {
+    let missing = with_dock(|d| {
         let mut list = keep_order(&mut d.order, items(&d.pins, &windows));
         list.insert(0, Item { app_id: START_ID.into(), pin: None, windows: Vec::new() });
         if list != d.items || windows != d.windows {
             let keep: Vec<String> = list.iter().map(|i| i.app_id.clone()).collect();
             d.icons.retain(|k| keep.iter().any(|id| id == k));
+            d.names.retain(|k, _| keep.iter().any(|id| id == k));
             d.scales.resize(list.len(), 1.0);
             d.items = list;
             d.windows = windows;
@@ -456,7 +459,23 @@ fn refresh_items(hwnd: HWND) {
                 render(hwnd, d);
             }
         }
+        let missing: Vec<(String, String)> = d
+            .items
+            .iter()
+            .filter(|i| i.pin.is_none() && i.app_id != START_ID && !d.names.contains_key(&i.app_id))
+            .map(|i| (i.app_id.clone(), exe_of(i, &d.windows).unwrap_or_default()))
+            .collect();
+        missing
     });
+    // Shell lookups outside the borrow; an app the shell cannot name keeps its fallback name.
+    let Some(missing) = missing else { return };
+    for (app_id, exe) in missing {
+        let name = apps::display_name(&app_id, &exe).unwrap_or_else(|| fallback_name(&app_id, &exe));
+        with_dock(|d| {
+            d.names.insert(app_id, name);
+            d.dirty = true;
+        });
+    }
 }
 
 fn save_pins(d: &Dock) {
@@ -557,7 +576,7 @@ fn show_menu(hwnd: HWND, item: &Item) {
             .map(|h| d.windows.iter().find(|w| w.hwnd == *h).map(|w| w.title.clone()).unwrap_or_default())
             .collect();
         d.menu_open = true;
-        (titles, d.pins.iter().any(|p| p.app_id == item.app_id), item_name(item, &d.windows))
+        (titles, d.pins.iter().any(|p| p.app_id == item.app_id), item_name(d, item))
     }) else {
         return;
     };
@@ -718,6 +737,7 @@ pub fn create(state_dir: &std::path::Path, settings: &Settings) -> windows::core
         *d.borrow_mut() = Some(Dock {
             canvas,
             icons: Icons::default(),
+            names: HashMap::new(),
             scale,
             monitor: scene::primary_rect(),
             edge: settings.dock_edge,

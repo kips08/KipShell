@@ -5,7 +5,7 @@ use crate::scene::{is_cloaked, process_path, window_pid, window_text};
 use island_core::dock_model::{Item, Pin, Window};
 use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, WPARAM};
-use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_FileDescription};
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, PROCES
 use windows::Win32::UI::Shell::Common::IObjectArray;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{
-    ApplicationDocumentLists, IApplicationDocumentLists, IShellItem, IShellLinkW,
+    ApplicationDocumentLists, IApplicationDocumentLists, IShellItem, IShellItem2, IShellLinkW, SHCreateItemFromParsingName,
     ShellExecuteW, ShellLink, ADLT_RECENT, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -140,6 +140,29 @@ pub fn launch_target(item: &Item) -> String {
         Some(pin) => pin.path.clone(),
         None if item.app_id.contains('\\') => item.app_id.clone(),
         None => apps_folder(&item.app_id),
+    }
+}
+
+/// The name the shell shows for an app: its Apps folder entry (packaged apps), else the exe's
+/// FileDescription. None when neither has one. Blocks on COM: call once per app, not per frame.
+pub fn display_name(app_id: &str, exe: &str) -> Option<String> {
+    let take = |p: PWSTR| {
+        // SAFETY: `p` is a COM-allocated string we own; read once, then freed.
+        let s = unsafe { p.to_string().ok() };
+        unsafe { CoTaskMemFree(Some(p.0 as _)) };
+        s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+    };
+    // SAFETY: shell items we create and own; strings COM allocates go through `take`.
+    unsafe {
+        if !app_id.is_empty() && !app_id.contains('\\') {
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(apps_folder(app_id)), None) {
+                if let Some(name) = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok().and_then(take) {
+                    return Some(name);
+                }
+            }
+        }
+        let item = SHCreateItemFromParsingName::<_, _, IShellItem2>(&HSTRING::from(exe), None).ok()?;
+        item.GetString(&PKEY_FileDescription).ok().and_then(take)
     }
 }
 

@@ -93,6 +93,29 @@ pub fn on_click(item: &Item, foreground: isize, last_focused: Option<isize>) -> 
     }
 }
 
+/// A name for an app the shell could not name: from its exe ("whatsapp.root.exe" -> "Whatsapp"),
+/// else from its AppUserModelID ("Family.WhatsAppDesktop_hash!App" -> "WhatsAppDesktop").
+pub fn fallback_name(app_id: &str, exe: &str) -> String {
+    let path = if exe.is_empty() && app_id.contains('\\') { app_id } else { exe };
+    let raw = if path.is_empty() {
+        // "Publisher.Name_hash!App": the Name part.
+        let family = app_id.split('!').next().unwrap_or("").split('_').next().unwrap_or("");
+        family.rsplit('.').next().unwrap_or("")
+    } else {
+        let mut stem = path.rsplit('\\').next().unwrap_or(path);
+        // Launcher-style suffixes ("whatsapp.root.exe", "x.app.main.exe") say nothing about the app.
+        while let Some((head, tail)) = stem.rsplit_once('.') {
+            if !["exe", "root", "app", "main"].contains(&tail.to_lowercase().as_str()) {
+                break;
+            }
+            stem = head;
+        }
+        stem
+    };
+    let mut chars = raw.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
 pub struct Pins;
 
 impl Pins {
@@ -219,5 +242,17 @@ mod tests {
         let p = tmp("corrupt");
         std::fs::write(&p, "[{oops").unwrap();
         assert_eq!(Pins::load(&p), None);
+    }
+
+    #[test]
+    fn fallback_names_are_cleaned_exe_or_app_id_names() {
+        assert_eq!(fallback_name("x", r"c:\program files\windowsapps\whatsapp\whatsapp.root.exe"), "Whatsapp");
+        assert_eq!(fallback_name("x", r"c:\windows\notepad.exe"), "Notepad");
+        assert_eq!(fallback_name("x", r"c:\tools\code - insiders.exe"), "Code - insiders");
+        assert_eq!(fallback_name("x", r"c:\tools\electron.app.main.exe"), "Electron");
+        assert_eq!(fallback_name(r"c:\tools\foo.exe", ""), "Foo");
+        assert_eq!(fallback_name("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", ""), "WhatsAppDesktop");
+        assert_eq!(fallback_name("Chrome", ""), "Chrome");
+        assert_eq!(fallback_name("", ""), "");
     }
 }
