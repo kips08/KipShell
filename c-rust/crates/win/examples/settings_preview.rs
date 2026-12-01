@@ -15,6 +15,24 @@ fn main() {
     // SAFETY: one-time process DPI setup.
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     settings_window::open();
+    // PREVIEW_SECTION=<sidebar index>: clicks that section (messages to our own window only).
+    if let Some(i) = std::env::var("PREVIEW_SECTION").ok().and_then(|v| v.parse::<usize>().ok()) {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::HiDpi::GetDpiForWindow;
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP};
+        // SAFETY: reads our own window's DPI and posts it a click.
+        unsafe {
+            if let Ok(h) = FindWindowW(w!("KipShellSettings"), PCWSTR::null()) {
+                let scale = GetDpiForWindow(h) as f32 / 96.0;
+                let (side, top, _) = island_win::canvas::shadow_margin(scale);
+                let r = island_core::settings_form::side_rect(i);
+                let (x, y) = ((side + (r.0 + r.2) / 2.0 * scale) as isize, (top + (r.1 + r.3) / 2.0 * scale) as isize);
+                let at = LPARAM(x | (y << 16));
+                let _ = PostMessageW(h, WM_LBUTTONDOWN, WPARAM(1), at);
+                let _ = PostMessageW(h, WM_LBUTTONUP, WPARAM(0), at);
+            }
+        }
+    }
     // SAFETY: a thread timer and the standard message loop; quits once the window is gone.
     unsafe {
         SetTimer(HWND::default(), 1, 250, None);

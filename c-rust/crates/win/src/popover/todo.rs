@@ -170,7 +170,7 @@ impl Todo {
         let Some(id) = new_id() else { return };
         let edit = match todo::parse_quick(&self.text) {
             Quick::Task(typed) => {
-                let p = todo::parse_task(&typed, now_secs(), crate::clock::local_offset(), todo::DEFAULT_DUE_MIN);
+                let p = todo::parse_task(&typed, now_secs(), crate::clock::local_offset(), crate::store::due_min());
                 Edit::AddTask { id, group: TUGAS.into(), parent: None, title: p.title, due: p.due, priority: p.priority }
             }
             Quick::Note(title) => Edit::AddNote { id, group: CATATAN.into(), title, body: String::new() },
@@ -209,7 +209,7 @@ impl Todo {
         let mut text_r = text_r;
         if let Quick::Task(typed) = todo::parse_quick(&self.text) {
             let (now, offset) = (now_secs(), crate::clock::local_offset());
-            if let Some(chip) = todo::quick_chip(&todo::parse_task(&typed, now, offset, todo::DEFAULT_DUE_MIN), now, offset) {
+            if let Some(chip) = todo::quick_chip(&todo::parse_task(&typed, now, offset, crate::store::due_min()), now, offset) {
                 let w = ui.canvas.measure(&chip, CHIP) / ui.scale;
                 let chip_r = ui.at((text_r.2 - w, input.1, text_r.2, input.3));
                 ui.canvas.text_in(&chip, CHIP, chip_r, true, ACCENT, ui.alpha);

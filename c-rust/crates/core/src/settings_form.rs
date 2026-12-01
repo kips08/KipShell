@@ -28,15 +28,17 @@ pub enum Section {
     Dock,
     Weather,
     Lyrics,
+    Todo,
 }
 
 /// Each section's name and Segoe Fluent Icons glyph, top to bottom in the sidebar.
-pub const SECTIONS: [(Section, &str, &str); 5] = [
+pub const SECTIONS: [(Section, &str, &str); 6] = [
     (Section::General, "Umum", "\u{E713}"),
     (Section::Bar, "Bar", "\u{E7F4}"),
     (Section::Dock, "Dock", "\u{E8A9}"),
     (Section::Weather, "Cuaca", "\u{E753}"),
     (Section::Lyrics, "Lirik", "\u{E8D6}"),
+    (Section::Todo, "To-do", "\u{E73A}"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -46,6 +48,8 @@ pub enum Switch {
     Usage,
     BatteryPercent,
     Lyrics,
+    ShowDone,
+    ReminderSound,
 }
 
 /// A row of segmented options.
@@ -56,11 +60,18 @@ pub enum Choice {
     DockEdge,
     DockSize,
     DockMagnify,
+    /// The reminders a new deadline gets.
+    Reminders,
+    /// The time a deadline without one gets.
+    DueTime,
 }
 
 const EDGES: [Edge; 3] = [Edge::Bottom, Edge::Left, Edge::Right];
 const DOCK_SIZES: [f32; 3] = [32.0, 40.0, 48.0];
 const DOCK_MAGNIFY: [f32; 4] = [1.0, 1.35, 1.7, 2.1];
+/// Tanpa, Tepat (at the deadline), and at it plus 15 minutes or an hour before.
+const REMINDERS: [&[i64]; 4] = [&[], &[0], &[0, 15], &[0, 60]];
+const DUE_TIMES: [u32; 4] = [8 * 60, 9 * 60, 12 * 60, 17 * 60];
 /// A choice control's width, shared by its options.
 pub const CHOICE_WIDTH: f32 = 228.0;
 
@@ -71,6 +82,8 @@ impl Choice {
             Choice::DockEdge => ("Posisi di layar", "Tepi tempat dock muncul"),
             Choice::DockSize => ("Ukuran ikon", "Besar ikon saat diam"),
             Choice::DockMagnify => ("Perbesaran", "Ikon membesar di bawah kursor"),
+            Choice::Reminders => ("Pengingat bawaan", "Untuk tenggat yang baru diisi"),
+            Choice::DueTime => ("Jam tenggat bawaan", "Untuk tanggal tanpa jam"),
         }
     }
 
@@ -80,6 +93,8 @@ impl Choice {
             Choice::DockEdge => &["Bawah", "Kiri", "Kanan"],
             Choice::DockSize => &["Kecil", "Sedang", "Besar"],
             Choice::DockMagnify => &["Mati", "Kecil", "Sedang", "Besar"],
+            Choice::Reminders => &["Tanpa", "Tepat", "15 mnt", "1 jam"],
+            Choice::DueTime => &["08.00", "09.00", "12.00", "17.00"],
         }
     }
 
@@ -90,6 +105,8 @@ impl Choice {
             Choice::DockEdge => EDGES.iter().position(|e| *e == s.dock_edge),
             Choice::DockSize => DOCK_SIZES.iter().position(|v| *v == s.dock_icon),
             Choice::DockMagnify => DOCK_MAGNIFY.iter().position(|v| *v == s.dock_magnify),
+            Choice::Reminders => REMINDERS.iter().position(|v| *v == s.todo_offsets()),
+            Choice::DueTime => DUE_TIMES.iter().position(|v| *v == s.todo_due_min()),
         }
     }
 
@@ -103,6 +120,8 @@ impl Choice {
             Choice::DockEdge => s.dock_edge = EDGES[i],
             Choice::DockSize => s.dock_icon = DOCK_SIZES[i],
             Choice::DockMagnify => s.dock_magnify = DOCK_MAGNIFY[i],
+            Choice::Reminders => s.todo_reminders = REMINDERS[i].to_vec(),
+            Choice::DueTime => s.todo_due_time = DUE_TIMES[i],
         }
         true
     }
@@ -140,6 +159,8 @@ pub fn get(s: &Settings, w: Switch) -> bool {
         Switch::Usage => s.usage,
         Switch::BatteryPercent => s.battery_percent,
         Switch::Lyrics => s.lyrics,
+        Switch::ShowDone => s.todo_show_done,
+        Switch::ReminderSound => s.todo_sound,
     }
 }
 
@@ -150,6 +171,8 @@ fn slot(s: &mut Settings, w: Switch) -> &mut bool {
         Switch::Usage => &mut s.usage,
         Switch::BatteryPercent => &mut s.battery_percent,
         Switch::Lyrics => &mut s.lyrics,
+        Switch::ShowDone => &mut s.todo_show_done,
+        Switch::ReminderSound => &mut s.todo_sound,
     }
 }
 
@@ -195,6 +218,12 @@ pub fn rows(section: Section, s: &Settings) -> Vec<Row> {
         Section::Lyrics => vec![
             Row::Switch(Switch::Lyrics, "Cari lirik", "Lirik tersinkron di bar dan pemutar"),
             Row::Note("Judul dan artis lagu dikirim ke lrclib.net untuk mencari liriknya."),
+        ],
+        Section::Todo => vec![
+            Row::Choice(Choice::Reminders),
+            Row::Choice(Choice::DueTime),
+            Row::Switch(Switch::ShowDone, "Tampilkan yang selesai", "Terbuka di jendela Notes & To-do, tidak dilipat"),
+            Row::Switch(Switch::ReminderSound, "Suara pengingat", "Bunyi notifikasi Windows saat pengingat muncul"),
         ],
     }
 }
@@ -419,6 +448,23 @@ mod tests {
         let row = (0.0, 0.0, 500.0, 46.0);
         assert_eq!(choice_rects(row, 2)[1].2, choice_rects(row, 4)[3].2);
         assert_eq!(choice_rects(row, 2)[0].0, choice_rects(row, 4)[0].0);
+    }
+
+    #[test]
+    fn todo_page_sets_reminders_due_time_done_and_sound() {
+        let mut s = Settings::default();
+        assert_eq!(Choice::Reminders.selected(&s), Some(2), "the default 0 and 15 is \"15 mnt\"");
+        assert_eq!(Choice::DueTime.selected(&s), Some(1), "the default is 09.00");
+        let opts = choice_rects(rect_of(Section::Todo, &s, |r| *r == Row::Choice(Choice::Reminders)), 4);
+        assert_eq!(hit(Section::Todo, &s, center(opts[3])), Some(Hit::Choice(Choice::Reminders, 3)));
+        assert!(apply(&mut s, Hit::Choice(Choice::Reminders, 3)));
+        assert_eq!(s.todo_offsets(), [0, 60]);
+        assert!(apply(&mut s, Hit::Choice(Choice::Reminders, 0)));
+        assert!(s.todo_offsets().is_empty(), "Tanpa: no reminders");
+        assert!(apply(&mut s, Hit::Choice(Choice::DueTime, 3)));
+        assert_eq!(s.todo_due_min(), 17 * 60);
+        assert!(apply(&mut s, Hit::Switch(Switch::ShowDone)) && s.todo_show_done);
+        assert!(apply(&mut s, Hit::Switch(Switch::ReminderSound)) && !s.todo_sound);
     }
 
     #[test]

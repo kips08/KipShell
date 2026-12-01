@@ -42,6 +42,18 @@ pub struct Settings {
     /// Largest magnification under the cursor; 1 turns it off (clamped to `DOCK_MAGNIFY`).
     #[serde(rename = "dock.magnification")]
     pub dock_magnify: f32,
+    /// Reminders a new deadline gets, minutes before it (read through `todo_offsets`).
+    #[serde(rename = "todo.reminders")]
+    pub todo_reminders: Vec<i64>,
+    /// The time a deadline picked or typed without one gets, minutes after midnight (`todo_due_min`).
+    #[serde(rename = "todo.dueTime")]
+    pub todo_due_time: u32,
+    /// Finished to-dos show opened (not folded under "n selesai") in the Notes & To-do window.
+    #[serde(rename = "todo.showDone")]
+    pub todo_show_done: bool,
+    /// Reminder toasts play Windows' notification sound.
+    #[serde(rename = "todo.sound")]
+    pub todo_sound: bool,
 }
 
 pub const DOCK_ICON: (f32, f32) = (24.0, 72.0);
@@ -49,7 +61,8 @@ pub const DOCK_MAGNIFY: (f32, f32) = (1.0, 2.5);
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, items_version: 0, glass: false, dock_edge: crate::dock::Edge::Bottom, dock_icon: 32.0, dock_magnify: 1.7 }
+        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, items_version: 0, glass: false, dock_edge: crate::dock::Edge::Bottom, dock_icon: 32.0, dock_magnify: 1.7,
+            todo_reminders: crate::todo::DEFAULT_OFFSETS.to_vec(), todo_due_time: crate::todo::DEFAULT_DUE_MIN, todo_show_done: false, todo_sound: true }
     }
 }
 
@@ -80,6 +93,19 @@ impl Settings {
     pub fn dock_sizes(&self) -> (f32, f32) {
         let clamp = |v: f32, (lo, hi): (f32, f32), def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
         (clamp(self.dock_icon, DOCK_ICON, 32.0), clamp(self.dock_magnify, DOCK_MAGNIFY, 1.7))
+    }
+
+    /// The reminder offsets, sorted, without repeats or values outside 0 to a week (hand-edited files).
+    pub fn todo_offsets(&self) -> Vec<i64> {
+        let mut v: Vec<i64> = self.todo_reminders.iter().copied().filter(|o| (0..=7 * 1440).contains(o)).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// The default deadline time, or 09.00 for a value past midnight.
+    pub fn todo_due_min(&self) -> u32 {
+        if self.todo_due_time < 1440 { self.todo_due_time } else { crate::todo::DEFAULT_DUE_MIN }
     }
 
     /// Adds items newer than the saved `bar.items` once; true when something changed (save it).
@@ -227,13 +253,15 @@ mod tests {
     #[test]
     fn save_round_trips_every_key() {
         let p = tmp("roundtrip", None);
-        let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), items_version: 2, glass: true, dock_edge: crate::dock::Edge::Left, dock_icon: 40.0, dock_magnify: 1.0 };
+        let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), items_version: 2, glass: true, dock_edge: crate::dock::Edge::Left, dock_icon: 40.0, dock_magnify: 1.0,
+            todo_reminders: vec![60], todo_due_time: 480, todo_show_done: true, todo_sound: false };
         s.save(&p).unwrap();
         let back = Settings::load(&p);
         assert!(back.hide_when_maximized && !back.weather && !back.usage && !back.battery_percent && !back.lyrics && back.glass);
         assert_eq!(back.city.as_deref(), Some("Bandung"));
         assert_eq!(back.items, Some(vec!["clock".to_string()]));
         assert_eq!((back.dock_edge, back.dock_icon, back.dock_magnify), (crate::dock::Edge::Left, 40.0, 1.0));
+        assert_eq!((back.todo_offsets(), back.todo_due_min(), back.todo_show_done, back.todo_sound), (vec![60], 480, true, false));
     }
 
     #[test]
@@ -243,6 +271,15 @@ mod tests {
         let p = tmp("dock-odd", Some(r#"{"dock.position": "right", "dock.iconSize": 500, "dock.magnification": 0.2}"#));
         let s = Settings::load(&p);
         assert_eq!((s.dock_edge, s.dock_sizes()), (crate::dock::Edge::Right, (72.0, 1.0)));
+    }
+
+    #[test]
+    fn todo_defaults_and_odd_values() {
+        let s = Settings::load(&tmp("todo-default", None));
+        assert_eq!((s.todo_offsets(), s.todo_due_min(), s.todo_show_done, s.todo_sound), (vec![0, 15], 9 * 60, false, true));
+        let p = tmp("todo-odd", Some(r#"{"todo.reminders": [-5, 60, 99999, 0, 60], "todo.dueTime": 5000, "todo.showDone": true, "todo.sound": false}"#));
+        let s = Settings::load(&p);
+        assert_eq!((s.todo_offsets(), s.todo_due_min(), s.todo_show_done, s.todo_sound), (vec![0, 60], 9 * 60, true, false));
     }
 
     #[test]

@@ -131,7 +131,7 @@ fn unix_now() -> i64 {
 
 /// A "+ " line read for its deadline and priority.
 fn parse_typed(typed: &str) -> todo::Parsed {
-    todo::parse_task(typed, unix_now(), crate::clock::local_offset(), todo::DEFAULT_DUE_MIN)
+    todo::parse_task(typed, unix_now(), crate::clock::local_offset(), crate::store::due_min())
 }
 
 /// Recomputes the results for what is typed; the first row is selected once something is.

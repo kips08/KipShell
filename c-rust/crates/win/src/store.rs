@@ -1,11 +1,31 @@
 //! The notes and to-do database: `data.db` (SQLite, WAL) in the data dir, the `Edit` rules, hourly and
 //! daily backups, and recovery from a corrupt file. One thread owns a `Store`; nothing here logs text.
 
-use island_core::todo::{self, Board, Edit, Group, Kind, Note, Priority, Reminder, Task, BODY_MAX, DEFAULT_OFFSETS, PURGE_SECS, TITLE_MAX};
+use island_core::todo::{self, Board, Edit, Group, Kind, Note, Priority, Reminder, Task, BODY_MAX, PURGE_SECS, TITLE_MAX};
 use island_core::tray_pins::guid_string;
 use rusqlite::types::Value;
 use rusqlite::{params, Connection, DatabaseName, OptionalExtension, Params, Row, Transaction};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+/// Pengaturan > To-do values the windows read while drawing; `set_prefs` at start and on every save.
+static DUE_MIN: AtomicU32 = AtomicU32::new(todo::DEFAULT_DUE_MIN);
+static SHOW_DONE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_prefs(s: &island_core::settings::Settings) {
+    DUE_MIN.store(s.todo_due_min(), Ordering::Relaxed);
+    SHOW_DONE.store(s.todo_show_done, Ordering::Relaxed);
+}
+
+/// The time a deadline without one gets, minutes after midnight.
+pub fn due_min() -> u32 {
+    DUE_MIN.load(Ordering::Relaxed)
+}
+
+/// Whether finished to-dos show opened in the Notes window.
+pub fn show_done() -> bool {
+    SHOW_DONE.load(Ordering::Relaxed)
+}
 
 /// The builtin groups, the same in every database so rows copied during recovery line up.
 pub const TUGAS: &str = "{00000000-0000-0000-0000-000000000001}";
@@ -214,7 +234,7 @@ impl Store {
                 let sql = "INSERT INTO tasks(id, group_id, parent_task_id, title, due_at, priority, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)";
                 tx.execute(sql, params![id, group, parent, title(t), due, *priority as i64, now])?;
                 if due.is_some() {
-                    add_reminders(&tx, id, &DEFAULT_OFFSETS, *due, now)?;
+                    add_reminders(&tx, id, &default_offsets(&self.dir), *due, now)?;
                 }
             }
             Edit::UpdateTask { id, title: t, description, due, priority, group } => {
@@ -226,7 +246,7 @@ impl Store {
                     if let Some(new_due) = due.filter(|d| Some(*d) != old) {
                         let mut rs = all(&tx, &format!("{REMINDERS} WHERE task_id = ?1"), [id], reminder)?;
                         if old.is_none() && rs.is_empty() {
-                            add_reminders(&tx, id, &DEFAULT_OFFSETS, Some(new_due), now)?;
+                            add_reminders(&tx, id, &default_offsets(&self.dir), Some(new_due), now)?;
                         }
                         todo::rearm(&mut rs, new_due, now);
                         for r in &rs {
@@ -347,6 +367,12 @@ fn reminder(r: &Row) -> rusqlite::Result<Reminder> {
 
 /// New reminders of a task due at `due`; one whose time has already passed counts as fired, so
 /// it never shows a late toast.
+/// The reminders a new deadline gets (Pengaturan > To-do), read when needed so a change applies
+/// without a restart; `settings.json` sits beside `data.db`.
+fn default_offsets(dir: &Path) -> Vec<i64> {
+    island_core::settings::Settings::load(&island_core::settings::Settings::file(dir)).todo_offsets()
+}
+
 fn add_reminders(tx: &Transaction, task: &str, offsets: &[i64], due: Option<i64>, now: i64) -> rusqlite::Result<()> {
     for o in offsets {
         let raw: Vec<u8> = tx.query_row("SELECT randomblob(16)", [], |r| r.get(0))?;
@@ -451,6 +477,20 @@ mod tests {
     fn add_task(s: &mut Store, n: u32, group: &str, parent: Option<u32>, due: Option<i64>) {
         let e = Edit::AddTask { id: id(n), group: group.into(), parent: parent.map(id), title: format!("t{n}"), due, priority: Priority::None };
         s.apply(&e, NOW).unwrap();
+    }
+
+    #[test]
+    fn new_deadlines_get_the_reminders_set_in_settings() {
+        let d = dir("settings-offsets");
+        std::fs::write(d.join("settings.json"), r#"{"todo.reminders": [60]}"#).unwrap();
+        let (mut s, _) = Store::open(&d, NOW).unwrap();
+        let t = tugas(&s);
+        add_task(&mut s, 1, &t, None, Some(NOW + 7200));
+        add_task(&mut s, 2, &t, None, None);
+        let e = Edit::UpdateTask { id: id(2), title: "t2".into(), description: String::new(), due: Some(NOW + 7200), priority: Priority::None, group: t };
+        s.apply(&e, NOW).unwrap();
+        let offsets: Vec<(String, i64)> = s.load().unwrap().reminders.iter().map(|r| (r.task.clone(), r.offset_min)).collect();
+        assert_eq!(offsets, [(id(1), 60), (id(2), 60)]);
     }
 
     #[test]

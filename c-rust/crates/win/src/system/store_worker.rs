@@ -39,12 +39,12 @@ fn publish(shared: &Shared, store: &Store, board: &mut Arc<Board>) {
     }
 }
 
-fn remind(board: &Board, reminder: &str, now: i64) {
+fn remind(board: &Board, reminder: &str, now: i64, sound: bool) {
     let Some(r) = board.reminders.iter().find(|r| r.id == reminder) else { return };
     let Some(t) = board.tasks.iter().find(|t| t.id == r.task) else { return };
     let Some(due) = t.due else { return };
     let line = todo::remind_line(due, todo::remind_at(due, r), now, clock::local_offset());
-    let _ = toast::remind(&t.id, &r.id, &t.title, &line);
+    let _ = toast::remind(&t.id, &r.id, &t.title, &line, sound);
 }
 
 /// At exit, after the workers were told to stop: waits (at most `limit`) until the store thread
@@ -111,11 +111,13 @@ pub(super) fn run(shared: &Shared, rx: &Receiver<Edit>, dir: &Path) {
             for id in due.missed {
                 changed |= store.apply(&Edit::ReminderFired { id }, t).is_ok();
             }
+            // Read per batch, so turning the sound off applies to the next reminder.
+            let sound = island_core::settings::Settings::load(&island_core::settings::Settings::file(dir)).todo_sound;
             for id in due.fire {
                 // Fired first: without that mark no toast, so it can never show twice.
                 if store.apply(&Edit::ReminderFired { id: id.clone() }, t).is_ok() {
                     changed = true;
-                    remind(&board, &id, t);
+                    remind(&board, &id, t, sound);
                 }
             }
             publish(shared, &store, &mut board);

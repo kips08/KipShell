@@ -652,7 +652,7 @@ fn create() -> windows::core::Result<HWND> {
             draft: None,
             pending: false,
             query: String::new(),
-            show_done: false,
+            show_done: crate::store::show_done(),
             scroll: [0.0; 3],
             spots: Vec::new(),
             hover: None,
@@ -809,7 +809,8 @@ fn set_pickers(c: &Ctl, due: Option<i64>) {
     let offset = crate::clock::local_offset();
     controls::set_time(c.date, due.map(|d| todo::local_parts(d, offset)));
     let (y, m, d, ..) = todo::local_parts(due.unwrap_or_else(now_secs), offset);
-    let time = due.map_or((y, m, d, 9, 0), |t| todo::local_parts(t, offset));
+    let min = crate::store::due_min();
+    let time = due.map_or((y, m, d, min / 60, min % 60), |t| todo::local_parts(t, offset));
     controls::set_time(c.time, Some(time));
     // SAFETY: enables or greys our own control.
     let _ = unsafe { EnableWindow(c.time, due.is_some()) };
@@ -1434,7 +1435,8 @@ fn picked_due() {
     let Some(c) = ctl() else { return };
     let (date, time) = (controls::time_of(c.date), controls::time_of(c.time));
     let due = date.map(|(y, m, d, ..)| {
-        let (hh, mm) = time.map_or((9, 0), |t| (t.3, t.4));
+        let min = crate::store::due_min();
+        let (hh, mm) = time.map_or((min / 60, min % 60), |t| (t.3, t.4));
         todo::from_local((y, m, d, hh, mm), crate::clock::local_offset())
     });
     // SAFETY: enables or greys our own control.
@@ -1455,7 +1457,7 @@ fn click(hwnd: HWND, spot: Spot) {
                 let changed = w.side != side || !w.query.is_empty();
                 w.side = side;
                 w.scroll[1] = 0.0;
-                w.show_done = false;
+                w.show_done = crate::store::show_done();
                 changed
             });
             if changed == Some(true) {

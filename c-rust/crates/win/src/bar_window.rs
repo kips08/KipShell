@@ -739,6 +739,7 @@ pub(crate) fn apply_settings(s: &Settings) {
     let hwnd = BAR_HWND.with(Cell::get);
     crate::glass::set_enabled(s.glass);
     popover::set_lyrics_enabled(s.lyrics);
+    crate::store::set_prefs(s);
     let config = (s.weather, s.city.clone(), s.lyrics);
     let restart = with_bar(|bar| {
         bar.hide_when_maximized = s.hide_when_maximized;
@@ -1293,6 +1294,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     }
     crate::glass::set_enabled(settings.glass);
     popover::set_lyrics_enabled(settings.lyrics);
+    crate::store::set_prefs(&settings);
     // Unit tests skip the workers (no network, no radio prompts) and leave the shortcut and registry alone.
     if !cfg!(test) {
         toast::install();
