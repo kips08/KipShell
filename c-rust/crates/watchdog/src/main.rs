@@ -61,6 +61,15 @@ fn main() {
             }
             Decision::Restart => continue,
             Decision::Stop => return,
+            // The taskbar is back meanwhile; no message box, it would wait for a click.
+            Decision::CoolDown(wait) => {
+                std::thread::sleep(wait);
+                if ping::session_ending() || ping::window_responds(bar_window::CLASS_NAME, PING_TIMEOUT_MS) {
+                    log.write("not retrying after cool-down: session ending or island already running");
+                    return;
+                }
+                continue;
+            }
             Decision::GiveUp => {
                 ping::message_box(
                     "KipShell",

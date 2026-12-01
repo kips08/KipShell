@@ -1,5 +1,5 @@
-//! What the watchdog does when the island stops: restart it, or give up after
-//! too many crashes in a short time.
+//! What the watchdog does when the island stops: restart it, wait out a cool-down after
+//! too many crashes in a short time, and give up when that happens again.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -9,6 +9,8 @@ pub const HANG_TIMEOUT: Duration = Duration::from_secs(10);
 /// More crashes than this within `CRASH_WINDOW` and the watchdog gives up.
 pub const MAX_CRASHES: u32 = 3;
 pub const CRASH_WINDOW: Duration = Duration::from_secs(5 * 60);
+/// The first crash run waits this long and tries again; the second gives up.
+pub const COOL_DOWN: Duration = Duration::from_secs(10 * 60);
 pub const PING_INTERVAL: Duration = Duration::from_secs(2);
 
 /// How long to wait before opening `data.db` again after `attempt` (0-based) failed opens:
@@ -32,6 +34,8 @@ pub enum ExitKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Restart,
+    /// Too many crashes: wait this long, then start it again (once per watchdog run).
+    CoolDown(Duration),
     GiveUp,
     Stop,
 }
@@ -40,11 +44,12 @@ pub struct RestartPolicy {
     max_crashes: u32,
     window: Duration,
     crashes: VecDeque<Instant>,
+    cooled: bool,
 }
 
 impl RestartPolicy {
     pub fn new(max_crashes: u32, window: Duration) -> Self {
-        RestartPolicy { max_crashes, window, crashes: VecDeque::new() }
+        RestartPolicy { max_crashes, window, crashes: VecDeque::new(), cooled: false }
     }
 
     pub fn on_exit(&mut self, now: Instant, kind: ExitKind) -> Decision {
@@ -55,10 +60,14 @@ impl RestartPolicy {
         while self.crashes.front().is_some_and(|&t| now.duration_since(t) > self.window) {
             self.crashes.pop_front();
         }
-        if self.crashes.len() as u32 > self.max_crashes {
+        if self.crashes.len() as u32 <= self.max_crashes {
+            Decision::Restart
+        } else if self.cooled {
             Decision::GiveUp
         } else {
-            Decision::Restart
+            self.cooled = true;
+            self.crashes.clear();
+            Decision::CoolDown(COOL_DOWN)
         }
     }
 }
@@ -134,7 +143,22 @@ mod tests {
         for i in 0..3 {
             p.on_exit(t0 + secs(i * 10), ExitKind::Crash);
         }
-        assert_eq!(p.on_exit(t0 + secs(40), ExitKind::Crash), Decision::GiveUp);
+        assert_eq!(p.on_exit(t0 + secs(40), ExitKind::Crash), Decision::CoolDown(COOL_DOWN));
+    }
+
+    #[test]
+    fn a_second_crash_run_after_the_cool_down_gives_up() {
+        let t0 = Instant::now();
+        let mut p = policy();
+        for i in 0..4 {
+            p.on_exit(t0 + secs(i), ExitKind::Crash);
+        }
+        // Back after the cool-down with a fresh count: three more crashes still restart.
+        let t1 = t0 + COOL_DOWN + secs(10);
+        for i in 0..3 {
+            assert_eq!(p.on_exit(t1 + secs(i), ExitKind::Crash), Decision::Restart);
+        }
+        assert_eq!(p.on_exit(t1 + secs(3), ExitKind::Crash), Decision::GiveUp);
     }
 
     #[test]
@@ -154,7 +178,7 @@ mod tests {
         for i in 0..3 {
             p.on_exit(t0 + secs(i), ExitKind::Hang);
         }
-        assert_eq!(p.on_exit(t0 + secs(3), ExitKind::Hang), Decision::GiveUp);
+        assert_eq!(p.on_exit(t0 + secs(3), ExitKind::Hang), Decision::CoolDown(COOL_DOWN));
     }
 
     fn tick(base: Instant, n: u64) -> Instant {
