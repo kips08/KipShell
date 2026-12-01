@@ -248,6 +248,8 @@ fn restarting(stopped: impl Fn() -> bool, body: impl Fn(), pause: Duration) {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(&body)).is_ok() {
             return;
         }
+        // Not from tests: their deliberate panics would land in the owner's real log.
+        #[cfg(not(test))]
         island_core::log::write("system: worker panicked, starting it again");
         std::thread::sleep(pause);
     }
