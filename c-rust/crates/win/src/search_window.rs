@@ -508,6 +508,11 @@ pub fn set_hotkey(label: &'static str) {
     HOTKEY.with(|h| h.set(label));
 }
 
+/// The shortcut that registered, "" for none (Settings' Pintasan page, same thread).
+pub fn hotkey() -> &'static str {
+    HOTKEY.with(|h| h.get())
+}
+
 /// The shortcut: opens the search with `snap`'s to-dos and notes, or closes it when open.
 pub fn toggle(snap: Snapshot) {
     if is_open() {

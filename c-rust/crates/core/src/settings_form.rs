@@ -29,16 +29,18 @@ pub enum Section {
     Weather,
     Lyrics,
     Todo,
+    Shortcuts,
 }
 
 /// Each section's name and Segoe Fluent Icons glyph, top to bottom in the sidebar.
-pub const SECTIONS: [(Section, &str, &str); 6] = [
+pub const SECTIONS: [(Section, &str, &str); 7] = [
     (Section::General, "Umum", "\u{E713}"),
     (Section::Bar, "Bar", "\u{E7F4}"),
     (Section::Dock, "Dock", "\u{E8A9}"),
     (Section::Weather, "Cuaca", "\u{E753}"),
     (Section::Lyrics, "Lirik", "\u{E8D6}"),
     (Section::Todo, "To-do", "\u{E73A}"),
+    (Section::Shortcuts, "Pintasan", "\u{E765}"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -136,6 +138,8 @@ pub enum Row {
     Item(usize, ItemId, bool),
     City,
     Note(&'static str),
+    /// Read-only: the keys (None: the quick-search shortcut, whichever registered) and what they do.
+    Shortcut(Option<&'static str>, &'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -150,6 +154,15 @@ pub enum Hit {
     City,
     /// The title strip: drags the window.
     Caption,
+}
+
+/// The quick-search row's keys and subtitle from the shortcut that registered ("" for none).
+pub fn search_shortcut(active: &str) -> (&str, &'static str) {
+    match active {
+        "" => ("Tidak aktif", "Semua pintasan pencarian dipakai aplikasi lain"),
+        a if a == crate::search::HOTKEYS[0].1 => (a, "Buka dari mana saja"),
+        a => (a, "Alt+Spasi dipakai aplikasi lain"),
+    }
 }
 
 pub fn get(s: &Settings, w: Switch) -> bool {
@@ -225,6 +238,17 @@ pub fn rows(section: Section, s: &Settings) -> Vec<Row> {
             Row::Switch(Switch::ShowDone, "Tampilkan yang selesai", "Terbuka di jendela Notes & To-do, tidak dilipat"),
             Row::Switch(Switch::ReminderSound, "Suara pengingat", "Bunyi notifikasi Windows saat pengingat muncul"),
         ],
+        Section::Shortcuts => vec![
+            Row::Heading("Global"),
+            Row::Shortcut(None, "Pencarian cepat"),
+            Row::Heading("Di panel pencarian"),
+            Row::Shortcut(Some("↑  ↓"), "Pilih hasil"),
+            Row::Shortcut(Some("Enter"), "Buka hasil yang dipilih"),
+            Row::Shortcut(Some("Esc"), "Hapus teks, lalu tutup"),
+            Row::Heading("Popover dan Pengaturan"),
+            Row::Shortcut(Some("Esc"), "Tutup"),
+            Row::Note("Cadangan bila Alt+Spasi dipakai: Ctrl+Alt+Spasi, lalu Win+Alt+Spasi."),
+        ],
     }
 }
 
@@ -233,6 +257,8 @@ fn height(r: &Row) -> f32 {
         Row::Switch(..) | Row::Choice(_) | Row::City => ROW,
         Row::Heading(_) => HEADING,
         Row::Item(..) => ITEM_ROW,
+        Row::Shortcut(None, _) => ROW,
+        Row::Shortcut(..) => ITEM_ROW,
         Row::Note(_) => NOTE,
     }
 }
@@ -310,7 +336,7 @@ pub fn hit(section: Section, s: &Settings, p: (f32, f32)) -> Option<Hit> {
                 }
             }
             Row::City => inside(field_rect(r), p).then_some(Hit::City),
-            Row::Heading(_) | Row::Note(_) => None,
+            Row::Heading(_) | Row::Note(_) | Row::Shortcut(..) => None,
         };
     }
     (p.1 < HEADER).then_some(Hit::Caption)
@@ -465,6 +491,19 @@ mod tests {
         assert_eq!(s.todo_due_min(), 17 * 60);
         assert!(apply(&mut s, Hit::Switch(Switch::ShowDone)) && s.todo_show_done);
         assert!(apply(&mut s, Hit::Switch(Switch::ReminderSound)) && !s.todo_sound);
+    }
+
+    #[test]
+    fn shortcuts_page_lists_the_search_shortcut_in_use_and_is_read_only() {
+        assert_eq!(search_shortcut("Alt+Spasi"), ("Alt+Spasi", "Buka dari mana saja"));
+        assert_eq!(search_shortcut("Ctrl+Alt+Spasi"), ("Ctrl+Alt+Spasi", "Alt+Spasi dipakai aplikasi lain"));
+        assert_eq!(search_shortcut(""), ("Tidak aktif", "Semua pintasan pencarian dipakai aplikasi lain"));
+        let s = Settings::default();
+        let rows = rows(Section::Shortcuts, &s);
+        assert_eq!(rows.iter().filter(|r| matches!(r, Row::Shortcut(None, _))).count(), 1, "one global shortcut");
+        for r in row_rects(&rows) {
+            assert_eq!(hit(Section::Shortcuts, &s, center(r)), None, "nothing to click");
+        }
     }
 
     #[test]

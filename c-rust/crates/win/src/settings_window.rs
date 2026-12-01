@@ -375,6 +375,22 @@ fn draw_row(w: &mut Win, row: &Row, r: Rect, fade: f32, now: Instant) {
                 }
             }
         }
+        Row::Shortcut(keys, what) => {
+            let (keys, sub) = match keys {
+                Some(k) => (*k, None),
+                None => {
+                    let (k, sub) = form::search_shortcut(crate::search_window::hotkey());
+                    (k, Some(sub))
+                }
+            };
+            // The keys in a keycap-like pill at the row's right end.
+            let cy = (r.1 + r.3) / 2.0;
+            let kw = w.canvas.measure(keys, Font::Body) / s + 16.0;
+            let pill = (r.2 - 14.0 - kw, cy - 11.0, r.2 - 14.0, cy + 11.0);
+            label(w, what, sub, r, pill.0, fade);
+            w.canvas.rounded(px(s, pill), 6.0 * s, WHITE, 0.1 * fade, Some((WHITE, 0.12 * fade)));
+            w.canvas.centered(keys, Font::Body, px(s, pill), WHITE, 0.9 * fade);
+        }
         Row::Note(text) => {
             let nr = (r.0 + 4.0, r.1 + 6.0, r.2, r.3);
             w.canvas.text_wrapped(text, SMALL, px(s, nr), false, WHITE, 0.5 * fade);

@@ -14,6 +14,12 @@ fn main() {
     println!("settings file: {}", dir.join("KipShell").join("settings.json").display());
     // SAFETY: one-time process DPI setup.
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    // PREVIEW_HOTKEY: the quick-search shortcut that "registered" (the Pintasan page shows it).
+    island_win::search_window::set_hotkey(match std::env::var("PREVIEW_HOTKEY").as_deref() {
+        Ok("ctrl") => "Ctrl+Alt+Spasi",
+        Ok("none") => "",
+        _ => "Alt+Spasi",
+    });
     settings_window::open();
     // PREVIEW_SECTION=<sidebar index>: clicks that section (messages to our own window only).
     if let Some(i) = std::env::var("PREVIEW_SECTION").ok().and_then(|v| v.parse::<usize>().ok()) {
