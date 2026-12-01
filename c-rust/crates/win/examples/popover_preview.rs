@@ -1,7 +1,7 @@
 //! Opens one popover page under a fake bar item with sample values, for screenshots.
 //! Usage: popover_preview [control|battery|usage|weather|calendar|todo|todo-error|search] [seconds] [glass]
 //! search: the Alt+Space panel; PREVIEW_QUERY types into it (and into the to-do page's quick add).
-//! PREVIEW_EMPTY=1: no notifications and no to-dos (the empty states).
+//! PREVIEW_EMPTY=1: no notifications and no to-dos (the empty states). PREVIEW_MEDIA=1|<image>: a song plays.
 
 use island_core::weather::Weather;
 use island_win::popover::{self, PageId};
@@ -135,6 +135,16 @@ fn main() {
         stripes.present(hwnd, width as i32 - sw, 0, 1.0).unwrap();
     }
     let mut snap = sample();
+    // PREVIEW_MEDIA: a song playing, for Now Playing; a path to an image file is its cover.
+    if let Ok(cover) = std::env::var("PREVIEW_MEDIA") {
+        // SAFETY: COM on this thread for the WIC cover decode, as the bar thread has it.
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
+        snap.media = Some(island_win::system::Media {
+            key: "a|b|c".into(), aumid: "Spotify.exe".into(), app: "Spotify".into(), title: "Sampai Jadi Debu".into(), artist: "Banda Neira".into(),
+            playing: true, position: 30.0, duration: 240.0, updated: std::time::Instant::now(), can_prev: true, can_toggle: true, can_next: true,
+            can_seek: true, video: false, cover: std::fs::read(cover).ok().map(std::sync::Arc::new),
+        });
+    }
     // PREVIEW_EMPTY: no notifications and no to-dos, for the empty states.
     if std::env::var("PREVIEW_EMPTY").is_ok() {
         (snap.notices, snap.board) = (Some(Vec::new()), Some(std::sync::Arc::default()));

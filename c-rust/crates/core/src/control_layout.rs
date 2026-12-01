@@ -42,7 +42,17 @@ pub struct Layout {
     pub ram: Rect,
     /// Opens Windows' Quick Settings.
     pub settings: Rect,
+    /// "Sedang Diputar", a wide module above the round row while something plays.
+    pub media: Option<NowPlaying>,
     pub height: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NowPlaying {
+    pub module: Rect,
+    pub cover: Rect,
+    /// Play/pause at the module's right end.
+    pub button: Rect,
 }
 
 /// Grid cell (`col`, `row`) spanning `w` x `h` cells.
@@ -58,14 +68,20 @@ fn slider_in(m: Rect) -> Rect {
 }
 
 impl Layout {
-    pub fn new(has_battery: bool) -> Layout {
+    pub fn new(has_battery: bool, playing: bool) -> Layout {
         let connectivity = cell(0.0, 0.0, 2.0, 2.0);
         let mid = (connectivity.1 + connectivity.3) / 2.0;
         let display = cell(0.0, 2.0, 4.0, 1.0);
         let sound = cell(0.0, 3.0, 4.0, 1.0);
         // The round modules: battery first when there is one; settings always in the last column.
         let first = if has_battery { 1.0 } else { 0.0 };
-        let settings = cell(3.0, 4.0, 1.0, 1.0);
+        let round = if playing { 5.0 } else { 4.0 };
+        let settings = cell(3.0, round, 1.0, 1.0);
+        let media = playing.then(|| {
+            let m = cell(0.0, 4.0, 4.0, 1.0);
+            let (side, mid) = (CELL - 2.0 * 12.0, (m.1 + m.3) / 2.0);
+            NowPlaying { module: m, cover: (m.0 + 12.0, m.1 + 12.0, m.0 + 12.0 + side, m.3 - 12.0), button: (m.2 - 12.0 - 36.0, mid - 18.0, m.2 - 12.0, mid + 18.0) }
+        });
         Layout {
             connectivity,
             wifi: (connectivity.0, connectivity.1, connectivity.2, mid),
@@ -77,10 +93,11 @@ impl Layout {
             sound,
             sound_slider: slider_in(sound),
             device_row: (sound.2 - INSET - 150.0, sound.1 + 4.0, sound.2 - 6.0, sound.1 + 26.0),
-            battery: has_battery.then(|| cell(0.0, 4.0, 1.0, 1.0)),
-            cpu: cell(first, 4.0, 1.0, 1.0),
-            ram: cell(first + 1.0, 4.0, 1.0, 1.0),
+            battery: has_battery.then(|| cell(0.0, round, 1.0, 1.0)),
+            cpu: cell(first, round, 1.0, 1.0),
+            ram: cell(first + 1.0, round, 1.0, 1.0),
             settings,
+            media,
             height: settings.3 + EDGE,
         }
     }
@@ -262,7 +279,7 @@ mod tests {
 
     #[test]
     fn focus_sits_over_weather_beside_connectivity() {
-        let l = Layout::new(true);
+        let l = Layout::new(true, false);
         assert_eq!(l.focus, cell(2.0, 0.0, 2.0, 1.0));
         assert_eq!(l.weather, cell(2.0, 1.0, 2.0, 1.0));
         assert_eq!((l.focus.1, l.weather.3), (l.connectivity.1, l.connectivity.3), "together as tall as connectivity");
@@ -271,7 +288,7 @@ mod tests {
     #[test]
     fn modules_never_overlap_and_the_height_covers_them() {
         for battery in [true, false] {
-            let l = Layout::new(battery);
+            let l = Layout::new(battery, false);
             let mut all = vec![l.connectivity, l.focus, l.weather, l.display, l.sound, l.cpu, l.ram, l.settings];
             all.extend(l.battery);
             for (i, a) in all.iter().enumerate() {
@@ -282,17 +299,31 @@ mod tests {
             }
             assert_eq!(l.height, l.settings.3 + EDGE);
         }
-        assert_eq!(Layout::new(true).height, Layout::new(false).height, "battery takes a round slot, not a row");
+        assert_eq!(Layout::new(true, false).height, Layout::new(false, false).height, "battery takes a round slot, not a row");
     }
 
     #[test]
     fn rows_sliders_and_the_output_button_sit_inside_their_modules() {
-        let l = Layout::new(true);
+        let l = Layout::new(true, false);
         for (inner, outer) in [(l.wifi, l.connectivity), (l.bluetooth, l.connectivity), (l.display_slider, l.display), (l.sound_slider, l.sound), (l.device_row, l.sound)] {
             assert!(inner.0 >= outer.0 && inner.1 >= outer.1 && inner.2 <= outer.2 && inner.3 <= outer.3, "{inner:?} not in {outer:?}");
         }
         assert!(!overlaps(l.wifi, l.bluetooth));
         assert!(!overlaps(l.sound_slider, l.device_row));
+    }
+
+    #[test]
+    fn now_playing_takes_a_wide_row_above_the_round_buttons() {
+        let (plain, playing) = (Layout::new(true, false), Layout::new(true, true));
+        assert!(plain.media.is_none());
+        let m = playing.media.expect("a module while something plays");
+        assert_eq!(m.module, cell(0.0, 4.0, 4.0, 1.0));
+        assert_eq!(playing.settings, cell(3.0, 5.0, 1.0, 1.0), "the round row moves down one");
+        assert_eq!(playing.height, plain.height + CELL + GRID_GAP);
+        for inner in [m.cover, m.button] {
+            assert!(inner.0 >= m.module.0 && inner.1 >= m.module.1 && inner.2 <= m.module.2 && inner.3 <= m.module.3, "{inner:?}");
+        }
+        assert!(!overlaps(m.cover, m.button));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Control Center page, a grid of rounded modules (macOS Tahoe style): Wi-Fi and Bluetooth,
-//! the weather, brightness and volume sliders with the sound output list, and round battery,
-//! CPU, RAM and settings buttons.
+//! the weather, brightness and volume sliders with the sound output list, "Sedang Diputar" while
+//! something plays, and round battery, CPU, RAM and settings buttons.
 //!
 //! Values the user just set win over the workers' snapshot for a moment ("wishes"), so a slider
 //! or toggle never jumps back while Windows catches up.
@@ -10,7 +10,9 @@ use super::{Action, Page};
 use crate::canvas::Font;
 use crate::system::{Command, Snapshot, WeatherState};
 use island_core::control_layout::{contains, device_list, slider_value, Layout, Rect, CELL, INSET, MODULE_RADIUS, PANEL_RADIUS, SLIDER, WIDTH};
-use island_core::status::{percent_text, volume_glyph, wifi_glyph};
+use island_core::status::{percent_text, short_device_name, volume_glyph, wifi_glyph};
+use std::sync::Arc;
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use island_core::weather;
 use std::time::{Duration, Instant};
 
@@ -21,6 +23,9 @@ const BLUETOOTH: &str = "\u{E702}";
 const BRIGHTNESS: &str = "\u{E706}";
 const GEAR: &str = "\u{E713}";
 const MOON: &str = "\u{E708}";
+const NOTE: &str = "\u{EC4F}";
+const PLAY: &str = "\u{E768}";
+const PAUSE: &str = "\u{E769}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Spot {
@@ -36,6 +41,9 @@ enum Spot {
     Battery,
     Usage,
     Settings,
+    /// The Now Playing module (brings the player forward) and its play/pause button.
+    Media,
+    MediaToggle,
     Back,
     Output(usize),
 }
@@ -97,6 +105,9 @@ pub struct Control {
     devices: bool,
     hovers: Hovers<Spot>,
     drag: Option<Slider>,
+    playing: Wish<bool>,
+    /// The Now Playing cover for the snapshot's bytes, as a bitmap of the popover canvas.
+    cover: Option<(Arc<Vec<u8>>, Option<ID2D1Bitmap>)>,
 }
 
 impl Control {
@@ -111,6 +122,8 @@ impl Control {
             devices: false,
             hovers: Hovers::default(),
             drag: None,
+            playing: Wish(None),
+            cover: None,
         }
     }
 
@@ -123,6 +136,9 @@ impl Control {
         }
         if let (Some(_), Some(on)) = (s.bluetooth, self.bluetooth.get(WISH_RADIO)) {
             s.bluetooth = Some(on);
+        }
+        if let (Some(m), Some(on)) = (s.media.as_mut(), self.playing.get(WISH_RADIO)) {
+            m.playing = on;
         }
         if let (Some(_), Some(on)) = (s.dnd, self.dnd.get(WISH_RADIO)) {
             s.dnd = Some(on);
@@ -146,7 +162,7 @@ impl Control {
             }
             return rows.iter().position(|r| contains(*r, x, y)).map(Spot::Output);
         }
-        let l = Layout::new(v.battery.is_some());
+        let l = Layout::new(v.battery.is_some(), v.media.is_some());
         let circle = |r: Rect| (r.0, r.1, r.0 + INSET + 44.0, r.3);
         let checks = [
             (circle(l.wifi), Spot::WifiCircle, v.wifi.is_some()),
@@ -162,12 +178,14 @@ impl Control {
             (l.cpu, Spot::Usage, true),
             (l.ram, Spot::Usage, true),
             (l.settings, Spot::Settings, true),
+            (l.media.as_ref().map(|m| m.button).unwrap_or_default(), Spot::MediaToggle, v.media.as_ref().is_some_and(|m| m.can_toggle)),
+            (l.media.as_ref().map(|m| m.module).unwrap_or_default(), Spot::Media, l.media.is_some()),
         ];
         checks.iter().find(|(r, _, ok)| *ok && contains(*r, x, y)).map(|(_, s, _)| *s)
     }
 
     fn drag_to(&mut self, v: &Snapshot, which: Slider, x: f32) {
-        let l = Layout::new(v.battery.is_some());
+        let l = Layout::new(v.battery.is_some(), v.media.is_some());
         let r = if which == Slider::Volume { l.sound_slider } else { l.display_slider };
         let value = slider_value(r, x);
         match which {
@@ -198,6 +216,32 @@ impl Control {
         ui.two_lines((cx + rad + 10.0, r.1, r.2 - 10.0, r.3), title, sub);
     }
 
+    /// "Sedang Diputar": the cover, title and artist, and play/pause.
+    fn draw_media(&mut self, ui: &mut Ui, v: &Snapshot, l: &Layout) {
+        let (Some(np), Some(m)) = (l.media.as_ref(), v.media.as_ref()) else { return };
+        let now = ui.now;
+        ui.module(np.module, MODULE_RADIUS, self.lit(Spot::Media, now));
+        if let Some(bytes) = m.cover.as_ref().filter(|b| !matches!(&self.cover, Some((c, _)) if Arc::ptr_eq(c, b))) {
+            let bitmap = crate::cover::decode(bytes).and_then(|c| ui.canvas.bitmap(c.width, c.height, &c.bgra));
+            self.cover = Some((bytes.clone(), bitmap));
+        }
+        let cr = ui.at(np.cover);
+        match self.cover.as_ref().filter(|_| m.cover.is_some()).and_then(|(_, b)| b.as_ref()) {
+            Some(b) => ui.canvas.image_rounded(b, cr, 8.0 * ui.scale, ui.alpha),
+            None => {
+                ui.canvas.rounded(cr, 8.0 * ui.scale, WHITE, 0.1 * ui.alpha, None);
+                ui.centered(NOTE, Font::Icon, np.cover, WHITE, 0.6);
+            }
+        }
+        let text = (np.cover.2 + 12.0, np.module.1, np.button.0 - 8.0, np.module.3);
+        let by = if m.artist.is_empty() { &m.app } else { &m.artist };
+        ui.two_lines(text, &m.title, by);
+        let b = np.button;
+        let held = self.hovers.lit(Spot::MediaToggle, now).min(2.0);
+        ui.canvas.circle(ui.point((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0), (b.2 - b.0) / 2.0 * ui.scale, WHITE, (0.12 + 0.07 * held) * ui.alpha);
+        ui.centered(if m.playing { PAUSE } else { PLAY }, Font::Icon, b, WHITE, if m.can_toggle { 0.95 } else { 0.35 });
+    }
+
     /// A round 1x1 module.
     fn round(&self, ui: &mut Ui, r: Rect, hover: f32) {
         ui.module(r, CELL / 2.0, hover);
@@ -205,7 +249,7 @@ impl Control {
 
     fn draw_sections(&mut self, ui: &mut Ui, v: &Snapshot) {
         let now = ui.now;
-        let l = Layout::new(v.battery.is_some());
+        let l = Layout::new(v.battery.is_some(), v.media.is_some());
         let (wifi_on, wifi_glyph_s, wifi_sub) = match &v.wifi {
             Some(w) if w.connected => (Some(true), wifi_glyph(true, w.signal).to_string(), w.ssid.clone()),
             Some(w) if w.on => (Some(true), wifi_glyph(false, 0).to_string(), "Tidak terhubung".to_owned()),
@@ -271,9 +315,11 @@ impl Control {
         }
         let d = l.device_row;
         ui.hover_box(d, self.hovers.lit(Spot::Devices, now));
-        let name = v.outputs.iter().find(|o| o.2).map_or("Output suara", |o| o.1.as_str()).to_owned();
+        let name = v.outputs.iter().find(|o| o.2).map_or("Output suara", |o| short_device_name(&o.1)).to_owned();
         ui.label(&name, Font::Body, (d.0 + 6.0, d.1, d.2 - 20.0, d.3), true, 0.6);
         ui.label(CHEVRON_RIGHT, Font::Sized(crate::canvas::Face::Icons, false, 100), (d.2 - 18.0, d.1, d.2 - 4.0, d.3), true, 0.6);
+
+        self.draw_media(ui, v, &l);
 
         // The round row.
         if let (Some(r), Some((percent, charging))) = (l.battery, v.battery) {
@@ -331,7 +377,7 @@ impl Page for Control {
         if self.devices {
             device_list(v.outputs.len()).2
         } else {
-            Layout::new(v.battery.is_some()).height
+            Layout::new(v.battery.is_some(), v.media.is_some()).height
         }
     }
 
@@ -397,6 +443,13 @@ impl Page for Control {
             Spot::Battery => return Action::Uri("ms-settings:batterysaver"),
             Spot::Settings => return Action::QuickSettings,
             Spot::Usage => return Action::Run("taskmgr.exe"),
+            Spot::Media => return v.media.as_ref().map_or(Action::None, |m| Action::Activate(m.aumid.clone())),
+            Spot::MediaToggle => {
+                if let Some(m) = v.media.as_ref() {
+                    self.playing.set(!m.playing);
+                    (self.send)(Command::MediaToggle);
+                }
+            }
             Spot::Mute => {
                 if let Some((_, muted)) = v.volume {
                     self.sound.muted = Some((!muted, Instant::now()));

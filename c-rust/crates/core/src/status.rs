@@ -17,6 +17,12 @@ pub fn volume_glyph(level: f32, muted: bool) -> char {
     char::from_u32(0xE992 + i).unwrap_or('\u{E995}')
 }
 
+/// An output's name without the driver in brackets: "Speakers (Realtek(R) Audio)" -> "Speakers".
+pub fn short_device_name(name: &str) -> &str {
+    let short = name.split('(').next().unwrap_or("").trim();
+    if short.is_empty() { name } else { short }
+}
+
 /// "Sisa ±2 j 15 mnt" from seconds of battery left.
 pub fn time_left(secs: u32) -> String {
     let (h, m) = (secs / 3600, secs % 3600 / 60);
@@ -52,6 +58,14 @@ mod tests {
         assert_eq!(volume_glyph(0.5, false), '\u{E994}');
         assert_eq!(volume_glyph(1.0, false), '\u{E995}');
         assert_eq!(volume_glyph(0.9, true), '\u{E74F}');
+    }
+
+    #[test]
+    fn short_device_name_drops_the_driver_in_brackets() {
+        assert_eq!(short_device_name("Speakers (Realtek(R) Audio)"), "Speakers");
+        assert_eq!(short_device_name("Headphones"), "Headphones");
+        assert_eq!(short_device_name("(Realtek Audio)"), "(Realtek Audio)", "nothing before the bracket: keep it all");
+        assert_eq!(short_device_name("  Speaker Laptop  (USB)"), "Speaker Laptop");
     }
 
     #[test]
