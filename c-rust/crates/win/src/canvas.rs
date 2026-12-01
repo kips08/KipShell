@@ -417,6 +417,56 @@ impl Canvas {
         }
     }
 
+    /// The area under a line through `points` (px, left to right) down to `bottom`, filled with
+    /// `rgb` fading from `alpha` at the line's highest point to nothing at `bottom`.
+    pub fn area(&mut self, points: &[(f32, f32)], bottom: f32, rgb: Rgb, alpha: f32) {
+        use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP};
+        use windows::Win32::Graphics::Direct2D::{D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES};
+        let (Some(first), Some(last)) = (points.first(), points.last()) else { return };
+        let top = points.iter().map(|p| p.1).fold(bottom, f32::min);
+        let pt = |x: f32, y: f32| D2D_POINT_2F { x, y };
+        // SAFETY: builds a path and a gradient brush from locals and fills inside an open BeginDraw.
+        unsafe {
+            let Ok(path) = self.d2d.CreatePathGeometry() else { return };
+            let Ok(sink) = path.Open() else { return };
+            sink.BeginFigure(pt(first.0, bottom), D2D1_FIGURE_BEGIN_FILLED);
+            for p in points {
+                sink.AddLine(pt(p.0, p.1));
+            }
+            sink.AddLine(pt(last.0, bottom));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            if sink.Close().is_err() {
+                return;
+            }
+            let stops = [D2D1_GRADIENT_STOP { position: 0.0, color: color(rgb, alpha) }, D2D1_GRADIENT_STOP { position: 1.0, color: color(rgb, 0.0) }];
+            let Ok(stops) = self.target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(0.0, top), endPoint: pt(0.0, bottom) };
+            if let Ok(brush) = self.target.CreateLinearGradientBrush(&props, None, &stops) {
+                self.target.FillGeometry(&path, &brush, None);
+            }
+        }
+    }
+
+    /// A battery as on macOS, as wide as `rect` (px) and centred in it: an outline, a nub and a
+    /// fill exactly `percent` long (green while charging, red at 20% or less, else `rgb`).
+    pub fn battery(&mut self, rect: (f32, f32, f32, f32), percent: u8, charging: bool, rgb: Rgb, alpha: f32) {
+        let w = rect.2 - rect.0;
+        let (h, nub) = ((w * 0.5).round(), (w * 0.08).max(1.0));
+        let top = ((rect.1 + rect.3 - h) / 2.0).round();
+        let body = (rect.0, top, rect.2 - nub - 1.0, top + h);
+        self.rounded(body, h * 0.3, rgb, 0.0, Some((rgb, 0.55 * alpha)));
+        self.rounded((body.2 + 1.0, top + h * 0.32, rect.2, top + h * 0.68), nub / 2.0, rgb, 0.55 * alpha, None);
+        let pad = (h * 0.16).max(1.5);
+        let inner = (body.0 + pad, body.1 + pad, body.2 - pad, body.3 - pad);
+        let fill = match (charging, percent) {
+            (true, _) => Rgb(48, 209, 88),
+            (false, 0..=20) => Rgb(255, 69, 58),
+            _ => rgb,
+        };
+        let end = inner.0 + (inner.2 - inner.0) * f32::from(percent.min(100)) / 100.0;
+        self.rounded((inner.0, inner.1, end, inner.3), h * 0.15, fill, alpha, None);
+    }
+
     /// The keyboard focus ring of a field that takes keys: a soft `rgb` halo just outside `rect` (px).
     pub fn focus_ring(&mut self, rect: (f32, f32, f32, f32), radius: f32, rgb: Rgb, alpha: f32) {
         let half = 1.5 * self.scale;

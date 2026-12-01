@@ -143,16 +143,27 @@ impl Ui<'_> {
         let step = w / (HISTORY - 1.0);
         let n = history.len();
         let point = |i: usize, v: f32| (gr.2 - (n - 1 - i) as f32 * step, gr.3 - inset - v.clamp(0.0, 1.0) * h);
+        if n > 1 {
+            let points: Vec<(f32, f32)> = history.iter().enumerate().map(|(i, v)| point(i, *v)).collect();
+            self.canvas.area(&points, gr.3 - 1.0, GRAPH, 0.35 * a);
+        }
         for i in 1..n {
             self.canvas.line(point(i - 1, history[i - 1]), point(i, history[i]), GRAPH, a, 1.5 * s);
         }
     }
 
-    /// A full-width text row with a hover box, for links like "Pengaturan suara…".
+    /// A full-width text row with a hover box, for links like "Pengaturan suara…": the text lines
+    /// up with the page's labels and the box reaches past it (`link_box`, also the link's hit area).
     pub fn link(&mut self, r: Rect, text: &str, lit: f32) {
-        self.hover_box(r, lit);
-        self.label(text, Font::Body, (r.0 + 10.0, r.1, r.2 - 10.0, r.3), false, 0.8);
+        self.hover_box(link_box(r), lit);
+        self.label(text, Font::Body, r, false, 0.8);
     }
+}
+
+/// A link row's hover box and hit area: its row reaching `LINK_REACH` past the text on both sides.
+pub fn link_box(r: Rect) -> Rect {
+    const LINK_REACH: f32 = 6.0;
+    (r.0 - LINK_REACH, r.1, r.2 + LINK_REACH, r.3)
 }
 
 /// Hover fades per part of a page (linear 0.09 s), plus which part is held down.

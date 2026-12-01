@@ -1,7 +1,7 @@
 //! Sound page: volume slider with a mute button, the output list, and a link to sound settings.
 
 use super::control::SoundWishes;
-use super::ui::{Hovers, Ui, ACCENT, CHECK};
+use super::ui::{link_box, Hovers, Ui, ACCENT, CHECK};
 use super::{Action, Page, PageId};
 use crate::canvas::Font;
 use crate::system::{Command, Snapshot};
@@ -52,7 +52,7 @@ impl Sound {
         if v.volume.is_some() && contains(slider, x, y) {
             return Some(if x < slider.0 + SLIDER { Spot::Mute } else { Spot::Volume });
         }
-        if contains(rows[rows.len() - 1], x, y) {
+        if contains(link_box(rows[rows.len() - 1]), x, y) {
             return Some(Spot::Link);
         }
         rows[3..rows.len() - 1].iter().position(|r| contains(*r, x, y)).map(Spot::Output)

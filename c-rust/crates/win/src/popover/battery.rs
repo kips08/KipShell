@@ -1,11 +1,11 @@
 //! Battery page: the percent, charging or time left, and a link to battery settings.
 
-use super::ui::{Hovers, Ui, WHITE};
+use super::ui::{link_box, Hovers, Ui, WHITE};
 use super::{Action, Page, PageId};
 use crate::canvas::{Face, Font};
 use crate::system::Snapshot;
 use island_core::control_layout::{column, contains, Rect};
-use island_core::status::{battery_glyph, time_left};
+use island_core::status::time_left;
 use std::time::Instant;
 
 const WIDTH: f32 = 260.0;
@@ -50,7 +50,8 @@ impl Page for Battery {
             Some((percent, charging)) => {
                 ui.label(&format!("{percent}%"), BIG, rows[1], false, 1.0);
                 let g = rows[1];
-                ui.centered(&battery_glyph(percent, charging).to_string(), Font::Sized(Face::Icons, false, 280), (g.2 - 40.0, g.1, g.2, g.3), WHITE, 0.9);
+                let b = ui.at((g.2 - 36.0, g.1, g.2, g.3));
+                ui.canvas.battery(b, percent, charging, WHITE, 0.9 * ui.alpha);
                 ui.label(&status(percent, charging, v.battery_secs), Font::Body, rows[2], false, 0.65);
             }
             None => ui.label("Tidak ada baterai", Font::Body, rows[1], false, 0.6),
@@ -59,18 +60,18 @@ impl Page for Battery {
     }
 
     fn hover(&mut self, pt: Option<(f32, f32)>, _v: &Snapshot, now: Instant) -> bool {
-        let on = pt.is_some_and(|(x, y)| contains(layout().0[3], x, y));
+        let on = pt.is_some_and(|(x, y)| contains(link_box(layout().0[3]), x, y));
         self.hovers.set(on.then_some(()), now)
     }
 
     fn down(&mut self, (x, y): (f32, f32), _v: &Snapshot, _now: Instant) -> bool {
-        self.hovers.pressed = contains(layout().0[3], x, y).then_some(());
+        self.hovers.pressed = contains(link_box(layout().0[3]), x, y).then_some(());
         false
     }
 
     fn up(&mut self, (x, y): (f32, f32), _v: &Snapshot, _now: Instant) -> Action {
         let pressed = self.hovers.pressed.take().is_some();
-        if pressed && contains(layout().0[3], x, y) {
+        if pressed && contains(link_box(layout().0[3]), x, y) {
             Action::Uri("ms-settings:batterysaver")
         } else {
             Action::None

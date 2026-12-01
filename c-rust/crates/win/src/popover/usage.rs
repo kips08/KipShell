@@ -1,6 +1,6 @@
 //! CPU/RAM page: one minute of each as a graph with the value now, and Task Manager.
 
-use super::ui::{Hovers, Ui};
+use super::ui::{link_box, Hovers, Ui};
 use super::{Action, Page, PageId};
 use crate::canvas::Font;
 use crate::system::Snapshot;
@@ -45,18 +45,18 @@ impl Page for Usage {
     }
 
     fn hover(&mut self, pt: Option<(f32, f32)>, _v: &Snapshot, now: Instant) -> bool {
-        let on = pt.is_some_and(|(x, y)| contains(layout().0[4], x, y));
+        let on = pt.is_some_and(|(x, y)| contains(link_box(layout().0[4]), x, y));
         self.hovers.set(on.then_some(()), now)
     }
 
     fn down(&mut self, (x, y): (f32, f32), _v: &Snapshot, _now: Instant) -> bool {
-        self.hovers.pressed = contains(layout().0[4], x, y).then_some(());
+        self.hovers.pressed = contains(link_box(layout().0[4]), x, y).then_some(());
         false
     }
 
     fn up(&mut self, (x, y): (f32, f32), _v: &Snapshot, _now: Instant) -> Action {
         let pressed = self.hovers.pressed.take().is_some();
-        if pressed && contains(layout().0[4], x, y) {
+        if pressed && contains(link_box(layout().0[4]), x, y) {
             Action::Run("taskmgr.exe")
         } else {
             Action::None

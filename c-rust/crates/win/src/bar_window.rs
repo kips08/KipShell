@@ -11,7 +11,7 @@ use crate::system::{self, LyricsState, Media, Snapshot, System, WeatherState};
 use crate::{appbar, clock, cover, dock_window, notes_window, popover, power, scene, search_window, taskbar, toast, tray_host, tray_overflow};
 use island_core::bar_items::{items as bar_items, ItemId, PageKind};
 use island_core::motion::{ease_out_cubic, linear, Tween, APPEAR, DISAPPEAR, HOVER_ALPHA, HOVER_FADE, PRESS_ALPHA, TEXT_CHANGE};
-use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
+use island_core::status::{percent_text, volume_glyph, wifi_glyph};
 use island_core::tray_pins::{decode_mod_list, is_pinned, tray_key, TrayPins};
 use island_core::lyrics::{current, until_next, Found};
 use island_core::media::{bar_title, lyric_timer_ms, position_now};
@@ -331,8 +331,8 @@ fn draw_item(bar: &mut Bar, id: ItemId, right: f32, fg: Rgb) -> f32 {
             None => right,
         },
         ItemId::Battery => match bar.snap.battery {
-            Some((percent, charging)) => {
-                let mut parts = vec![(battery_glyph(percent, charging).to_string(), Font::Icon)];
+            Some((percent, _)) => {
+                let mut parts = vec![(BATTERY_SLOT.to_string(), Font::Icon)];
                 if bar.battery_percent {
                     parts.push((format!("{percent}%"), Font::Text));
                 }
@@ -351,6 +351,9 @@ fn draw_item(bar: &mut Bar, id: ItemId, right: f32, fg: Rgb) -> f32 {
     }
 }
 
+/// The battery item's first part: a glyph only measured for its width, the battery is drawn there.
+const BATTERY_SLOT: &str = "\u{E850}";
+
 /// Glyphs or text in one pill, left to right.
 fn glyph_item(bar: &mut Bar, hit: Hit, parts: &[(String, Font)], right: f32, fg: Rgb) -> f32 {
     let (s, pad) = (bar.scale, PILL_PAD * bar.scale);
@@ -360,7 +363,10 @@ fn glyph_item(bar: &mut Bar, hit: Hit, parts: &[(String, Font)], right: f32, fg:
     begin_item(bar, &hit, r, fg);
     let mut x = r.0 + pad;
     for ((t, f), wd) in parts.iter().zip(&widths) {
-        bar.canvas.text(t, *f, x, wd + 1.0, fg, 0.95);
+        match bar.snap.battery {
+            Some((percent, charging)) if t == BATTERY_SLOT => bar.canvas.battery((x, 0.0, x + wd, bar.height as f32), percent, charging, fg, 0.95),
+            _ => _ = bar.canvas.text(t, *f, x, wd + 1.0, fg, 0.95),
+        }
         x += wd + STATUS_GAP * s;
     }
     end_item(bar, r, hit);

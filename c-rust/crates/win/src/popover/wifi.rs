@@ -2,7 +2,7 @@
 //! this page is open), and connecting, with a password field for a new network or a saved one
 //! whose password no longer works.
 
-use super::ui::{clipboard_text, Hovers, Ui, ACCENT, CHECK, WHITE};
+use super::ui::{clipboard_text, link_box, Hovers, Ui, ACCENT, CHECK, WHITE};
 use super::{Action, Page, PageId};
 use crate::canvas::Font;
 use crate::system::{Command, ConnectState, ListError, Network, Secret, Snapshot};
@@ -142,7 +142,7 @@ impl Wifi {
         if v.wifi.is_some() && contains((h.2 - 44.0, h.1, h.2, h.3), x, y) {
             return Some(Spot::Switch);
         }
-        if contains(l.link, x, y) {
+        if contains(link_box(l.link), x, y) {
             return Some(Spot::Link);
         }
         if !contains(l.list, x, y) {

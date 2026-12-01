@@ -1,7 +1,7 @@
 //! To-do page: today's to-dos (overdue, today, then undated; at most eight), a one-line quick
 //! add, and the way into the Notes & To-do window. Typed text stays here and is never logged.
 
-use super::ui::{clipboard_text, Hovers, Ui, ACCENT, CHECK, WHITE};
+use super::ui::{clipboard_text, link_box, Hovers, Ui, ACCENT, CHECK, WHITE};
 use super::{Action, Page, PageId};
 use crate::canvas::{Face, Font};
 use crate::store::{CATATAN, TUGAS};
@@ -146,7 +146,7 @@ impl Todo {
     }
 
     fn spot_at(&self, l: &Layout, pt: (f32, f32)) -> Option<Spot> {
-        if inside(pt, l.open) {
+        if inside(pt, link_box(l.open)) {
             return Some(Spot::Open);
         }
         l.items.iter().find_map(|(r, item)| match item {

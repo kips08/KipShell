@@ -10,7 +10,7 @@ use super::{Action, Page};
 use crate::canvas::Font;
 use crate::system::{Command, Snapshot, WeatherState};
 use island_core::control_layout::{contains, device_list, slider_value, Layout, Rect, CELL, INSET, MODULE_RADIUS, PANEL_RADIUS, SLIDER, WIDTH};
-use island_core::status::{battery_glyph, percent_text, volume_glyph, wifi_glyph};
+use island_core::status::{percent_text, volume_glyph, wifi_glyph};
 use island_core::weather;
 use std::time::{Duration, Instant};
 
@@ -279,7 +279,9 @@ impl Control {
         if let (Some(r), Some((percent, charging))) = (l.battery, v.battery) {
             self.round(ui, r, self.lit(Spot::Battery, now));
             let cy = (r.1 + r.3) / 2.0;
-            ui.centered(&battery_glyph(percent, charging).to_string(), Font::Icon, (r.0, cy - 20.0, r.2, cy), WHITE, 0.95);
+            let (cx, s) = ((r.0 + r.2) / 2.0, ui.scale);
+            let b = ui.at((cx - 11.0, cy - 20.0, cx + 11.0, cy));
+            ui.canvas.battery((b.0.round(), b.1, (b.0.round() + 22.0 * s).round(), b.3), percent, charging, WHITE, 0.95 * ui.alpha);
             ui.centered(&format!("{percent}%"), Font::Body, (r.0, cy + 1.0, r.2, cy + 17.0), WHITE, 0.8);
         }
         let usage = self.lit(Spot::Usage, now);
