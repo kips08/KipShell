@@ -53,7 +53,7 @@ impl Ui<'_> {
         let base = if glass { 0.10 * crate::glass::white() } else { 0.08 };
         self.canvas.rounded(rr, radius * self.scale, WHITE, (base + 0.05 * hover) * self.alpha, None);
         if glass {
-            self.canvas.glass_edge(rr, radius * self.scale, 0.55 * crate::glass::white() * self.alpha);
+            self.canvas.glass_edge(rr, radius * self.scale, 0.55 * crate::glass::white() * self.alpha, 0.55 * crate::glass::edge() * self.alpha);
         }
     }
 

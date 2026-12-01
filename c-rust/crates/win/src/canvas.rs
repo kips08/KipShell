@@ -516,43 +516,46 @@ impl Canvas {
         }
     }
 
-    /// Liquid Glass light on a rounded shape: a soft sheen over its top and a 1 px rim that is
-    /// bright along the top edge, faint at the sides and catches a little light at the bottom.
-    /// `strength` scales it (panels 1, modules inside them less).
-    pub fn glass_edge(&mut self, rect: (f32, f32, f32, f32), radius: f32, strength: f32) {
+    /// Liquid Glass light on a rounded shape: a soft sheen over its top (`sheen` scales it), a
+    /// 1 px rim bright along the top edge and faint down the sides, and just inside it a soft
+    /// refraction ring lit top-left (both scaled by `edge`). Gradients only, no bitmaps.
+    pub fn glass_edge(&mut self, rect: (f32, f32, f32, f32), radius: f32, sheen: f32, edge: f32) {
         use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
         use windows::Win32::Graphics::Direct2D::{D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES};
-        let white = |a: f32| color(Rgb(255, 255, 255), a * strength);
-        let (top, bottom) = (rect.1, rect.3);
-        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: D2D_POINT_2F { x: rect.0, y: top },
-            endPoint: D2D_POINT_2F { x: rect.0, y: bottom },
+        let (left, top, right, bottom) = rect;
+        let line = |end: (f32, f32)| D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: D2D_POINT_2F { x: left, y: top },
+            endPoint: D2D_POINT_2F { x: end.0, y: end.1 },
         };
-        let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: white(a) };
-        let sheen = [stop(0.0, 0.10), stop(0.42, 0.0), stop(1.0, 0.0)];
+        let stops = |s: &[(f32, f32)], k: f32| -> Vec<D2D1_GRADIENT_STOP> {
+            s.iter().map(|&(position, a)| D2D1_GRADIENT_STOP { position, color: color(Rgb(255, 255, 255), a * k) }).collect()
+        };
+        let rr = |inset: f32| D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: left + inset, top: top + inset, right: right - inset, bottom: bottom - inset },
+            radiusX: (radius - inset).max(0.0),
+            radiusY: (radius - inset).max(0.0),
+        };
         // Bright within the corner radius at the top, so the curve itself seems to catch light.
         let bend = (radius / (bottom - top).max(1.0)).clamp(0.02, 0.4);
-        let rim = [stop(0.0, 0.60), stop(bend, 0.30), stop(0.5, 0.08), stop(1.0 - bend, 0.12), stop(1.0, 0.28)];
-        let rr = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F { left: rect.0, top, right: rect.2, bottom },
-            radiusX: radius,
-            radiusY: radius,
-        };
-        let inner = D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F { left: rect.0 + 0.5, top: top + 0.5, right: rect.2 - 0.5, bottom: bottom - 0.5 },
-            ..rr
-        };
+        let (down, diagonal) = (line((left, bottom)), line((right, bottom)));
+        let ring = stops(&island_core::glass::ring_stops(), edge * 0.5);
+        let s = self.scale;
         // SAFETY: draws inside an open BeginDraw; the stop arrays and brushes live for the calls.
         unsafe {
-            if let Ok(stops) = self.target.CreateGradientStopCollection(&sheen, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
-                if let Ok(brush) = self.target.CreateLinearGradientBrush(&line, None, &stops) {
-                    self.target.FillRoundedRectangle(&rr, &brush);
-                }
+            let brush = |st: &[D2D1_GRADIENT_STOP], l: &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES| {
+                let c = self.target.CreateGradientStopCollection(st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+                self.target.CreateLinearGradientBrush(l, None, &c).ok()
+            };
+            if let Some(b) = brush(&stops(&[(0.0, 0.10), (0.42, 0.0), (1.0, 0.0)], sheen), &down) {
+                self.target.FillRoundedRectangle(&rr(0.0), &b);
             }
-            if let Ok(stops) = self.target.CreateGradientStopCollection(&rim, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
-                if let Ok(brush) = self.target.CreateLinearGradientBrush(&line, None, &stops) {
-                    self.target.DrawRoundedRectangle(&inner, &brush, 1.0, None);
-                }
+            // Two overlapping strokes, so the ring's edges fall off softly instead of reading as a line.
+            if let Some(b) = brush(&ring, &diagonal) {
+                self.target.DrawRoundedRectangle(&rr(2.5 * s), &b, 3.0 * s, None);
+                self.target.DrawRoundedRectangle(&rr(2.0 * s), &b, 1.2 * s, None);
+            }
+            if let Some(b) = brush(&stops(&island_core::glass::rim_stops(bend), edge), &down) {
+                self.target.DrawRoundedRectangle(&rr(0.5), &b, 1.0, None);
             }
         }
     }

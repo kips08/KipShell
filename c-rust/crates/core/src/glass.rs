@@ -31,6 +31,26 @@ pub fn text_alpha(alpha: f32, mean_luminance: f32) -> f32 {
     if alpha <= 0.6 { alpha * floor / 0.6 } else { floor + (1.0 - floor) * (alpha - 0.6) / 0.4 }
 }
 
+/// The 1 px specular rim as (position, white alpha) stops from the top edge (0) to the bottom
+/// (1): bright within `bend` (the corner radius over the height) so the curve seems to catch
+/// light, faint down the sides, a smaller glint where light leaves at the bottom.
+pub fn rim_stops(bend: f32) -> [(f32, f32); 5] {
+    [(0.0, 0.75), (bend, 0.36), (0.5, 0.06), (1.0 - bend, 0.10), (1.0, 0.30)]
+}
+
+/// The refraction ring, a soft band just inside the rim, as stops along the diagonal from the
+/// top-left corner (0) to the bottom-right (1): the light bent through the glass's curved edge,
+/// strongest top-left, gone across the middle, a faint answer bottom-right.
+pub fn ring_stops() -> [(f32, f32); 4] {
+    [(0.0, 0.22), (0.35, 0.05), (0.6, 0.0), (1.0, 0.09)]
+}
+
+/// How strong the edge light is over a backdrop of `mean_luminance`: it softens less than the
+/// sheen (`glass_white`), since on a bright page the rim is what still outlines the glass.
+pub fn edge_strength(mean_luminance: f32) -> f32 {
+    1.0 - 0.35 * brightness(mean_luminance)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,5 +134,32 @@ mod tests {
     fn card_and_sheen_white_soften_on_bright_glass() {
         assert_eq!(glass_white(0.0), 1.0);
         assert!(glass_white(1.0) < 1.0 && glass_white(1.0) > 0.0);
+    }
+
+    #[test]
+    fn rim_is_brightest_at_the_top_and_fades_down_the_sides() {
+        let rim = rim_stops(0.1);
+        let top = rim[0].1;
+        assert!(rim.iter().all(|s| s.1 <= top), "{rim:?}");
+        let side = rim.iter().find(|s| s.0 == 0.5).unwrap().1;
+        assert!(side <= 0.1 && side < rim[4].1 && rim[4].1 < top, "sides faint, a smaller glint at the bottom: {rim:?}");
+        assert!(rim.windows(2).all(|w| w[0].0 < w[1].0), "stops in order: {rim:?}");
+    }
+
+    #[test]
+    fn refraction_ring_is_softer_than_the_rim_and_lit_top_left() {
+        let (rim, ring) = (rim_stops(0.1), ring_stops());
+        let max = |s: &[(f32, f32)]| s.iter().map(|s| s.1).fold(0.0, f32::max);
+        assert!(max(&ring) < max(&rim) && max(&ring) > 0.0);
+        assert_eq!(ring[0].1, max(&ring), "top-left catches the light");
+        assert!(ring.iter().any(|s| s.1 == 0.0), "fades out between the corners");
+        assert!(ring.windows(2).all(|w| w[0].0 < w[1].0), "stops in order: {ring:?}");
+    }
+
+    #[test]
+    fn edge_light_stays_visible_on_bright_glass() {
+        assert_eq!(edge_strength(0.0), 1.0);
+        assert!(edge_strength(1.0) >= 0.6, "the rim is what outlines glass on a white page");
+        assert!(edge_strength(1.0) > glass_white(1.0));
     }
 }

@@ -98,6 +98,11 @@ pub fn white() -> f32 {
     island_core::glass::glass_white(TEXT_LUM.with(Cell::get))
 }
 
+/// Strength of the specular rim and refraction ring on the panel drawn last.
+pub fn edge() -> f32 {
+    island_core::glass::edge_strength(TEXT_LUM.with(Cell::get))
+}
+
 pub fn enabled() -> bool {
     ON.with(Cell::get)
 }
@@ -252,7 +257,7 @@ pub fn panel(canvas: &mut Canvas, shape: (f32, f32, f32, f32), radius: f32, bg: 
         }
         None => canvas.rounded(shape, radius, bg, NO_SHOT_ALPHA, None),
     }
-    canvas.glass_edge(shape, radius, white());
+    canvas.glass_edge(shape, radius, white(), edge());
 }
 
 #[repr(C)]
