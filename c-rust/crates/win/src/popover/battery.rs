@@ -51,9 +51,9 @@ impl Page for Battery {
                 ui.label(&format!("{percent}%"), BIG, rows[1], false, 1.0);
                 let g = rows[1];
                 ui.centered(&battery_glyph(percent, charging).to_string(), Font::Sized(Face::Icons, false, 280), (g.2 - 40.0, g.1, g.2, g.3), WHITE, 0.9);
-                ui.label(&status(percent, charging, v.battery_secs), Font::Value, rows[2], false, 0.65);
+                ui.label(&status(percent, charging, v.battery_secs), Font::Body, rows[2], false, 0.65);
             }
-            None => ui.label("Tidak ada baterai", Font::Value, rows[1], false, 0.6),
+            None => ui.label("Tidak ada baterai", Font::Body, rows[1], false, 0.6),
         }
         ui.link(rows[3], "Pengaturan baterai…", self.hovers.lit((), ui.now));
     }

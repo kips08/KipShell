@@ -18,6 +18,7 @@ use island_core::media::{bar_title, lyric_timer_ms, position_now};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
+
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT, VK_SPACE};
 use island_core::tray_protocol::TrayIconData;
@@ -42,6 +43,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_HOTKEY, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, MA_NOACTIVATE,
 };
+
+/// The bar meters' stacked CPU/RAM caption and badge count: 7.5 px is all two rows fit in the 28 px strip.
+const METER: Font = Font::Sized(crate::canvas::Face::Text, true, 75);
 
 pub const CLASS_NAME: &str = "KipShellBar";
 /// `run` returns this when a callback panicked (the taskbar must still be restored).
@@ -374,9 +378,9 @@ fn todo_badge(bar: &mut Bar, right: f32) {
     let s = bar.scale;
     let text = if n > 9 { "9+".to_string() } else { n.to_string() };
     let (cx, cy, r) = (right - PILL_PAD * s, bar.height as f32 / 2.0 - 5.0 * s, 6.0 * s);
-    let w = (bar.canvas.measure(&text, Font::Small) / 2.0 + 2.5 * s).max(r);
+    let w = (bar.canvas.measure(&text, METER) / 2.0 + 2.5 * s).max(r);
     bar.canvas.rounded((cx - w, cy - r, cx + w, cy + r), r, popover::ui::ACCENT, 1.0, None);
-    bar.canvas.centered(&text, Font::Small, (cx - w, cy - r, cx + w, cy + r), Rgb(255, 255, 255), 1.0);
+    bar.canvas.centered(&text, METER, (cx - w, cy - r, cx + w, cy + r), Rgb(255, 255, 255), 1.0);
 }
 
 fn unix_now() -> i64 {
@@ -422,7 +426,7 @@ fn usage_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
     begin_item(bar, &Hit::Usage, r, fg);
     for (n, (caption, v)) in [("CPU", cpu), ("RAM", ram)].into_iter().enumerate() {
         let x0 = r.0 + pad + n as f32 * col;
-        bar.canvas.centered(caption, Font::Small, (x0, 3.0 * s, x0 + col, 11.0 * s), fg, 0.7);
+        bar.canvas.centered(caption, METER, (x0, 3.0 * s, x0 + col, 11.0 * s), fg, 0.7);
         bar.canvas.centered(&percent_text(v), Font::Value, (x0, 10.0 * s, x0 + col, 25.0 * s), fg, 0.95);
     }
     end_item(bar, r, Hit::Usage);

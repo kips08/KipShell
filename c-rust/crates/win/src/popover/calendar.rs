@@ -27,7 +27,7 @@ const DAY: Font = Font::Sized(Face::Text, false, 120);
 const DAY_TODAY: Font = Font::Sized(Face::Text, true, 120);
 const TEMP: Font = Font::Sized(Face::Display, true, 220);
 /// Weekday initials and the widgets' small lines.
-const CAPTION: Font = Font::Sized(Face::Text, true, 95);
+const CAPTION: Font = Font::Sized(Face::Text, true, 100);
 const BODY: Font = Font::Sized(Face::Text, false, 115);
 const BELL: &str = "\u{EA8F}";
 const MUSIC: &str = "\u{EC4F}";
@@ -278,7 +278,7 @@ impl Calendar {
     fn draw_header(&self, ui: &mut Ui, v: &Snapshot, today: (i32, u32, u32)) {
         let (y, m, d) = today;
         let wd = island_core::calendar::weekday(y, m, d) as usize;
-        ui.label(DAYS[wd], Font::Value, (HEADER.0, HEADER.1, HEADER.2 - 48.0, HEADER.1 + 18.0), false, 0.6);
+        ui.label(DAYS[wd], Font::Body, (HEADER.0, HEADER.1, HEADER.2 - 48.0, HEADER.1 + 18.0), false, 0.6);
         ui.label(&long_date(y, m, d), DATE, (HEADER.0, HEADER.1 + 18.0, HEADER.2 - 48.0, HEADER.3), false, 1.0);
         if v.notices.is_none() {
             let lit = self.hovers.lit(Spot::Bell, ui.now).min(2.0);
@@ -429,7 +429,7 @@ impl Calendar {
             let (_, _, _, hh, mm) = todo::local_parts(due, offset);
             let (rgb, ta) = if due < unix { (RED, 1.0) } else { (WHITE, crate::glass::text_alpha(0.9)) };
             let tr = ui.at((r.0 + CHECK_W, r.1, r.0 + CHECK_W + TIME_W, r.3));
-            ui.canvas.text_in(&format!("{hh:02}.{mm:02}"), Font::Value, tr, false, rgb, ta * ui.alpha);
+            ui.canvas.text_in(&format!("{hh:02}.{mm:02}"), Font::Body, tr, false, rgb, ta * ui.alpha);
             ui.label(&t.title, BODY, (r.0 + CHECK_W + TIME_W, r.1, r.2 - 8.0, r.3), false, if ticked { 0.5 } else { 0.92 });
         }
     }

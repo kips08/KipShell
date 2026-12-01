@@ -88,13 +88,13 @@ impl Page for Sound {
                 let shown = if muted { 0.0 } else { level };
                 ui.slider(rows[1], shown, &volume_glyph(level, muted).to_string(), self.hovers.lit(Spot::Mute, now).min(1.0));
             }
-            None => ui.label("Tidak ada output suara", Font::Value, rows[1], false, 0.6),
+            None => ui.label("Tidak ada output suara", Font::Body, rows[1], false, 0.6),
         }
-        ui.label("Output", Font::Value, rows[2], false, 0.55);
+        ui.label("Output", Font::Body, rows[2], false, 0.55);
         for (i, r) in rows[3..rows.len() - 1].iter().enumerate() {
             ui.hover_box(*r, self.hovers.lit(Spot::Output(i), now));
             let (_, name, default) = &v.outputs[i];
-            ui.label(name, Font::Value, (r.0 + 10.0, r.1, r.2 - 30.0, r.3), false, 0.9);
+            ui.label(name, Font::Body, (r.0 + 10.0, r.1, r.2 - 30.0, r.3), false, 0.9);
             if *default {
                 let cr = ui.at((r.2 - 28.0, r.1, r.2 - 8.0, r.3));
                 ui.canvas.text_in(CHECK, Font::Icon, cr, true, ACCENT, ui.alpha);

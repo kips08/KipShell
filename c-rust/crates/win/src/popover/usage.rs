@@ -38,7 +38,7 @@ impl Page for Usage {
         for (n, (caption, value, history)) in [("CPU", v.cpu, &v.cpu_history), ("RAM", v.ram, &v.ram_history)].into_iter().enumerate() {
             let label = rows[2 * n];
             ui.label(caption, Font::Text, label, false, 0.95);
-            ui.label(&value.map(percent_text).unwrap_or_else(|| "–".to_owned()), Font::Value, label, true, 0.75);
+            ui.label(&value.map(percent_text).unwrap_or_else(|| "–".to_owned()), Font::Body, label, true, 0.75);
             ui.graph(rows[2 * n + 1], history);
         }
         ui.link(rows[4], "Buka Task Manager", self.hovers.lit((), ui.now));

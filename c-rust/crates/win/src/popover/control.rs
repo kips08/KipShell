@@ -251,13 +251,13 @@ impl Control {
         let big = if temp.is_empty() { cond.clone() } else { temp };
         let small = if big == cond { place } else { cond };
         ui.label(&big, Font::Sized(crate::canvas::Face::Display, true, 180), (left, mid - 21.0, right, mid + 2.0), false, 0.95);
-        ui.label(&small, Font::Sized(crate::canvas::Face::Text, true, 95), (left, mid + 2.0, right, mid + 17.0), false, 0.6);
+        ui.label(&small, Font::Small, (left, mid + 2.0, right, mid + 17.0), false, 0.6);
 
         ui.module(l.display, MODULE_RADIUS, 0.0);
         ui.label("Layar", Font::Text, (l.display.0 + INSET, l.display.1 + 4.0, l.display.2 - INSET, l.display.1 + 26.0), false, 0.95);
         match v.brightness {
             Some(b) => ui.slider(l.display_slider, b as f32 / 100.0, BRIGHTNESS, 0.0),
-            None => ui.label("Kecerahan diatur oleh monitor", Font::Value, l.display_slider, false, 0.6),
+            None => ui.label("Kecerahan diatur oleh monitor", Font::Body, l.display_slider, false, 0.6),
         }
 
         ui.module(l.sound, MODULE_RADIUS, 0.0);
@@ -267,12 +267,12 @@ impl Control {
                 let shown = if muted { 0.0 } else { level };
                 ui.slider(l.sound_slider, shown, &volume_glyph(level, muted).to_string(), self.lit(Spot::Mute, now));
             }
-            None => ui.label("Tidak ada output suara", Font::Value, l.sound_slider, false, 0.6),
+            None => ui.label("Tidak ada output suara", Font::Body, l.sound_slider, false, 0.6),
         }
         let d = l.device_row;
         ui.hover_box(d, self.hovers.lit(Spot::Devices, now));
         let name = v.outputs.iter().find(|o| o.2).map_or("Output suara", |o| o.1.as_str()).to_owned();
-        ui.label(&name, Font::Value, (d.0 + 6.0, d.1, d.2 - 20.0, d.3), true, 0.6);
+        ui.label(&name, Font::Body, (d.0 + 6.0, d.1, d.2 - 20.0, d.3), true, 0.6);
         ui.label(CHEVRON_RIGHT, Font::Sized(crate::canvas::Face::Icons, false, 100), (d.2 - 18.0, d.1, d.2 - 4.0, d.3), true, 0.6);
 
         // The round row.
@@ -280,14 +280,14 @@ impl Control {
             self.round(ui, r, self.lit(Spot::Battery, now));
             let cy = (r.1 + r.3) / 2.0;
             ui.centered(&battery_glyph(percent, charging).to_string(), Font::Icon, (r.0, cy - 20.0, r.2, cy), WHITE, 0.95);
-            ui.centered(&format!("{percent}%"), Font::Value, (r.0, cy + 1.0, r.2, cy + 17.0), WHITE, 0.8);
+            ui.centered(&format!("{percent}%"), Font::Body, (r.0, cy + 1.0, r.2, cy + 17.0), WHITE, 0.8);
         }
         let usage = self.lit(Spot::Usage, now);
         for (caption, value, r) in [("CPU", v.cpu, l.cpu), ("RAM", v.ram, l.ram)] {
             self.round(ui, r, usage);
             let c = ((r.0 + r.2) / 2.0, (r.1 + r.3) / 2.0);
             ui.ring(c, CELL / 2.0 - 7.0, value.unwrap_or(0.0), 3.0);
-            ui.centered(&value.map(percent_text).unwrap_or_else(|| "–".to_owned()), Font::Value, (r.0, c.1 - 11.0, r.2, c.1 + 4.0), WHITE, 0.95);
+            ui.centered(&value.map(percent_text).unwrap_or_else(|| "–".to_owned()), Font::Body, (r.0, c.1 - 11.0, r.2, c.1 + 4.0), WHITE, 0.95);
             ui.centered(caption, Font::Small, (r.0, c.1 + 4.0, r.2, c.1 + 14.0), WHITE, 0.6);
         }
         self.round(ui, l.settings, self.lit(Spot::Settings, now));
@@ -303,7 +303,7 @@ impl Control {
         for (i, r) in rows.iter().enumerate() {
             ui.hover_box(*r, self.hovers.lit(Spot::Output(i), now));
             let (_, name, default) = &v.outputs[i];
-            ui.label(name, Font::Value, (r.0 + 12.0, r.1, r.2 - 34.0, r.3), false, 0.9);
+            ui.label(name, Font::Body, (r.0 + 12.0, r.1, r.2 - 34.0, r.3), false, 0.9);
             if *default {
                 let cr = ui.at((r.2 - 30.0, r.1, r.2 - 10.0, r.3));
                 ui.canvas.text_in(CHECK, Font::Icon, cr, true, ACCENT, ui.alpha);

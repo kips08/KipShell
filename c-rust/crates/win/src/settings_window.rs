@@ -249,7 +249,7 @@ fn render(w: &mut Win, now: Instant) {
     }
     if w.save_failed {
         let r = (form::SIDEBAR + form::PAD, form::HEIGHT - 30.0, form::WIDTH - form::PAD, form::HEIGHT - 10.0);
-        w.canvas.text_in("Pengaturan tidak bisa disimpan; berlaku sampai KipShell ditutup.", Font::Value, px(s, r), false, ERROR, 1.0);
+        w.canvas.text_in("Pengaturan tidak bisa disimpan; berlaku sampai KipShell ditutup.", Font::Body, px(s, r), false, ERROR, 1.0);
     }
     w.canvas.scale_around((0.0, 0.0), 1.0);
     let _ = w.canvas.present(w.hwnd, at.left, at.top, p);
@@ -323,7 +323,7 @@ fn draw_row(w: &mut Win, row: &Row, r: Rect, fade: f32, now: Instant) {
                         w.canvas.rounded(px(s, inner), 5.0 * s, WHITE, a * 0.5 * fade, None);
                     }
                 }
-                w.canvas.centered(text, Font::Value, px(s, *rect), WHITE, 0.95 * fade);
+                w.canvas.centered(text, Font::Body, px(s, *rect), WHITE, 0.95 * fade);
             }
         }
         Row::Heading(text) => {

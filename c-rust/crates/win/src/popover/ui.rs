@@ -96,7 +96,7 @@ impl Ui<'_> {
     pub fn two_lines(&mut self, r: Rect, title: &str, sub: &str) {
         let mid = (r.1 + r.3) / 2.0;
         self.label(title, Font::Text, (r.0, mid - 17.0, r.2, mid), false, 0.95);
-        self.label(sub, Font::Value, (r.0, mid, r.2, mid + 16.0), false, 0.6);
+        self.label(sub, Font::Body, (r.0, mid, r.2, mid + 16.0), false, 0.6);
     }
 
     /// A card with a round toggle on the left; `on` None means unavailable.
@@ -144,7 +144,7 @@ impl Ui<'_> {
     /// A full-width text row with a hover box, for links like "Pengaturan suara…".
     pub fn link(&mut self, r: Rect, text: &str, lit: f32) {
         self.hover_box(r, lit);
-        self.label(text, Font::Value, (r.0 + 10.0, r.1, r.2 - 10.0, r.3), false, 0.8);
+        self.label(text, Font::Body, (r.0 + 10.0, r.1, r.2 - 10.0, r.3), false, 0.8);
     }
 }
 

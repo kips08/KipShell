@@ -199,9 +199,9 @@ impl Todo {
         let text_r = (input.0 + 10.0, input.1, input.2 - 14.0, input.3);
         let caret_lit = caret_on(ui.now.saturating_duration_since(self.typed));
         if self.text.is_empty() {
-            ui.label("Tambah to-do…", Font::Value, text_r, false, 0.55);
+            ui.label("Tambah to-do…", Font::Body, text_r, false, 0.55);
             if caret_lit {
-                ui.label("|", Font::Value, (text_r.0 - 3.0, text_r.1, text_r.2, text_r.3), false, 0.95);
+                ui.label("|", Font::Body, (text_r.0 - 3.0, text_r.1, text_r.2, text_r.3), false, 0.95);
             }
             return;
         }
@@ -219,15 +219,15 @@ impl Todo {
         // The end of what was typed stays in view, the caret after it.
         let room = (text_r.2 - text_r.0) * ui.scale;
         let mut shown = self.text.as_str();
-        while ui.canvas.measure(shown, Font::Value) > room {
+        while ui.canvas.measure(shown, Font::Body) > room {
             let mut it = shown.chars();
             it.next();
             shown = it.as_str();
         }
-        ui.label(shown, Font::Value, text_r, false, 0.95);
-        let caret = (text_r.0 + ui.canvas.measure(shown, Font::Value) / ui.scale).min(text_r.2);
+        ui.label(shown, Font::Body, text_r, false, 0.95);
+        let caret = (text_r.0 + ui.canvas.measure(shown, Font::Body) / ui.scale).min(text_r.2);
         if caret_lit {
-            ui.label("|", Font::Value, (caret, text_r.1, text_r.2 + 12.0, text_r.3), false, 0.95);
+            ui.label("|", Font::Body, (caret, text_r.1, text_r.2 + 12.0, text_r.3), false, 0.95);
         }
     }
 
@@ -246,13 +246,13 @@ impl Todo {
             ui.centered(CHECK, Font::Sized(Face::Icons, false, 100), (cx - RING, cy - RING, cx + RING, cy + RING), WHITE, fill);
         }
         let due = t.due.map(|d| todo::short_due(d, now, offset)).map(|d| if t.repeat == todo::Repeat::None { d } else { format!("{d} {}", todo::REPEAT_MARK) });
-        let due_w = due.as_ref().map_or(0.0, |d| ui.canvas.measure(d, Font::Value) / s + 10.0);
+        let due_w = due.as_ref().map_or(0.0, |d| ui.canvas.measure(d, Font::Body) / s + 10.0);
         let title_a = if fill > 0.0 { 0.5 } else { 0.92 };
-        ui.label(&t.title, Font::Value, (r.0 + CHECK_W, r.1, r.2 - 8.0 - due_w, r.3), false, title_a);
+        ui.label(&t.title, Font::Body, (r.0 + CHECK_W, r.1, r.2 - 8.0 - due_w, r.3), false, title_a);
         if let Some(d) = due {
             let (rgb, a) = if bucket == Bucket::Overdue { (OVERDUE, 1.0) } else { (WHITE, crate::glass::text_alpha(0.6)) };
             let dr = ui.at((r.2 - 8.0 - due_w, r.1, r.2 - 8.0, r.3));
-            ui.canvas.text_in(&d, Font::Value, dr, true, rgb, a * ui.alpha);
+            ui.canvas.text_in(&d, Font::Body, dr, true, rgb, a * ui.alpha);
         }
     }
 }
@@ -280,7 +280,7 @@ impl Page for Todo {
         let clock = (now_secs(), crate::clock::local_offset());
         for (r, item) in &l.items {
             match *item {
-                Item::Header(b) => ui.label(section(b), Font::Value, (r.0 + 6.0, r.1 + 4.0, r.2, r.3), false, 0.65),
+                Item::Header(b) => ui.label(section(b), Font::Body, (r.0 + 6.0, r.1 + 4.0, r.2, r.3), false, 0.65),
                 Item::Row(i) => {
                     if let Some((b, t)) = rows.as_ref().and_then(|rs| rs.get(i)) {
                         self.draw_row(ui, *r, i, *b, t, clock);
@@ -290,14 +290,14 @@ impl Page for Todo {
         }
         if let Some(m) = l.message {
             match (rows.is_some(), v.store_error) {
-                (true, _) => ui.centered("Tidak ada to-do hari ini", Font::Value, m, WHITE, 0.55),
+                (true, _) => ui.centered("Tidak ada to-do hari ini", Font::Body, m, WHITE, 0.55),
                 // Two lines: the full sentence does not fit 320 DIP, and "mencoba lagi" must show.
                 (false, true) => {
                     let mid = (m.1 + m.3) / 2.0;
-                    ui.centered("Data catatan belum bisa dibuka", Font::Value, (m.0, m.1, m.2, mid), WHITE, 0.55);
-                    ui.centered("Mencoba lagi…", Font::Value, (m.0, mid, m.2, m.3), WHITE, 0.4);
+                    ui.centered("Data catatan belum bisa dibuka", Font::Body, (m.0, m.1, m.2, mid), WHITE, 0.55);
+                    ui.centered("Mencoba lagi…", Font::Body, (m.0, mid, m.2, m.3), WHITE, 0.4);
                 }
-                (false, false) => ui.centered("Notes & To-do belum siap", Font::Value, m, WHITE, 0.55),
+                (false, false) => ui.centered("Notes & To-do belum siap", Font::Body, m, WHITE, 0.55),
             }
         }
         ui.link(l.open, "Buka Notes & To-do", self.hovers.lit(Spot::Open, ui.now));

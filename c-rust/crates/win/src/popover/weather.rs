@@ -73,11 +73,11 @@ impl Page for WeatherPage {
         ui.canvas.set_transform(&panel);
         let text_left = head.0 + 60.0;
         ui.label(&title, TEMP, (text_left, head.1, head.2, head.1 + 34.0), false, 1.0);
-        ui.label(&sub, Font::Value, (text_left, head.1 + 34.0, head.2, head.3), false, 0.65);
+        ui.label(&sub, Font::Body, (text_left, head.1 + 34.0, head.2, head.3), false, 0.65);
         if let WeatherState::Ready(w) = &v.weather {
             for ((caption, value), r) in details(w).iter().zip(&rows[1..]) {
-                ui.label(caption, Font::Value, *r, false, 0.6);
-                ui.label(value, Font::Value, *r, true, 0.9);
+                ui.label(caption, Font::Body, *r, false, 0.6);
+                ui.label(value, Font::Body, *r, true, 0.9);
             }
             if let Some(r) = rows.last().filter(|_| rows.len() > 1) {
                 let text = if w.updated.is_empty() { String::new() } else { format!("Diperbarui {}", w.updated) };

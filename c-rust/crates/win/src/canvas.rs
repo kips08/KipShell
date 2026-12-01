@@ -33,10 +33,12 @@ pub enum Font {
     Text,
     /// Segoe Fluent Icons 15 px × scale.
     Icon,
-    /// Segoe UI Variable Text SemiBold 7.5 px: the CPU/RAM caption.
+    /// Segoe UI Variable Text Normal 10 px: captions (the smallest text outside the bar's meters).
     Small,
     /// Segoe UI Variable Text SemiBold 11 px: the CPU/RAM value.
     Value,
+    /// Segoe UI Variable Text Normal 11.5 px: body text in popovers and Settings.
+    Body,
     /// Segoe UI Emoji 13 px, drawn in colour (weather).
     Emoji,
     /// Segoe UI Variable Text Normal 12.5 px: the media title.
@@ -77,6 +79,7 @@ pub struct Canvas {
     icon: Option<IDWriteTextFormat>,
     small: Option<IDWriteTextFormat>,
     value: Option<IDWriteTextFormat>,
+    body: Option<IDWriteTextFormat>,
     emoji: Option<IDWriteTextFormat>,
     title: Option<IDWriteTextFormat>,
     sized: std::collections::HashMap<(Face, bool, u16), IDWriteTextFormat>,
@@ -136,6 +139,7 @@ impl Canvas {
                 icon: None,
                 small: None,
                 value: None,
+                body: None,
                 emoji: None,
                 title: None,
                 sized: std::collections::HashMap::new(),
@@ -171,7 +175,8 @@ impl Canvas {
         if scale != self.scale {
             self.text = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0 * scale)?);
             self.icon = Some(self.format("Segoe Fluent Icons", DWRITE_FONT_WEIGHT_NORMAL, 15.0 * scale)?);
-            self.small = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 7.5 * scale)?);
+            self.small = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL, 10.0 * scale)?);
+            self.body = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL, 11.5 * scale)?);
             self.value = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0 * scale)?);
             self.emoji = Some(self.format("Segoe UI Emoji", DWRITE_FONT_WEIGHT_NORMAL, 13.0 * scale)?);
             self.title = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale)?);
@@ -246,6 +251,7 @@ impl Canvas {
             Font::Icon => self.icon.clone(),
             Font::Small => self.small.clone(),
             Font::Value => self.value.clone(),
+            Font::Body => self.body.clone(),
             Font::Emoji => self.emoji.clone(),
             Font::Title => self.title.clone(),
             Font::Sized(face, semibold, tenths) => {

@@ -239,7 +239,7 @@ impl Page for Wifi {
             }
         }
 
-        ui.label("Jaringan lain", Font::Value, l.caption, false, 0.55);
+        ui.label("Jaringan lain", Font::Body, l.caption, false, 0.55);
         let clip = ui.at(l.list);
         ui.canvas.clip(clip);
         for (i, (r, e)) in l.rows.iter().zip(&list).enumerate() {
@@ -251,14 +251,14 @@ impl Page for Wifi {
                     if uri.is_some() {
                         ui.hover_box(*r, self.hovers.lit(Spot::Row(i), now));
                     }
-                    ui.label(text, Font::Value, (r.0 + 10.0, r.1, r.2 - 10.0, r.3), false, if uri.is_some() { 0.85 } else { 0.55 });
+                    ui.label(text, Font::Body, (r.0 + 10.0, r.1, r.2 - 10.0, r.3), false, if uri.is_some() { 0.85 } else { 0.55 });
                 }
                 Entry::Net(n) => {
                     ui.hover_box(*r, self.hovers.lit(Spot::Row(i), now));
                     ui.label(&wifi_glyph(true, n.signal).to_string(), Font::Icon, (r.0 + 10.0, r.1, r.0 + 30.0, r.3), false, 0.85);
                     let status = connect.as_ref().filter(|(s, _)| *s == n.ssid).and_then(|(_, st)| status_text(*st));
                     let right = if status.is_some() { 120.0 } else { 30.0 };
-                    ui.label(&n.ssid, Font::Value, (r.0 + 38.0, r.1, r.2 - right, r.3), false, 0.9);
+                    ui.label(&n.ssid, Font::Body, (r.0 + 38.0, r.1, r.2 - right, r.3), false, 0.9);
                     match status {
                         Some(t) => ui.label(t, Font::Small, (r.2 - 116.0, r.1, r.2 - 8.0, r.3), true, 0.65),
                         None if n.security != Security::Open => ui.label(LOCK, Font::Icon, (r.2 - 28.0, r.1, r.2 - 8.0, r.3), true, 0.5),
@@ -281,24 +281,24 @@ impl Page for Wifi {
             };
             let text_r = (input.0 + 10.0, input.1, input.2 - 34.0, input.3);
             if shown.is_empty() {
-                ui.label("Password", Font::Value, text_r, false, 0.4);
+                ui.label("Password", Font::Body, text_r, false, 0.4);
             } else {
-                ui.label(shown, Font::Value, text_r, false, 0.95);
+                ui.label(shown, Font::Body, text_r, false, 0.95);
             }
             if caret_on(now.saturating_duration_since(field.typed)) {
-                let caret = (text_r.0 + ui.canvas.measure(shown, Font::Value) / ui.scale).min(text_r.2) - if shown.is_empty() { 3.0 } else { 0.0 };
-                ui.label("|", Font::Value, (caret, text_r.1, text_r.2 + 8.0, text_r.3), false, 0.95);
+                let caret = (text_r.0 + ui.canvas.measure(shown, Font::Body) / ui.scale).min(text_r.2) - if shown.is_empty() { 3.0 } else { 0.0 };
+                ui.label("|", Font::Body, (caret, text_r.1, text_r.2 + 8.0, text_r.3), false, 0.95);
             }
             let eye = (input.2 - 30.0, input.1, input.2, input.3);
             ui.hover_box(eye, self.hovers.lit(Spot::Show, now));
             ui.centered(if field.show { HIDE } else { SHOW }, Font::Icon, eye, WHITE, 0.8);
             ui.hover_box(cancel, self.hovers.lit(Spot::Cancel, now).max(0.4));
-            ui.centered("Batal", Font::Value, cancel, WHITE, 0.9);
+            ui.centered("Batal", Font::Body, cancel, WHITE, 0.9);
             let ok = list.iter().any(|e| matches!(e, Entry::Net(n) if n.ssid == field.ssid && password_ok(n.security, field.text.as_str())));
             let cr = ui.at(connect_r);
             let lit = self.hovers.lit(Spot::Connect, now).min(1.0);
             ui.canvas.rounded(cr, 5.0 * ui.scale, ACCENT, (if ok { 0.85 + 0.15 * lit } else { 0.3 }) * ui.alpha, None);
-            ui.centered("Sambung", Font::Value, connect_r, WHITE, if ok { 1.0 } else { 0.5 });
+            ui.centered("Sambung", Font::Body, connect_r, WHITE, if ok { 1.0 } else { 0.5 });
         }
         ui.canvas.unclip();
         ui.link(l.link, "Pengaturan Wi-Fi…", self.hovers.lit(Spot::Link, now));
