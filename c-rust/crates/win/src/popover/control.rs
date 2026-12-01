@@ -244,9 +244,9 @@ impl Control {
         };
         let (ex, ey) = (r.0 + INSET + 14.0, (r.1 + r.3) / 2.0);
         let center = ui.point(ex, ey);
-        ui.canvas.scale_around(center, 1.6);
+        let panel = ui.canvas.push_scale(center, 1.6);
         ui.centered(icon, Font::Emoji, (ex - 12.0, ey - 12.0, ex + 12.0, ey + 12.0), WHITE, 1.0);
-        ui.canvas.scale_around(center, 1.0);
+        ui.canvas.set_transform(&panel);
         let (left, right, mid) = (r.0 + INSET + 40.0, r.2 - 10.0, (r.1 + r.3) / 2.0);
         let big = if temp.is_empty() { cond.clone() } else { temp };
         let small = if big == cond { place } else { cond };

@@ -68,9 +68,9 @@ impl Page for WeatherPage {
         };
         let (cx, cy) = (head.0 + 24.0, (head.1 + head.3) / 2.0);
         let center = ui.point(cx, cy);
-        ui.canvas.scale_around(center, 2.2);
+        let panel = ui.canvas.push_scale(center, 2.2);
         ui.centered(icon, Font::Emoji, (cx - 12.0, cy - 12.0, cx + 12.0, cy + 12.0), WHITE, 1.0);
-        ui.canvas.scale_around(center, 1.0);
+        ui.canvas.set_transform(&panel);
         let text_left = head.0 + 60.0;
         ui.label(&title, TEMP, (text_left, head.1, head.2, head.1 + 34.0), false, 1.0);
         ui.label(&sub, Font::Value, (text_left, head.1 + 34.0, head.2, head.3), false, 0.65);

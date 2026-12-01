@@ -574,6 +574,28 @@ impl Canvas {
         unsafe { self.target.SetTransform(&m) };
     }
 
+    pub fn transform(&self) -> Matrix3x2 {
+        let mut m = Matrix3x2::default();
+        // SAFETY: reads the transform of our render target into a local.
+        unsafe { self.target.GetTransform(&mut m) };
+        m
+    }
+
+    pub fn set_transform(&mut self, m: &Matrix3x2) {
+        // SAFETY: sets the transform of our render target inside an open BeginDraw.
+        unsafe { self.target.SetTransform(m) };
+    }
+
+    /// Scales what is drawn next by `k` around `center` inside the current transform (an icon in a
+    /// panel that is itself opening); returns the transform to put back with `set_transform`.
+    pub fn push_scale(&mut self, center: (f32, f32), k: f32) -> Matrix3x2 {
+        let o = self.transform();
+        let (tx, ty) = (center.0 * (1.0 - k), center.1 * (1.0 - k));
+        let m = Matrix3x2 { M11: k * o.M11, M12: k * o.M12, M21: k * o.M21, M22: k * o.M22, M31: tx * o.M11 + ty * o.M21 + o.M31, M32: tx * o.M12 + ty * o.M22 + o.M32 };
+        self.set_transform(&m);
+        o
+    }
+
     /// Ends the frame and shows it on `hwnd` at (`x`, `y`) with `opacity` 0..1.
     pub fn present(&mut self, hwnd: HWND, x: i32, y: i32, opacity: f32) -> Result<()> {
         let blend = BLENDFUNCTION {
@@ -636,6 +658,23 @@ mod tests {
         let font = Font::Sized(Face::Text, false, 200);
         let (a, b) = (c.measure("beli ", font), c.measure("beli", font));
         assert!(a > b + 1.0, "{a} {b}");
+    }
+
+    #[test]
+    fn push_scale_keeps_the_panel_transform_and_gives_it_back() {
+        let mut c = Canvas::new().unwrap();
+        c.begin(100, 100, 1.0).unwrap();
+        c.scale_around((50.0, 0.0), 0.9);
+        let panel = c.transform();
+        let old = c.push_scale((20.0, 20.0), 2.0);
+        assert_eq!(old, panel);
+        // The icon's center stays where the panel's transform puts it: (20, 20) -> (23, 18).
+        let m = c.transform();
+        let at: (f32, f32) = (20.0 * m.M11 + 20.0 * m.M21 + m.M31, 20.0 * m.M12 + 20.0 * m.M22 + m.M32);
+        assert!((at.0 - 23.0).abs() < 1e-4 && (at.1 - 18.0).abs() < 1e-4, "{at:?}");
+        assert!((m.M11 - 1.8).abs() < 1e-5);
+        c.set_transform(&old);
+        assert_eq!(c.transform(), panel);
     }
 
     #[test]

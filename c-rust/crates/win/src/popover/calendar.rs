@@ -447,9 +447,9 @@ impl Calendar {
         ui.label(place, CAPTION, (inner.0 + 30.0, inner.1 + 3.0, inner.2, inner.1 + 19.0), false, 0.65);
         let (cx, cy) = (inner.0 + 11.0, inner.1 + 11.0);
         let center = ui.point(cx, cy);
-        ui.canvas.scale_around(center, 1.5);
+        let panel = ui.canvas.push_scale(center, 1.5);
         ui.centered(icon, Font::Emoji, (cx - 11.0, cy - 11.0, cx + 11.0, cy + 11.0), WHITE, 1.0);
-        ui.canvas.scale_around(center, 1.0);
+        ui.canvas.set_transform(&panel);
         ui.label(&big, TEMP, (inner.0, inner.1 + 28.0, inner.2, inner.1 + 58.0), false, 1.0);
         ui.label(&line, CAPTION, (inner.0, inner.3 - 16.0, inner.2, inner.3), false, 0.65);
     }
