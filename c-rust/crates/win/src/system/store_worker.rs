@@ -42,8 +42,9 @@ fn publish(shared: &Shared, store: &Store, board: &mut Arc<Board>) {
 fn remind(board: &Board, reminder: &str, now: i64) {
     let Some(r) = board.reminders.iter().find(|r| r.id == reminder) else { return };
     let Some(t) = board.tasks.iter().find(|t| t.id == r.task) else { return };
-    let due = t.due.map(|d| todo::due_text(d, now, clock::local_offset())).unwrap_or_default();
-    let _ = toast::remind(&t.id, &r.id, &t.title, &due);
+    let Some(due) = t.due else { return };
+    let line = todo::remind_line(due, todo::remind_at(due, r), now, clock::local_offset());
+    let _ = toast::remind(&t.id, &r.id, &t.title, &line);
 }
 
 /// At exit, after the workers were told to stop: waits (at most `limit`) until the store thread

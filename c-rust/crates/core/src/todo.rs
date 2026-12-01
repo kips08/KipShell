@@ -135,6 +135,8 @@ pub const MISSED_WINDOW_SECS: i64 = 86_400;
 pub const MAX_CATCH_UP: usize = 3;
 /// A reminder this late still counts as on time (the store worker wakes at least every 30 s).
 pub const ON_TIME_SECS: i64 = 60;
+/// A reminder shown later than this (the PC was asleep or off) says "Terlewat".
+pub const MISSED_LATE_SECS: i64 = 300;
 pub const POPUP_ROWS: usize = 8;
 /// How far ahead the bar looks for the next deadline.
 pub const NEXT_HORIZON_SECS: i64 = 12 * 3600;
@@ -310,6 +312,12 @@ pub fn due_reminders(b: &Board, now: i64) -> Due {
         }
     }
     due
+}
+
+/// The reminder toast's second line for a task due at `due` whose reminder was set for `at`.
+pub fn remind_line(due: i64, at: i64, now: i64, offset: i64) -> String {
+    let when = due_text(due, now, offset);
+    if now - at > MISSED_LATE_SECS { format!("Terlewat · {when}") } else { format!("Tenggat {when}") }
 }
 
 pub fn next_wake(b: &Board, now: i64) -> Option<i64> {
@@ -743,6 +751,13 @@ mod tests {
     fn purge_after_thirty_days() {
         assert!(expired(NOW - PURGE_SECS, NOW));
         assert!(!expired(NOW - PURGE_SECS + 1, NOW));
+    }
+
+    #[test]
+    fn remind_line_says_missed_when_more_than_five_minutes_late() {
+        assert_eq!(remind_line(NOW + 4 * H, NOW - 60, NOW, WIB), "Tenggat 14.00");
+        assert_eq!(remind_line(NOW + 4 * H, NOW - MISSED_LATE_SECS, NOW, WIB), "Tenggat 14.00");
+        assert_eq!(remind_line(NOW - H, NOW - H - 15 * 60, NOW, WIB), "Terlewat · 09.00");
     }
 
     #[test]

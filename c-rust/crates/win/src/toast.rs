@@ -117,19 +117,19 @@ pub fn show(xml: &str) -> Option<()> {
     notifier.Show(&toast).ok()
 }
 
-/// The reminder toast XML: `title`, "Tenggat <due_text>", buttons "Selesai" and "Tunda 10 menit".
+/// The reminder toast XML: `title`, `line` (`todo::remind_line`), buttons "Selesai" and "Tunda 10 menit".
 /// The reminder scenario keeps it on screen until one is clicked or it is dismissed.
-fn remind_xml(task_id: &str, reminder_id: &str, title: &str, due_text: &str) -> String {
+fn remind_xml(task_id: &str, reminder_id: &str, title: &str, line: &str) -> String {
     let (t, r) = (xml_escape(task_id), xml_escape(reminder_id));
     format!(
-        r#"<toast scenario="reminder" launch="kipshell:open/{t}" activationType="protocol"><visual><binding template="ToastGeneric"><text>{}</text><text>Tenggat {}</text></binding></visual><actions><action content="Selesai" activationType="protocol" arguments="kipshell:done/{t}"/><action content="Tunda 10 menit" activationType="protocol" arguments="kipshell:snooze/{r}"/></actions></toast>"#,
+        r#"<toast scenario="reminder" launch="kipshell:open/{t}" activationType="protocol"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text></binding></visual><actions><action content="Selesai" activationType="protocol" arguments="kipshell:done/{t}"/><action content="Tunda 10 menit" activationType="protocol" arguments="kipshell:snooze/{r}"/></actions></toast>"#,
         xml_escape(title),
-        xml_escape(due_text)
+        xml_escape(line)
     )
 }
 
-pub fn remind(task_id: &str, reminder_id: &str, title: &str, due_text: &str) -> Option<()> {
-    show(&remind_xml(task_id, reminder_id, title, due_text))
+pub fn remind(task_id: &str, reminder_id: &str, title: &str, line: &str) -> Option<()> {
+    show(&remind_xml(task_id, reminder_id, title, line))
 }
 
 /// A plain one-off message (e.g. "Data Notes & To-do dipulihkan").
@@ -154,8 +154,8 @@ mod tests {
     #[test]
     fn remind_xml_escapes_the_title_and_links_back() {
         let id = "{BA82E2DC-F405-47AD-B032-CF0FAA0E3933}";
-        let xml = remind_xml(id, id, "a<b>\"", "14.00");
-        assert!(xml.contains("<text>a&lt;b&gt;&quot;</text>"));
+        let xml = remind_xml(id, id, "a<b>\"", "Terlewat · 14.00");
+        assert!(xml.contains("<text>a&lt;b&gt;&quot;</text><text>Terlewat · 14.00</text>"));
         assert!(xml.contains(&format!(r#"launch="kipshell:open/{id}""#)));
         assert!(xml.contains(r#"scenario="reminder""#), "stays on screen until acted on");
         assert!(xml.contains(&format!(r#"arguments="kipshell:done/{id}""#)));
