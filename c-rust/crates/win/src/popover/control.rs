@@ -476,4 +476,22 @@ impl Page for Control {
     fn busy(&mut self, now: Instant) -> bool {
         self.hovers.busy(now)
     }
+
+    /// The cover bitmap belongs to the canvas dropped once the popover hides.
+    fn closed(&mut self) {
+        self.cover = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_lets_go_of_the_cover_bitmap() {
+        let mut c = Control::new(|_| {});
+        c.cover = Some((Arc::new(Vec::new()), None));
+        c.closed();
+        assert!(c.cover.is_none(), "a hidden popover keeps no bitmap of its dropped canvas");
+    }
 }

@@ -1239,9 +1239,6 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     }
 }
 
-/// Creates the bar, the dock and the tray, and runs the message loop until it closes; returns the exit code.
-/// With `taskbar_file`, the Windows taskbar is hidden (and kept hidden); the caller restores it.
-/// `on_end_session` runs on logoff or shutdown.
 /// Windows' "Animation effects" (SPI_GETCLIENTAREAANIMATION) off: reduced motion everywhere.
 fn read_motion() {
     use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
@@ -1251,6 +1248,9 @@ fn read_motion() {
     island_core::motion::set_reduced(ok.is_ok() && !on.as_bool());
 }
 
+/// Creates the bar, the dock and the tray, and runs the message loop until it closes; returns the exit code.
+/// With `taskbar_file`, the Windows taskbar is hidden (and kept hidden); the caller restores it.
+/// `on_end_session` runs on logoff or shutdown.
 pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static) -> i32 {
     // SAFETY: process DPI setup before any window, then registering a message name.
     let taskbar_created_msg = unsafe {

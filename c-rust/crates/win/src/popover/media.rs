@@ -485,5 +485,20 @@ impl Page for MediaPage {
     fn closed(&mut self) {
         self.drag = None;
         self.hovers.clear();
+        // The cover bitmap belongs to the canvas dropped once the popover hides.
+        self.cover = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_lets_go_of_the_cover_bitmap() {
+        let mut m = MediaPage::new(|_| {}, View::Player, false);
+        m.cover = Some((Arc::new(Vec::new()), None));
+        m.closed();
+        assert!(m.cover.is_none(), "a hidden popover keeps no bitmap of its dropped canvas");
     }
 }
