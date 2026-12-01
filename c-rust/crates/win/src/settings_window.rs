@@ -7,7 +7,7 @@ use crate::canvas::{panel_point, shadow_margin, Canvas, Face, Font};
 use crate::popover::ui::{clipboard_text, Hovers, ACCENT, WHITE};
 use island_core::bar::Rgb;
 use island_core::control_layout::Rect;
-use island_core::motion::{ease_out_cubic, linear, Tween, HOVER_ALPHA, PRESS_ALPHA};
+use island_core::motion::{moving, ease_out_cubic, linear, Tween, HOVER_ALPHA, PRESS_ALPHA};
 use island_core::settings::Settings;
 use island_core::settings_form::{self as form, Hit, Row, Section, Switch};
 use std::cell::RefCell;
@@ -201,7 +201,7 @@ fn render(w: &mut Win, now: Instant) {
         return;
     }
     let p = w.presence.value(now);
-    let k = 0.96 + 0.04 * p;
+    let k = moving(0.96 + 0.04 * p, 1.0);
     // The panel draws from (0, 0) as before, moved inside the shadow margin.
     w.canvas.scale_around_at((width / 2.0, height / 2.0), k, (side, top));
     let shape = (0.0, 0.0, width, height);
@@ -353,6 +353,9 @@ fn draw_row(w: &mut Win, row: &Row, r: Rect, fade: f32, now: Instant) {
             let focused = w.editing.is_some();
             let border = if focused { Some((ACCENT, 1.0 * fade)) } else { Some((WHITE, 0.12 * fade)) };
             w.canvas.rounded(px(s, f), 6.0 * s, WHITE, 0.07 * fade, border);
+            if focused {
+                w.canvas.focus_ring(px(s, f), 6.0 * s, ACCENT, fade);
+            }
             let text_rect = (f.0 + 10.0, f.1, f.2 - 10.0, f.3);
             match &w.editing {
                 Some(typed) => {

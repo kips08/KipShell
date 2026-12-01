@@ -29,6 +29,18 @@ pub const DISAPPEAR: f32 = 0.2;
 /// A text field's caret: lit this long, then dark this long.
 pub const BLINK_MS: u32 = 530;
 
+static REDUCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Windows' "Animation effects" is off: scale and slide motion stops, fades stay.
+pub fn set_reduced(on: bool) {
+    REDUCED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `v` (a scale, distance or duration) with full motion, `still` under reduced motion.
+pub fn moving(v: f32, still: f32) -> f32 {
+    if REDUCED.load(std::sync::atomic::Ordering::Relaxed) { still } else { v }
+}
+
 /// Whether the caret shows `since` the last keystroke (solid right after typing, then blinking).
 pub fn caret_on(since: Duration) -> bool {
     since.as_millis() / u128::from(BLINK_MS) % 2 == 0
@@ -114,6 +126,15 @@ pub fn pop_close(t: f32, from: (f32, f32)) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reduced_motion_keeps_values_still_but_full_motion_passes_them() {
+        set_reduced(true);
+        let still = (moving(0.94, 1.0), moving(10.0, 0.0), moving(TEXT_CHANGE, 0.0));
+        set_reduced(false);
+        assert_eq!(still, (1.0, 0.0, 0.0));
+        assert_eq!(moving(0.94, 1.0), 0.94);
+    }
 
     #[test]
     fn caret_is_solid_after_a_keystroke_then_blinks() {

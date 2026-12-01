@@ -337,7 +337,7 @@ impl Calendar {
         ui.module(month_card(dy), MODULE_RADIUS, 0.0);
         let (y, m) = self.month;
         let t = self.slide.0.value(now);
-        let (dx, fade) = ((1.0 - t) * SLIDE * self.slide.1, 0.35 + 0.65 * t);
+        let (dx, fade) = (island_core::motion::moving((1.0 - t) * SLIDE * self.slide.1, 0.0), 0.35 + 0.65 * t);
         let title = month_title(dy);
         ui.hover_box(title, self.hovers.lit(Spot::Title, now));
         let shifted = |r: Rect| (r.0 + dx, r.1, r.2 + dx, r.3);

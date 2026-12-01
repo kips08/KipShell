@@ -11,7 +11,7 @@ use crate::scene;
 use island_core::bar::Rgb;
 use island_core::dock::{self, bounce, follow, hit, label_box, layout, magnify, metrics, rect_to_window, side_label_box, to_local, to_window, DockMetrics, Edge};
 use island_core::settings::Settings;
-use island_core::motion::{ease_out_cubic, linear, Tween, HOVER_FADE};
+use island_core::motion::{moving, ease_out_cubic, linear, Tween, HOVER_FADE};
 use island_core::dock_model::{items, keep_order, on_click, ClickAction, Item, Pin, Pins, Window};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -251,7 +251,9 @@ fn render(hwnd: HWND, d: &mut Dock) {
         (w.0 * s, w.1 * s, w.2 * s, w.3 * s)
     };
     // Slide: fully shown sits on the edge; hidden is one window-depth past it.
-    let (_, (x, y)) = placement(d, d.shown);
+    // Reduced motion: the dock fades in place instead of sliding.
+    let reduced = moving(0.0, 1.0) > 0.0;
+    let (_, (x, y)) = placement(d, if reduced { 1.0 } else { d.shown });
     if crate::glass::enabled() {
         crate::glass::panel(&mut d.canvas, px(f.shelf), d.m.radius * s, SHELF, (x, y));
     } else {
@@ -263,7 +265,7 @@ fn render(hwnd: HWND, d: &mut Dock) {
     let icon_px = (icon_dip * d.max_scale * s).round() as u32;
     for (i, item) in d.items.iter().enumerate() {
         let size = icon_dip * d.scales[i];
-        let lift = d.bounces.get(&item.app_id).and_then(|b| bounce((now - b.start).as_secs_f32(), b.groups)).unwrap_or(0.0);
+        let lift = d.bounces.get(&item.app_id).and_then(|b| bounce((now - b.start).as_secs_f32(), b.groups)).map_or(0.0, |l| moving(l, 0.0));
         let bottom = f.icon_bottom - lift * icon_dip * BOUNCE_ROOM;
         let rect = (f.centers[i] - size / 2.0, bottom - size, f.centers[i] + size / 2.0, bottom);
         if item.app_id == START_ID {
@@ -308,7 +310,7 @@ fn render(hwnd: HWND, d: &mut Dock) {
         d.canvas.rounded(r, 6.0 * s, SHELF, 0.85 * alpha, Some((Rgb(255, 255, 255), BORDER_ALPHA * alpha)));
         d.canvas.centered(&name, Font::Text, r, Rgb(255, 255, 255), 0.95 * alpha);
     }
-    if d.canvas.present(hwnd, x, y, 1.0).is_err() {
+    if d.canvas.present(hwnd, x, y, if reduced { d.shown } else { 1.0 }).is_err() {
         // A lost render target invalidates every bitmap made from it.
         d.icons.clear();
     }

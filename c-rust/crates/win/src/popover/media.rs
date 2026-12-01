@@ -239,7 +239,7 @@ impl MediaPage {
                 Some(i) => follow(self.lines[i].0, self.lines[i].1, LIST, self.total),
                 None => clamp_scroll(self.scroll.target(), LIST, self.total),
             };
-            self.scroll.to(target, TEXT_CHANGE, ease_out_cubic, now);
+            self.scroll.to(target, island_core::motion::moving(TEXT_CHANGE, 0.0), ease_out_cubic, now);
         }
         if std::mem::take(&mut self.snap_scroll) {
             self.scroll = Tween::rest(self.scroll.target());
@@ -449,7 +449,7 @@ impl Page for MediaPage {
             return false;
         }
         let target = clamp_scroll(self.scroll.target() - notches * WHEEL_STEP, LIST, self.total);
-        self.scroll.to(target, TEXT_CHANGE, ease_out_cubic, now);
+        self.scroll.to(target, island_core::motion::moving(TEXT_CHANGE, 0.0), ease_out_cubic, now);
         self.manual_until = Some(now + MANUAL);
         self.hovers.set(None, now);
         true

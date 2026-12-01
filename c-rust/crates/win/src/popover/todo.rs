@@ -196,6 +196,7 @@ impl Todo {
     fn draw_input(&self, ui: &mut Ui, input: Rect) {
         let ir = ui.at(input);
         ui.canvas.rounded(ir, 6.0 * ui.scale, WHITE, 0.1 * ui.alpha, Some((ACCENT, 0.8 * ui.alpha)));
+        ui.canvas.focus_ring(ir, 6.0 * ui.scale, ACCENT, ui.alpha);
         let text_r = (input.0 + 10.0, input.1, input.2 - 14.0, input.3);
         let caret_lit = caret_on(ui.now.saturating_duration_since(self.typed));
         if self.text.is_empty() {

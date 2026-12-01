@@ -38,7 +38,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, SetProcessDpiAwarenessContext,
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
     IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW, SetTimer, TranslateMessage, MSG,
-    ASFW_ANY, SMTO_ABORTIFHUNG, WM_COPYDATA, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC,
+    ASFW_ANY, SMTO_ABORTIFHUNG, WM_COPYDATA, WM_POWERBROADCAST, WM_SETTINGCHANGE, PBT_APMRESUMEAUTOMATIC,
     MSGFLT_ALLOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_HOTKEY, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, MA_NOACTIVATE,
@@ -518,9 +518,9 @@ fn media_item(bar: &mut Bar, m: &Media, right: f32, fg: Rgb) -> f32 {
     let tx = cx + cover + gap;
     bar.canvas.clip((tx, 0.0, tx + w, h));
     if let Some((o, ow)) = &old {
-        bar.canvas.text_at(o, Font::Title, tx, -RISE * s * p, *ow, fg, 0.92 * (1.0 - p));
+        bar.canvas.text_at(o, Font::Title, tx, -island_core::motion::moving(RISE, 0.0) * s * p, *ow, fg, 0.92 * (1.0 - p));
     }
-    bar.canvas.text_at(&text, Font::Title, tx, RISE * s * (1.0 - p), tw, fg, 0.92 * p);
+    bar.canvas.text_at(&text, Font::Title, tx, island_core::motion::moving(RISE, 0.0) * s * (1.0 - p), tw, fg, 0.92 * p);
     bar.canvas.unclip();
     end_item(bar, r, Hit::Media);
     r.0 - ITEM_GAP * s
@@ -544,11 +544,11 @@ fn lyric_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
     let (x0, x1) = (r.0 + pad, r.1 - pad);
     bar.canvas.clip((x0, 0.0, x1, h));
     if let Some(o) = &old {
-        let dy = -RISE * s * t;
+        let dy = -island_core::motion::moving(RISE, 0.0) * s * t;
         bar.canvas.centered(o, Font::Text, (x0, dy, x1, h + dy), fg, 0.95 * (1.0 - t));
     }
     if let Some(n) = &new {
-        let dy = RISE * s * (1.0 - t);
+        let dy = island_core::motion::moving(RISE, 0.0) * s * (1.0 - t);
         bar.canvas.centered(n, Font::Text, (x0, dy, x1, h + dy), fg, 0.95 * t);
     }
     bar.canvas.unclip();
@@ -1202,6 +1202,11 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             search_window::toggle(snap);
             LRESULT(0)
         }
+        WM_SETTINGCHANGE => {
+            read_motion();
+            // SAFETY: default handling for the broadcast.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_POWERBROADCAST if wparam.0 == PBT_APMRESUMEAUTOMATIC as usize => {
             send_command(system::Command::Resumed);
             LRESULT(1)
@@ -1231,6 +1236,15 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 /// Creates the bar, the dock and the tray, and runs the message loop until it closes; returns the exit code.
 /// With `taskbar_file`, the Windows taskbar is hidden (and kept hidden); the caller restores it.
 /// `on_end_session` runs on logoff or shutdown.
+/// Windows' "Animation effects" (SPI_GETCLIENTAREAANIMATION) off: reduced motion everywhere.
+fn read_motion() {
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    let mut on = windows::Win32::Foundation::BOOL(1);
+    // SAFETY: reads one BOOL into a local.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    island_core::motion::set_reduced(ok.is_ok() && !on.as_bool());
+}
+
 pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static) -> i32 {
     // SAFETY: process DPI setup before any window, then registering a message name.
     let taskbar_created_msg = unsafe {
@@ -1299,6 +1313,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     crate::glass::set_enabled(settings.glass);
     popover::set_lyrics_enabled(settings.lyrics);
     crate::store::set_prefs(&settings);
+    read_motion();
     // Unit tests skip the workers (no network, no radio prompts) and leave the shortcut and registry alone.
     if !cfg!(test) {
         toast::install();

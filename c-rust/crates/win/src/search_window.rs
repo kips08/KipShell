@@ -7,7 +7,7 @@ use crate::popover::ui::{clipboard_text, Ui, ACCENT, WHITE};
 use crate::system::{Command, Snapshot};
 use island_core::bar::Rgb;
 use island_core::control_layout::Rect;
-use island_core::motion::{pop_open, OPEN_SCALE};
+use island_core::motion::{moving, pop_open, OPEN_SCALE};
 use island_core::search::{self, Hit, Kind};
 use island_core::todo::{self, Edit, Quick};
 use std::cell::RefCell;
@@ -223,6 +223,7 @@ fn render(s: &mut Search) {
     }
     let at = ((r.0 - side) as i32, (r.1 - top) as i32);
     let (u, scale) = pop_open((now - s.opened).as_secs_f32());
+    let scale = moving(scale, 1.0);
     s.canvas.scale_around((side + w / 2.0, top + h / 2.0), scale);
     let shape = (side, top, side + w, top + h);
     s.canvas.shadow(shape, RADIUS * sc, 1.0);

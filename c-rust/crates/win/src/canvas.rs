@@ -417,6 +417,22 @@ impl Canvas {
         }
     }
 
+    /// The keyboard focus ring of a field that takes keys: a soft `rgb` halo just outside `rect` (px).
+    pub fn focus_ring(&mut self, rect: (f32, f32, f32, f32), radius: f32, rgb: Rgb, alpha: f32) {
+        let half = 1.5 * self.scale;
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: rect.0 - half, top: rect.1 - half, right: rect.2 + half, bottom: rect.3 + half },
+            radiusX: radius + half,
+            radiusY: radius + half,
+        };
+        // SAFETY: draws inside an open BeginDraw; the brush lives for the call.
+        unsafe {
+            if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, 0.45 * alpha), None) {
+                self.target.DrawRoundedRectangle(&rr, &brush, 2.0 * half, None);
+            }
+        }
+    }
+
     /// A soft drop shadow under a panel at `rect` (px), without a blur bitmap: eight wider,
     /// lower, fainter rounded rects that add up to ~0.3 black at the edge and fade out by ~28 DIP.
     pub fn shadow(&mut self, rect: (f32, f32, f32, f32), radius: f32, alpha: f32) {

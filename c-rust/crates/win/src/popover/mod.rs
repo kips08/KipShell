@@ -21,7 +21,7 @@ use crate::power;
 use crate::system::{Command, Snapshot};
 use island_core::bar::Rgb;
 use island_core::control_layout::{lerp_rect, panel_left, Rect};
-use island_core::motion::{crossfade, open_time_for, ease_out_cubic, pop_close, pop_open, Tween, CLOSE, CROSSFADE, SWITCH};
+use island_core::motion::{moving, crossfade, open_time_for, ease_out_cubic, pop_close, pop_open, Tween, CLOSE, CROSSFADE, SWITCH};
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 use ui::Ui;
@@ -214,7 +214,7 @@ fn presence(p: &Pop, now: Instant) -> (f32, f32) {
 }
 
 fn render(p: &mut Pop, now: Instant) {
-    follow_target(p, now, true);
+    follow_target(p, now, moving(1.0, 0.0) > 0.0);
     let r = rect_now(p, now);
     let (w, h) = ((r.2 - r.0).max(1.0), (r.3 - r.1).max(1.0));
     let s = p.scale;
@@ -225,7 +225,7 @@ fn render(p: &mut Pop, now: Instant) {
     }
     let at = ((r.0 - side) as i32, (r.1 - top) as i32);
     let (opacity, k) = presence(p, now);
-    p.canvas.scale_around((side + w / 2.0, top), k);
+    p.canvas.scale_around((side + w / 2.0, top), moving(k, 1.0));
     let shape = (side, top, side + w, top + h);
     let radius = p.page.radius() * s;
     // Fades and scales with the panel (the window's opacity and this transform).

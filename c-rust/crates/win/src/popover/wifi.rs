@@ -271,6 +271,7 @@ impl Page for Wifi {
             let (input, cancel, connect_r) = field_parts(f);
             let ir = ui.at(input);
             ui.canvas.rounded(ir, 6.0 * ui.scale, WHITE, 0.1 * ui.alpha, Some((ACCENT, 0.8 * ui.alpha)));
+            ui.canvas.focus_ring(ir, 6.0 * ui.scale, ACCENT, ui.alpha);
             // Shown, the password is drawn straight from the Secret (no copy); hidden, as dots.
             let dots;
             let shown = if field.show {
