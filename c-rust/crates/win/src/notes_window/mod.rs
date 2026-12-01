@@ -632,7 +632,7 @@ fn create() -> windows::core::Result<HWND> {
     let c = Ctl {
         search: controls::edit(hwnd, SEARCH, false, 200, "Cari"),
         title: controls::edit(hwnd, TITLE, false, TITLE_MAX, "Judul"),
-        body: controls::edit(hwnd, BODY, true, 1_048_576, "Tulis di sini…"),
+        body: controls::edit(hwnd, BODY, true, todo::BODY_MAX, "Tulis di sini…"),
         date: controls::picker(hwnd, DATE, false),
         time: controls::picker(hwnd, TIME, true),
         sub: controls::edit(hwnd, SUB, false, TITLE_MAX, "Tambah subtask…"),

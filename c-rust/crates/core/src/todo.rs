@@ -139,6 +139,8 @@ pub const POPUP_ROWS: usize = 8;
 /// How far ahead the bar looks for the next deadline.
 pub const NEXT_HORIZON_SECS: i64 = 12 * 3600;
 pub const TITLE_MAX: usize = 300;
+/// Note body / task description limit in UTF-16 units: what the editor control counts.
+pub const BODY_MAX: usize = 1 << 20;
 
 fn local_day(t: i64, offset: i64) -> i64 {
     (t + offset).div_euclid(86_400)

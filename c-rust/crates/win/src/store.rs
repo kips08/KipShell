@@ -1,7 +1,7 @@
 //! The notes and to-do database: `data.db` (SQLite, WAL) in the data dir, the `Edit` rules, hourly and
 //! daily backups, and recovery from a corrupt file. One thread owns a `Store`; nothing here logs text.
 
-use island_core::todo::{self, Board, Edit, Group, Kind, Note, Priority, Reminder, Task, DEFAULT_OFFSETS, PURGE_SECS, TITLE_MAX};
+use island_core::todo::{self, Board, Edit, Group, Kind, Note, Priority, Reminder, Task, BODY_MAX, DEFAULT_OFFSETS, PURGE_SECS, TITLE_MAX};
 use island_core::tray_pins::guid_string;
 use rusqlite::types::Value;
 use rusqlite::{params, Connection, DatabaseName, OptionalExtension, Params, Row, Transaction};
@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 /// The builtin groups, the same in every database so rows copied during recovery line up.
 pub const TUGAS: &str = "{00000000-0000-0000-0000-000000000001}";
 pub const CATATAN: &str = "{00000000-0000-0000-0000-000000000002}";
-const BODY_MAX: usize = 1 << 20;
 const KEEP_HOURLY: usize = 24;
 const KEEP_DAILY: usize = 7;
 
@@ -57,7 +56,8 @@ impl Store {
     pub fn open(dir: &Path, now: i64) -> rusqlite::Result<(Store, Opened)> {
         let _ = std::fs::create_dir_all(dir);
         let path = dir.join("data.db");
-        let had = path.exists();
+        // A 0-byte file opens as an empty database; treat it as missing so the backup comes back.
+        let had = path.metadata().is_ok_and(|m| m.len() > 0);
         let mut opened = Opened::Existing;
         let store = match Store::connect(dir, &path) {
             Ok(s) if had => s,
@@ -265,6 +265,7 @@ impl Store {
                 let sql = "DELETE FROM tasks WHERE id = ?1 AND trim(title) = '' AND trim(COALESCE(description, '')) = '' AND due_at IS NULL
                            AND NOT EXISTS (SELECT 1 FROM tasks s WHERE s.parent_task_id = ?1)";
                 tx.execute(sql, [id])?;
+                tx.execute("DELETE FROM reminders WHERE task_id = ?1 AND NOT EXISTS (SELECT 1 FROM tasks WHERE id = ?1)", [id])?;
                 tx.execute("UPDATE notes SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL", params![id, now])?;
                 let sql = "UPDATE tasks SET deleted_at = ?2, updated_at = ?2 WHERE (id = ?1 OR parent_task_id = ?1) AND deleted_at IS NULL";
                 tx.execute(sql, params![id, now])?;
@@ -380,12 +381,16 @@ fn title(s: &str) -> String {
     s.chars().take(TITLE_MAX).collect()
 }
 
+/// The first `BODY_MAX` UTF-16 units, the same measure the body editor limits by.
 fn body(s: &str) -> &str {
-    let mut end = s.len().min(BODY_MAX);
-    while !s.is_char_boundary(end) {
-        end -= 1;
+    let mut units = 0;
+    for (i, c) in s.char_indices() {
+        units += c.len_utf16();
+        if units > BODY_MAX {
+            return &s[..i];
+        }
     }
-    &s[..end]
+    s
 }
 
 /// Backup files, newest first.
@@ -538,6 +543,54 @@ mod tests {
         let e = Edit::UpdateTask { id: id(2), title: "t2".into(), description: String::new(), due: Some(NOW + 60), priority: Default::default(), group: t };
         s.apply(&e, NOW).unwrap();
         assert_eq!(s.load().unwrap().reminders.iter().filter(|r| r.task == id(2)).count(), 2);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn hard_deleting_a_blank_task_takes_its_reminders() {
+        let d = dir("blankrem");
+        let (mut s, _) = Store::open(&d, NOW).unwrap();
+        let t = tugas(&s);
+        let e = Edit::AddTask { id: id(1), group: t, parent: None, title: String::new(), due: None };
+        s.apply(&e, NOW).unwrap();
+        s.apply(&Edit::SetReminders { task: id(1), offsets: vec![15] }, NOW).unwrap();
+        s.apply(&Edit::Delete { id: id(1) }, NOW).unwrap();
+        let b = s.load().unwrap();
+        assert!(b.tasks.is_empty());
+        assert!(b.reminders.is_empty());
+        drop(s);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn body_keeps_everything_the_editor_allows() {
+        // The body editor takes BODY_MAX UTF-16 units; a non-Latin body that fills it must not be cut.
+        let full = "\u{8a9e}".repeat(BODY_MAX);
+        assert_eq!(body(&full).len(), full.len());
+        let over = "\u{8a9e}".repeat(BODY_MAX + 5);
+        assert_eq!(body(&over).chars().count(), BODY_MAX);
+        // An emoji is two units: one that would straddle the limit is dropped whole.
+        let emoji = format!("{}\u{1F600}", "a".repeat(BODY_MAX - 1));
+        assert_eq!(body(&emoji), "a".repeat(BODY_MAX - 1));
+    }
+
+    #[test]
+    fn empty_data_db_is_recovered_from_backup() {
+        let d = dir("zerobyte");
+        {
+            let (mut s, _) = Store::open(&d, NOW).unwrap();
+            let g = catatan(&s);
+            s.apply(&Edit::AddNote { id: id(1), group: g, title: "Penting".into(), body: "isi".into() }, NOW).unwrap();
+            s.backup(NOW, true);
+        }
+        for f in ["data.db-wal", "data.db-shm"] {
+            let _ = std::fs::remove_file(d.join(f));
+        }
+        std::fs::write(d.join("data.db"), b"").unwrap();
+        let (s, opened) = Store::open(&d, NOW + 60).unwrap();
+        assert!(matches!(opened, Opened::Recovered));
+        assert_eq!(s.load().unwrap().notes.len(), 1);
         drop(s);
         let _ = std::fs::remove_dir_all(&d);
     }
