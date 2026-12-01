@@ -37,7 +37,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, SetProcessDpiAwarenessContext,
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
     IsWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageTimeoutW, SetTimer, TranslateMessage, MSG,
-    ASFW_ANY, SMTO_ABORTIFHUNG, WM_COPYDATA,
+    ASFW_ANY, SMTO_ABORTIFHUNG, WM_COPYDATA, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC,
     MSGFLT_ALLOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_HOTKEY, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, MA_NOACTIVATE,
@@ -1196,6 +1196,10 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let snap = with_bar(|bar| bar.snap.clone()).unwrap_or_default();
             search_window::toggle(snap);
             LRESULT(0)
+        }
+        WM_POWERBROADCAST if wparam.0 == PBT_APMRESUMEAUTOMATIC as usize => {
+            send_command(system::Command::Resumed);
+            LRESULT(1)
         }
         WM_COPYDATA => {
             follow_link(lparam);

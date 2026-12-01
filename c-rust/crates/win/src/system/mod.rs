@@ -125,6 +125,8 @@ pub enum Command {
     SetDnd(bool),
     /// A change to notes and to-dos, for the store thread.
     Todo(island_core::todo::Edit),
+    /// The PC woke from sleep: read Wi-Fi, radios and notifications now, weather shortly.
+    Resumed,
 }
 
 pub struct Config {
@@ -137,6 +139,7 @@ pub struct System {
     fast: Sender<Command>,
     slow: Sender<Command>,
     store: Sender<island_core::todo::Edit>,
+    weather: Sender<()>,
     state: Arc<Mutex<Snapshot>>,
     stop: Arc<AtomicBool>,
     media: Arc<MediaSlot>,
@@ -390,6 +393,7 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
                     radios::set(radios::Kind::Bluetooth, on);
                     next_radios = Instant::now();
                 }
+                Command::Resumed => (next_wifi, next_radios, next_notices) = (Instant::now(), Instant::now(), Instant::now()),
                 Command::PanelOpen(open) => {
                     panel_open = open;
                     if open {
@@ -491,7 +495,10 @@ fn connect_in_background(shared: &Shared, attempts: &Arc<AtomicU64>, net: Networ
     });
 }
 
-fn weather_loop(shared: &Shared, city: Option<&str>) {
+/// After a wake-up the network needs a moment before the weather is fetched.
+const RESUME_WEATHER_SECS: u32 = 15;
+
+fn weather_loop(shared: &Shared, city: Option<&str>, resumed: &Receiver<()>) {
     let mut place = None;
     while !shared.stopped() {
         if place.is_none() {
@@ -521,12 +528,17 @@ fn weather_loop(shared: &Shared, city: Option<&str>) {
             },
             None => 5 * 60,
         };
-        // Sleeps in short slices so stop is noticed.
-        for _ in 0..next {
+        // Waits in short slices so stop is noticed; a wake-up cuts the wait short.
+        let mut left: u32 = next;
+        while left > 0 {
             if shared.stopped() {
                 return;
             }
-            std::thread::sleep(Duration::from_secs(1));
+            match resumed.recv_timeout(Duration::from_secs(1)) {
+                Ok(()) => left = left.min(RESUME_WEATHER_SECS),
+                Err(RecvTimeoutError::Timeout) => left -= 1,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
         }
     }
 }
@@ -549,9 +561,10 @@ impl System {
         let (store, store_rx) = channel();
         let dir = island_core::paths::data_dir();
         spawn("system-store", shared.clone(), move |s| store_worker::run(s, &store_rx, &dir));
+        let (weather, weather_rx) = channel();
         if config.weather {
             let city = config.city.clone();
-            spawn("system-weather", shared.clone(), move |s| weather_loop(s, city.as_deref()));
+            spawn("system-weather", shared.clone(), move |s| weather_loop(s, city.as_deref(), &weather_rx));
         }
         // Without lyrics the receiver is dropped and the media worker's asks go nowhere.
         let (lyrics, lyrics_rx) = channel();
@@ -560,7 +573,7 @@ impl System {
         }
         start_media(&shared, lyrics.clone());
         spawn("system-media-watch", shared, move |s| media_watchdog(s, &lyrics));
-        System { fast, slow, store, state, stop, media }
+        System { fast, slow, store, weather, state, stop, media }
     }
 
     pub fn send(&self, cmd: Command) {
@@ -573,6 +586,9 @@ impl System {
                 let _ = tx.send(media::Msg::Command(cmd));
             }
             return;
+        }
+        if matches!(cmd, Command::Resumed) {
+            let _ = self.weather.send(());
         }
         let fast = matches!(cmd, Command::SetVolume(_) | Command::ToggleMute | Command::SetOutput(_));
         if matches!(cmd, Command::PanelOpen(_)) {
@@ -601,7 +617,7 @@ impl System {
         let shared = Shared { state: state.clone(), stop: stop.clone(), notify: 0, msg: 0, media: media.clone(), epoch: Instant::now() };
         let (store, store_rx) = channel();
         spawn("system-store", shared, move |s| store_worker::run(s, &store_rx, &dir));
-        System { fast: channel().0, slow: channel().0, store, state, stop, media }
+        System { fast: channel().0, slow: channel().0, store, weather: channel().0, state, stop, media }
     }
 }
 
