@@ -63,7 +63,7 @@ impl Settings {
     pub fn load(path: &Path) -> Settings {
         use serde_json::{Map, Value};
         let Ok(Value::Object(mut map)) = serde_json::to_value(Settings::default()) else { return Settings::default() };
-        let file = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Map<String, Value>>(&t).ok()).unwrap_or_default();
+        let file: Map<String, Value> = read_map(path);
         for (key, value) in file {
             if map.contains_key(&key) {
                 let mut trial = map.clone();
@@ -100,8 +100,15 @@ impl Settings {
     }
 }
 
+/// The file's keys; an unparseable file is copied to `settings.json.bad` first, since the next save replaces it.
 fn read_map(path: &Path) -> serde_json::Map<String, serde_json::Value> {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    let Ok(bytes) = std::fs::read(path) else { return Default::default() };
+    serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        if !bytes.trim_ascii().is_empty() {
+            let _ = std::fs::write(path.with_extension("json.bad"), &bytes);
+        }
+        Default::default()
+    })
 }
 
 /// Changes the file's map through a temp file and a rename, so a crash mid-write never leaves a half file.
@@ -139,6 +146,23 @@ mod tests {
             std::fs::write(&p, b).unwrap();
         }
         p
+    }
+
+    #[test]
+    fn unparseable_file_is_kept_as_bad_before_defaults() {
+        let p = tmp("corrupt", Some("{\"bar.weather\": false, oops"));
+        let bad = p.with_extension("json.bad");
+        let _ = std::fs::remove_file(&bad);
+        assert!(Settings::load(&p).weather);
+        assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{\"bar.weather\": false, oops");
+        // A save after that writes defaults to settings.json; the copy stays.
+        Settings::default().save(&p).unwrap();
+        assert!(bad.exists());
+        let _ = std::fs::remove_file(&bad);
+        // Missing or empty files are not worth a copy.
+        let e = tmp("empty", Some(""));
+        Settings::load(&e);
+        assert!(!e.with_extension("json.bad").exists());
     }
 
     #[test]
