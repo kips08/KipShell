@@ -102,6 +102,8 @@ const STATUS_GAP: f32 = 5.0;
 const CONTROL_GLYPH: &str = "\u{E9E9}";
 /// CheckboxComposite.
 const TODO_GLYPH: &str = "\u{E73A}";
+/// Fokus running (Segoe Fluent Icons stopwatch).
+pub(crate) const FOCUS_GLYPH: &str = "\u{E916}";
 /// Segoe Fluent Icons chevron-down: opens the grid of every tray icon.
 const CHEVRON_GLYPH: &str = "\u{E70D}";
 // The media item, from the mod's media group: 15 px cover with radius 4, title 60..150 px
@@ -370,7 +372,16 @@ fn draw_item(bar: &mut Bar, id: ItemId, right: f32, fg: Rgb) -> f32 {
             let t = bar.clock.clone();
             glyph_item(bar, Hit::Clock, &[(t, Font::Text)], right, fg)
         }
-        ItemId::ControlCenter => glyph_item(bar, Hit::ControlCenter, &[(CONTROL_GLYPH.to_string(), Font::Icon)], right, fg),
+        ItemId::ControlCenter => {
+            // A running Fokus shows its countdown in the Control Center item, where it is started.
+            let mut parts = Vec::new();
+            if let Some((_, left)) = crate::focus::state() {
+                parts.push((FOCUS_GLYPH.to_string(), Font::Icon));
+                parts.push((island_core::focus::countdown(left), Font::Text));
+            }
+            parts.push((CONTROL_GLYPH.to_string(), Font::Icon));
+            glyph_item(bar, Hit::ControlCenter, &parts, right, fg)
+        }
         ItemId::Next => next_item(bar, right),
         ItemId::Todo => {
             let next = glyph_item(bar, Hit::Todo, &[(TODO_GLYPH.to_string(), Font::Icon)], right, fg);
@@ -954,7 +965,9 @@ fn tick_clock(hwnd: HWND) {
     let label_changed = refresh_label();
     // Redrawing recomputes the next deadline; only do it when its text or colour moved on.
     let next_changed = with_bar(|bar| bar.order.contains(&ItemId::Next) && next_up(&bar.snap, text_color(bar.fill)) != bar.next).unwrap_or(false);
-    if clock_changed || label_changed || next_changed {
+    let dnd = with_bar(|bar| bar.snap.dnd).flatten();
+    let focus = crate::focus::tick(dnd, send_command);
+    if clock_changed || label_changed || next_changed || focus {
         redraw(hwnd);
     }
     // SAFETY: re-arms our own clock timer to fire just after the next whole second.
@@ -1488,6 +1501,10 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
         }
         if let Some(now) = island_core::search::hotkey_noticed(chosen, noticed.as_deref()) {
             let _ = island_core::settings::write_key(&settings_path, NOTICED, &now);
+        }
+        // KipShell quit while Fokus held Do Not Disturb on for the owner: give it back.
+        if island_core::settings::read_key::<bool>(&settings_path, island_core::focus::DND_OWED) == Some(true) {
+            send_command(system::Command::FocusPhase { dnd: Some(false), toast: None });
         }
     }
     let _ = scene::watch_foreground(hwnd, MSG_FOREGROUND);

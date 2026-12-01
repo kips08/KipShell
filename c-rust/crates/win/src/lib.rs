@@ -24,6 +24,7 @@ pub mod toast;
 pub mod store;
 pub mod notes_window;
 pub mod search_window;
+pub mod focus;
 
 #[cfg(test)]
 mod sqlite_check {

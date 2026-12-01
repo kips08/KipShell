@@ -124,6 +124,8 @@ pub enum Command {
     NoticeDismiss(u32),
     NoticeClear,
     SetDnd(bool),
+    /// Fokus changed phase or stopped: the Do Not Disturb to set and the toast to show.
+    FocusPhase { dnd: Option<bool>, toast: Option<(&'static str, &'static str)> },
     /// A change to notes and to-dos, for the store thread.
     Todo(island_core::todo::Edit),
     /// The PC woke from sleep: read Wi-Fi, radios and notifications now, weather shortly.
@@ -411,6 +413,25 @@ fn slow_loop(shared: &Shared, rx: &Receiver<Command>) {
                 Command::SetDnd(on) => {
                     if dnd::set(on).is_some() {
                         shared.update(|s| s.dnd = Some(on));
+                    }
+                }
+                Command::FocusPhase { dnd: want, toast } => {
+                    // Off before the toast and on after it, so Do Not Disturb never holds it back.
+                    let set = |on: bool| {
+                        if dnd::set(on).is_some() {
+                            shared.update(|s| s.dnd = Some(on));
+                            let path = island_core::settings::Settings::file(&island_core::paths::data_dir());
+                            let _ = island_core::settings::write_key(&path, island_core::focus::DND_OWED, &on);
+                        }
+                    };
+                    if want == Some(false) {
+                        set(false);
+                    }
+                    if let Some((title, body)) = toast {
+                        let _ = crate::toast::notice(title, body);
+                    }
+                    if want == Some(true) {
+                        set(true);
                     }
                 }
                 Command::NoticeClear => {

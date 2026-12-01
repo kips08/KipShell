@@ -152,6 +152,10 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("todo-error") {
         (snap.board, snap.store_error) = (None, true);
     }
+    // PREVIEW_FOCUS: a Fokus session running (its Control Center module and countdown).
+    if std::env::var("PREVIEW_FOCUS").is_ok() {
+        island_win::focus::toggle(None, ignore);
+    }
     let search = std::env::args().nth(1).as_deref() == Some("search");
     if search {
         // SAFETY: COM on this thread for the app icons, as the bar thread has it.

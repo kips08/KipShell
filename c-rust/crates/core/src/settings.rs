@@ -54,6 +54,9 @@ pub struct Settings {
     /// Reminder toasts play Windows' notification sound.
     #[serde(rename = "todo.sound")]
     pub todo_sound: bool,
+    /// Do Not Disturb during Fokus work phases (the owner's own setting comes back after).
+    #[serde(rename = "focus.dnd")]
+    pub focus_dnd: bool,
 }
 
 pub const DOCK_ICON: (f32, f32) = (24.0, 72.0);
@@ -62,7 +65,7 @@ pub const DOCK_MAGNIFY: (f32, f32) = (1.0, 2.5);
 impl Default for Settings {
     fn default() -> Settings {
         Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, items_version: 0, glass: false, dock_edge: crate::dock::Edge::Bottom, dock_icon: 32.0, dock_magnify: 1.7,
-            todo_reminders: crate::todo::DEFAULT_OFFSETS.to_vec(), todo_due_time: crate::todo::DEFAULT_DUE_MIN, todo_show_done: false, todo_sound: true }
+            todo_reminders: crate::todo::DEFAULT_OFFSETS.to_vec(), todo_due_time: crate::todo::DEFAULT_DUE_MIN, todo_show_done: false, todo_sound: true, focus_dnd: true }
     }
 }
 
@@ -254,7 +257,7 @@ mod tests {
     fn save_round_trips_every_key() {
         let p = tmp("roundtrip", None);
         let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), items_version: 2, glass: true, dock_edge: crate::dock::Edge::Left, dock_icon: 40.0, dock_magnify: 1.0,
-            todo_reminders: vec![60], todo_due_time: 480, todo_show_done: true, todo_sound: false };
+            todo_reminders: vec![60], todo_due_time: 480, todo_show_done: true, todo_sound: false, focus_dnd: false };
         s.save(&p).unwrap();
         let back = Settings::load(&p);
         assert!(back.hide_when_maximized && !back.weather && !back.usage && !back.battery_percent && !back.lyrics && back.glass);
@@ -262,6 +265,7 @@ mod tests {
         assert_eq!(back.items, Some(vec!["clock".to_string()]));
         assert_eq!((back.dock_edge, back.dock_icon, back.dock_magnify), (crate::dock::Edge::Left, 40.0, 1.0));
         assert_eq!((back.todo_offsets(), back.todo_due_min(), back.todo_show_done, back.todo_sound), (vec![60], 480, true, false));
+        assert!(!back.focus_dnd);
     }
 
     #[test]

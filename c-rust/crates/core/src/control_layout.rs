@@ -36,6 +36,8 @@ pub struct Layout {
     pub sound_slider: Rect,
     /// The output name and chevron at the sound module's top right: opens the output list.
     pub device_row: Rect,
+    /// Fokus (pomodoro), a wide module under the sound; the whole module starts and stops it.
+    pub pomodoro: Rect,
     /// The bottom row of round 1x1 modules.
     pub battery: Option<Rect>,
     pub cpu: Rect,
@@ -75,10 +77,10 @@ impl Layout {
         let sound = cell(0.0, 3.0, 4.0, 1.0);
         // The round modules: battery first when there is one; settings always in the last column.
         let first = if has_battery { 1.0 } else { 0.0 };
-        let round = if playing { 5.0 } else { 4.0 };
+        let round = if playing { 6.0 } else { 5.0 };
         let settings = cell(3.0, round, 1.0, 1.0);
         let media = playing.then(|| {
-            let m = cell(0.0, 4.0, 4.0, 1.0);
+            let m = cell(0.0, 5.0, 4.0, 1.0);
             let (side, mid) = (CELL - 2.0 * 12.0, (m.1 + m.3) / 2.0);
             NowPlaying { module: m, cover: (m.0 + 12.0, m.1 + 12.0, m.0 + 12.0 + side, m.3 - 12.0), button: (m.2 - 12.0 - 36.0, mid - 18.0, m.2 - 12.0, mid + 18.0) }
         });
@@ -93,6 +95,7 @@ impl Layout {
             sound,
             sound_slider: slider_in(sound),
             device_row: (sound.2 - INSET - 150.0, sound.1 + 4.0, sound.2 - 6.0, sound.1 + 26.0),
+            pomodoro: cell(0.0, 4.0, 4.0, 1.0),
             battery: has_battery.then(|| cell(0.0, round, 1.0, 1.0)),
             cpu: cell(first, round, 1.0, 1.0),
             ram: cell(first + 1.0, round, 1.0, 1.0),
@@ -289,7 +292,7 @@ mod tests {
     fn modules_never_overlap_and_the_height_covers_them() {
         for battery in [true, false] {
             let l = Layout::new(battery, false);
-            let mut all = vec![l.connectivity, l.focus, l.weather, l.display, l.sound, l.cpu, l.ram, l.settings];
+            let mut all = vec![l.connectivity, l.focus, l.weather, l.display, l.sound, l.pomodoro, l.cpu, l.ram, l.settings];
             all.extend(l.battery);
             for (i, a) in all.iter().enumerate() {
                 assert!(a.0 >= EDGE && a.2 <= WIDTH - EDGE, "{a:?}");
@@ -317,13 +320,21 @@ mod tests {
         let (plain, playing) = (Layout::new(true, false), Layout::new(true, true));
         assert!(plain.media.is_none());
         let m = playing.media.expect("a module while something plays");
-        assert_eq!(m.module, cell(0.0, 4.0, 4.0, 1.0));
-        assert_eq!(playing.settings, cell(3.0, 5.0, 1.0, 1.0), "the round row moves down one");
+        assert_eq!(m.module, cell(0.0, 5.0, 4.0, 1.0));
+        assert_eq!(playing.settings, cell(3.0, 6.0, 1.0, 1.0), "the round row moves down one");
+        assert_eq!(playing.pomodoro, plain.pomodoro, "Fokus stays put");
         assert_eq!(playing.height, plain.height + CELL + GRID_GAP);
         for inner in [m.cover, m.button] {
             assert!(inner.0 >= m.module.0 && inner.1 >= m.module.1 && inner.2 <= m.module.2 && inner.3 <= m.module.3, "{inner:?}");
         }
         assert!(!overlaps(m.cover, m.button));
+    }
+
+    #[test]
+    fn fokus_is_a_wide_row_under_the_sound() {
+        let l = Layout::new(true, false);
+        assert_eq!(l.pomodoro, cell(0.0, 4.0, 4.0, 1.0));
+        assert_eq!(l.settings, cell(3.0, 5.0, 1.0, 1.0));
     }
 
     #[test]

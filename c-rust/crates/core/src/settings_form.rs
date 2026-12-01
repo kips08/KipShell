@@ -52,6 +52,7 @@ pub enum Switch {
     Lyrics,
     ShowDone,
     ReminderSound,
+    FocusDnd,
 }
 
 /// A row of segmented options.
@@ -174,6 +175,7 @@ pub fn get(s: &Settings, w: Switch) -> bool {
         Switch::Lyrics => s.lyrics,
         Switch::ShowDone => s.todo_show_done,
         Switch::ReminderSound => s.todo_sound,
+        Switch::FocusDnd => s.focus_dnd,
     }
 }
 
@@ -186,6 +188,7 @@ fn slot(s: &mut Settings, w: Switch) -> &mut bool {
         Switch::Lyrics => &mut s.lyrics,
         Switch::ShowDone => &mut s.todo_show_done,
         Switch::ReminderSound => &mut s.todo_sound,
+        Switch::FocusDnd => &mut s.focus_dnd,
     }
 }
 
@@ -209,6 +212,7 @@ pub fn rows(section: Section, s: &Settings) -> Vec<Row> {
         Section::General => vec![
             Row::Choice(Choice::Appearance),
             Row::Switch(Switch::HideWhenMaximized, "Sembunyikan bar saat jendela penuh", "Muncul lagi saat kursor di tepi atas"),
+            Row::Switch(Switch::FocusDnd, "Jangan Ganggu saat Fokus", "Nyala selama sesi fokus, kembali seperti semula setelahnya"),
         ],
         Section::Bar => {
             let mut v = vec![
@@ -504,6 +508,15 @@ mod tests {
         for r in row_rects(&rows) {
             assert_eq!(hit(Section::Shortcuts, &s, center(r)), None, "nothing to click");
         }
+    }
+
+    #[test]
+    fn fokus_do_not_disturb_is_a_general_switch_on_by_default() {
+        let mut s = Settings::default();
+        assert!(s.focus_dnd);
+        let r = rect_of(Section::General, &s, |r| matches!(r, Row::Switch(Switch::FocusDnd, ..)));
+        assert_eq!(hit(Section::General, &s, center(r)), Some(Hit::Switch(Switch::FocusDnd)));
+        assert!(apply(&mut s, Hit::Switch(Switch::FocusDnd)) && !s.focus_dnd);
     }
 
     #[test]

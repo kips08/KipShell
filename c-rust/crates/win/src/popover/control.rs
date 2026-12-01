@@ -1,6 +1,6 @@
 //! Control Center page, a grid of rounded modules (macOS Tahoe style): Wi-Fi and Bluetooth,
-//! the weather, brightness and volume sliders with the sound output list, "Sedang Diputar" while
-//! something plays, and round battery, CPU, RAM and settings buttons.
+//! the weather, brightness and volume sliders with the sound output list, Fokus (pomodoro),
+//! "Sedang Diputar" while something plays, and round battery, CPU, RAM and settings buttons.
 //!
 //! Values the user just set win over the workers' snapshot for a moment ("wishes"), so a slider
 //! or toggle never jumps back while Windows catches up.
@@ -34,6 +34,8 @@ enum Spot {
     BtCircle,
     BtTile,
     Dnd,
+    /// The Fokus module: starts or stops a session.
+    Fokus,
     Brightness,
     Mute,
     Volume,
@@ -174,6 +176,7 @@ impl Control {
             ((l.sound_slider.0, l.sound_slider.1, l.sound_slider.0 + SLIDER, l.sound_slider.3), Spot::Mute, v.volume.is_some()),
             (l.sound_slider, Spot::Volume, v.volume.is_some()),
             (l.device_row, Spot::Devices, true),
+            (l.pomodoro, Spot::Fokus, true),
             (l.battery.unwrap_or_default(), Spot::Battery, l.battery.is_some()),
             (l.cpu, Spot::Usage, true),
             (l.ram, Spot::Usage, true),
@@ -240,6 +243,30 @@ impl Control {
         let held = self.hovers.lit(Spot::MediaToggle, now).min(2.0);
         ui.canvas.circle(ui.point((b.0 + b.2) / 2.0, (b.1 + b.3) / 2.0), (b.2 - b.0) / 2.0 * ui.scale, WHITE, (0.12 + 0.07 * held) * ui.alpha);
         ui.centered(if m.playing { PAUSE } else { PLAY }, Font::Icon, b, WHITE, if m.can_toggle { 0.95 } else { 0.35 });
+    }
+
+    /// Fokus: a round stopwatch (lit while running), the phase, and the time left at the right.
+    fn draw_fokus(&self, ui: &mut Ui, l: &Layout) {
+        use island_core::focus::{countdown, phase_label};
+        let p = l.pomodoro;
+        ui.module(p, MODULE_RADIUS, self.lit(Spot::Fokus, ui.now));
+        let state = crate::focus::state();
+        let (cx, cy, rad) = (p.0 + INSET + 18.0, (p.1 + p.3) / 2.0, 18.0);
+        let fill = if state.is_some() { (ACCENT, 1.0) } else { (WHITE, 0.14) };
+        ui.canvas.circle(ui.point(cx, cy), rad * ui.scale, fill.0, fill.1 * ui.alpha);
+        ui.centered(crate::bar_window::FOCUS_GLYPH, Font::Icon, (cx - rad, cy - rad, cx + rad, cy + rad), WHITE, 1.0);
+        let text = (cx + rad + 10.0, p.1, p.2 - 110.0, p.3);
+        let right = (p.2 - 110.0, p.1, p.2 - INSET, p.3);
+        match state {
+            Some((phase, left)) => {
+                ui.two_lines(text, phase_label(phase), "Klik untuk berhenti");
+                ui.label(&countdown(left), Font::Sized(crate::canvas::Face::Display, true, 220), right, true, 0.95);
+            }
+            None => {
+                ui.two_lines((text.0, p.1, p.2 - 64.0, p.3), "Fokus", "25 mnt fokus, 5 mnt istirahat");
+                ui.label("Mulai", Font::Body, right, true, 0.6);
+            }
+        }
     }
 
     /// A round 1x1 module.
@@ -319,6 +346,7 @@ impl Control {
         ui.label(&name, Font::Body, (d.0 + 6.0, d.1, d.2 - 20.0, d.3), true, 0.6);
         ui.label(CHEVRON_RIGHT, Font::Sized(crate::canvas::Face::Icons, false, 100), (d.2 - 18.0, d.1, d.2 - 4.0, d.3), true, 0.6);
 
+        self.draw_fokus(ui, &l);
         self.draw_media(ui, v, &l);
 
         // The round row.
@@ -438,6 +466,7 @@ impl Page for Control {
                 self.dnd.set(on);
                 (self.send)(Command::SetDnd(on));
             }
+            Spot::Fokus => crate::focus::toggle(v.dnd, self.send),
             Spot::WifiTile => return Action::Uri("ms-settings:network-wifi"),
             Spot::BtTile => return Action::Uri("ms-settings:bluetooth"),
             Spot::Battery => return Action::Uri("ms-settings:batterysaver"),
@@ -475,6 +504,11 @@ impl Page for Control {
 
     fn busy(&mut self, now: Instant) -> bool {
         self.hovers.busy(now)
+    }
+
+    /// The Fokus countdown, once a second while it runs.
+    fn live_ms(&self, _v: &Snapshot) -> Option<u32> {
+        crate::focus::state().map(|_| 1000)
     }
 
     /// The cover bitmap belongs to the canvas dropped once the popover hides.
