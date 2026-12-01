@@ -278,6 +278,14 @@ impl Store {
                                SELECT ?2, group_id, parent_task_id, title, description, ?3, priority, repeat, ?4, ?4 FROM tasks WHERE id = ?1";
                     tx.execute(sql, params![id, new, next, now])?;
                     tx.execute("UPDATE tasks SET repeat = 0 WHERE id = ?1", [id])?;
+                    // Its checklist comes along, unticked (subtask deadlines would be stale: none).
+                    let subs = all(&tx, "SELECT id FROM tasks WHERE parent_task_id = ?1 AND deleted_at IS NULL ORDER BY created_at, rowid", [id], |r| r.get::<_, String>(0))?;
+                    for sub in subs {
+                        let raw: Vec<u8> = tx.query_row("SELECT randomblob(16)", [], |r| r.get(0))?;
+                        let sql = "INSERT INTO tasks(id, group_id, parent_task_id, title, description, priority, sort, created_at, updated_at)
+                                   SELECT ?2, group_id, ?3, title, description, priority, sort, ?4, ?4 FROM tasks WHERE id = ?1";
+                        tx.execute(sql, params![sub, guid_string(&raw.try_into().unwrap_or([0; 16])), new, now])?;
+                    }
                     let offsets = all(&tx, "SELECT offset_min FROM reminders WHERE task_id = ?1 ORDER BY offset_min", [id], |r| r.get::<_, i64>(0))?;
                     add_reminders(&tx, &new, &offsets, Some(next), now)?;
                 }
@@ -526,6 +534,26 @@ mod tests {
         c.execute_batch(&SCHEMA.replace(", repeat INTEGER NOT NULL DEFAULT 0", "")).unwrap();
         let sql = "INSERT INTO tasks(id, group_id, title, created_at, updated_at) VALUES (?1, ?2, 'lama', 1, 1)";
         c.execute(sql, params![id(1), TUGAS]).unwrap();
+    }
+
+    #[test]
+    fn the_next_repeating_task_keeps_its_subtasks_open() {
+        let d = dir("repeat-subs");
+        let (mut s, _) = Store::open(&d, NOW).unwrap();
+        let t = tugas(&s);
+        add_task(&mut s, 1, &t, None, Some(NOW + 3600));
+        add_task(&mut s, 2, &t, Some(1), None);
+        add_task(&mut s, 3, &t, Some(1), None);
+        add_task(&mut s, 4, &t, Some(1), None);
+        s.apply(&Edit::SetDone { id: id(2), done: true }, NOW).unwrap();
+        s.apply(&Edit::Delete { id: id(4) }, NOW).unwrap();
+        s.apply(&Edit::SetRepeat { id: id(1), repeat: Repeat::Weekly }, NOW).unwrap();
+        s.apply(&Edit::SetDone { id: id(1), done: true }, NOW).unwrap();
+        let b = s.load().unwrap();
+        let new = b.tasks.iter().find(|x| x.parent.is_none() && x.done_at.is_none()).unwrap();
+        let subs: Vec<(&str, bool)> = todo::subtasks(&b, &new.id).iter().map(|x| (x.title.as_str(), x.done_at.is_some())).collect();
+        assert_eq!(subs, [("t2", false), ("t3", false)], "a deleted subtask stays behind; the rest come back unticked");
+        assert_eq!(todo::subtasks(&b, &id(1)).len(), 2, "the finished one keeps its own");
     }
 
     #[test]
