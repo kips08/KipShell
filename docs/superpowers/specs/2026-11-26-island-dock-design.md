@@ -34,7 +34,7 @@ Dock adalah **jendela baru buatan aplikasi ini** (lihat bagian 5), jadi tampilan
 - **Warna mengikuti jendela yang di-maximize**, yaitu warna aplikasi di depan, seperti opsi mod "The island takes the color of the app in front".
 - **Transparan saat di desktop** (seperti `islandBarClearDesktop`).
 - Saat ada jendela yang di-maximize, bar **tetap tampil** dengan warna jendela itu dan menyisakan stripnya, supaya tombol minimize/maximize/close jendela tidak tertutup (keputusan pengguna 26 Nov 2026 setelah mencoba Tahap 1A). Perilaku mod (`islandHideWhen == 1`: sembunyi, muncul lagi saat mouse ke tepi atas, saat ada panel terbuka, atau saat ada banner notifikasi) tersedia sebagai opsi `bar.hideWhenMaximized` di `settings.json`.
-- Paling kiri ada logo Windows. Klik kiri membuka menu sistem, klik kanan membuka Start Menu, seperti modifikasi pengguna.
+- Paling kiri ada ikon aplikasi yang sedang aktif (logo Windows di desktop). Klik kiri atau kanan membuka menu KipShell (popover kaca); Start ada di dock.
 - Ada judul aplikasi yang sedang aktif.
 - Isi bar:
   - **Jam**. Klik untuk membuka panel kalender dan agenda.

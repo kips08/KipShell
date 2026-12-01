@@ -1,5 +1,6 @@
 //! Opens one popover page under a fake bar item with sample values, for screenshots.
-//! Usage: popover_preview [control|battery|usage|weather|calendar|todo|todo-error|search] [seconds] [glass]
+//! Usage: popover_preview [control|battery|usage|weather|calendar|todo|todo-error|menu|search] [seconds] [glass]
+//! PREVIEW_OFFSCREEN=1: the popover opens off-screen and never takes the focus (capture it with PrintWindow).
 //! search: the Alt+Space panel; PREVIEW_QUERY types into it (and into the to-do page's quick add).
 //! PREVIEW_EMPTY=1: no notifications and no to-dos (the empty states). PREVIEW_MEDIA=1|<image>: a song plays.
 
@@ -92,6 +93,7 @@ fn main() {
         Some("weather") => PageId::Weather,
         Some("calendar") => PageId::Calendar,
         Some("todo" | "todo-error") => PageId::Todo,
+        Some("menu") => PageId::Menu,
         _ => PageId::Control,
     };
     let seconds: u64 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(4);
@@ -103,7 +105,29 @@ fn main() {
         GetSystemMetrics(SM_CXSCREEN) as f32
     };
     let scale = width / 1536.0;
-    let slot = (width - 200.0, 4.0, width - 170.0, 30.0);
+    let mut slot = (width - 200.0, 4.0, width - 170.0, 30.0);
+    let mut screen = (0.0, width);
+    if std::env::var("PREVIEW_OFFSCREEN").is_ok() {
+        (slot, screen) = ((-3990.0, 4.0, -3970.0, 30.0), (-4000.0, -2000.0));
+        extern "system" fn no_activation(code: i32, wp: windows::Win32::Foundation::WPARAM, lp: windows::Win32::Foundation::LPARAM) -> windows::Win32::Foundation::LRESULT {
+            use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, HCBT_ACTIVATE, HHOOK};
+            if code == HCBT_ACTIVATE as i32 {
+                return windows::Win32::Foundation::LRESULT(1);
+            }
+            // SAFETY: passes the event on unchanged.
+            unsafe { CallNextHookEx(HHOOK::default(), code, wp, lp) }
+        }
+        // SAFETY: a CBT hook on this thread only that refuses activation, so the popover's
+        // SetForegroundWindow can't take the focus from whatever the user is doing.
+        let _ = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::SetWindowsHookExW(
+                windows::Win32::UI::WindowsAndMessaging::WH_CBT,
+                Some(no_activation),
+                None,
+                windows::Win32::System::Threading::GetCurrentThreadId(),
+            )
+        };
+    }
     // Glass: bright stripes behind the popover, so the blur shows in screenshots.
     let mut stripes = island_win::canvas::Canvas::new().unwrap();
     if glass {
@@ -165,7 +189,7 @@ fn main() {
             island_win::search_window::type_text(&q);
         }
     } else {
-        popover::toggle(page, slot, 36.0, (0.0, width), scale, snap, ignore, closed);
+        popover::toggle(page, slot, 36.0, screen, scale, snap, ignore, closed);
         if let Ok(q) = std::env::var("PREVIEW_QUERY") {
             use windows::core::w;
             use windows::Win32::Foundation::{LPARAM, WPARAM};

@@ -7,6 +7,7 @@ mod battery;
 mod calendar;
 mod control;
 mod media;
+mod menu;
 mod sound;
 pub(crate) mod todo;
 mod usage;
@@ -59,6 +60,8 @@ pub enum PageId {
     Calendar,
     Todo,
     Media(MediaView),
+    /// The KipShell menu under the bar's logo.
+    Menu,
 }
 
 /// What a click asks the popover to do once no borrow is held (these can pump messages).
@@ -74,6 +77,10 @@ pub enum Action {
     Notifications,
     /// The Notes & To-do window, on this task when given.
     OpenTodo(Option<String>),
+    /// KipShell's settings window.
+    Settings,
+    /// Lock, sleep, restart, shut down or sign out (asking first where the old menu did).
+    Power(power::Power),
 }
 
 /// One popover page. Points and rects are page DIP; (0, 0) is the popover's top-left corner.
@@ -132,6 +139,7 @@ fn make(id: PageId, send: fn(Command)) -> Box<dyn Page> {
         PageId::Calendar => Box::new(calendar::Calendar::new(send)),
         PageId::Todo => Box::new(todo::Todo::new(send)),
         PageId::Media(view) => Box::new(media::MediaPage::new(send, view, LYRICS.with(Cell::get))),
+        PageId::Menu => Box::<menu::Menu>::default(),
     }
 }
 
@@ -350,6 +358,14 @@ fn act(action: Action) {
         Action::OpenTodo(focus) => {
             close();
             crate::notes_window::open(focus);
+        }
+        Action::Settings => {
+            close();
+            crate::settings_window::open();
+        }
+        Action::Power(p) => {
+            close();
+            power::perform(p);
         }
     }
 }

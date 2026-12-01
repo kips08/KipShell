@@ -8,7 +8,7 @@
 use crate::canvas::{Canvas, Font, CLEAR_ALPHA};
 use crate::icons::Icons;
 use crate::system::{self, LyricsState, Media, Snapshot, System, WeatherState};
-use crate::{appbar, clock, cover, dock_window, notes_window, popover, power, scene, search_window, taskbar, toast, tray_host, tray_overflow};
+use crate::{appbar, clock, cover, dock_window, notes_window, popover, scene, search_window, taskbar, toast, tray_host, tray_overflow};
 use island_core::bar_items::{items as bar_items, ItemId, PageKind};
 use island_core::motion::{ease_out_cubic, linear, Tween, APPEAR, DISAPPEAR, HOVER_ALPHA, HOVER_FADE, PRESS_ALPHA, TEXT_CHANGE};
 use island_core::status::{percent_text, volume_glyph, wifi_glyph};
@@ -1240,7 +1240,6 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let right = msg == WM_RBUTTONUP;
             enum Target {
-                Logo,
                 Chevron((i32, i32), f32, Vec<tray_overflow::Entry>),
                 Page(Hit, popover::PageId, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot),
                 Tray(TrayIconData),
@@ -1251,7 +1250,11 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 bar.press = None;
                 let found = bar.items.iter().find(|(a, b, _)| x >= *a && x < *b).cloned();
                 match found {
-                    Some((_, _, Hit::Logo)) => Target::Logo,
+                    // Either button: the KipShell menu (Start is in the dock).
+                    Some((a, b, Hit::Logo)) => {
+                        let screen = (bar.monitor.left as f32, bar.monitor.right as f32);
+                        Target::Page(Hit::Logo, popover::PageId::Menu, slot_of(bar, a, b), (bar.top + bar.height) as f32, screen, bar.scale, bar.snap.clone())
+                    }
                     Some((_, end, Hit::Chevron)) => {
                         let anchor = (bar.monitor.left + end.round() as i32, bar.top + bar.height + (4.0 * bar.scale) as i32);
                         Target::Chevron(anchor, bar.scale, overflow_entries(bar))
@@ -1291,13 +1294,11 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             });
             start_animation(hwnd);
             // Items without a page close the popover first.
-            if matches!(target, Some(Target::Logo | Target::Chevron(..) | Target::Tray(_) | Target::Next(_))) {
+            if matches!(target, Some(Target::Chevron(..) | Target::Tray(_) | Target::Next(_))) {
                 popover::close();
             }
             // Acted on with no borrow held: menus and the apps' answers can pump messages.
             match target {
-                Some(Target::Logo) if right => power::open_start(),
-                Some(Target::Logo) => power::show_menu(hwnd),
                 Some(Target::Page(hit, page, slot, bottom, screen, scale, snap)) => {
                     if popover::toggle(page, slot, bottom, screen, scale, snap, send_command, popover_closed) {
                         with_bar(|bar| bar.panel_origin = Some(hit));
