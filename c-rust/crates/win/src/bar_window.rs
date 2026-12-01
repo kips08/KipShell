@@ -56,6 +56,8 @@ const BAR_HEIGHT: f32 = 28.0;
 const PADDING: f32 = 12.0;
 const SPACING: f32 = 6.0;
 const LOGO: f32 = 13.0;
+/// The app in front's icon where the logo is: a little larger, as a full-colour icon reads smaller.
+const APP_ICON: f32 = 16.0;
 const LABEL_MAX: f32 = 280.0;
 const LABEL_MAX_NAME_ONLY: f32 = 140.0;
 
@@ -177,6 +179,8 @@ struct Bar {
     /// Where Explorer put our strip (below any other top appbar).
     top: i32,
     label: String,
+    /// The app in front's icon (key, sources), drawn in place of the logo; None: the logo.
+    logo_icon: Option<(String, Vec<String>)>,
     clock: String,
     animating: bool,
     hide_when_maximized: bool,
@@ -299,7 +303,19 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     let logo_x = PADDING * s;
     let logo = (logo_x - pad, logo_x + LOGO * s + pad);
     begin_item(bar, &Hit::Logo, logo, fg);
-    bar.canvas.windows_logo(logo_x, LOGO * s, fg, 0.95);
+    // The app in front's own icon, like the app menu's name beside it; the logo when it has none.
+    let px = (APP_ICON * s).round();
+    let icon = bar.logo_icon.as_ref().and_then(|(key, sources)| bar.icons.for_app(&bar.canvas, key, sources, px as u32).cloned());
+    match icon {
+        Some(icon) => {
+            let (cx, cy) = (logo_x + LOGO * s / 2.0, h / 2.0);
+            let (x0, y0) = ((cx - px / 2.0).round(), (cy - px / 2.0).round());
+            bar.canvas.image(&icon, (x0, y0, x0 + px, y0 + px), 1.0);
+        }
+        None => {
+            bar.canvas.windows_logo(logo_x, LOGO * s, fg, 0.95);
+        }
+    }
     end_item(bar, (0.0, logo.1), Hit::Logo);
     let x = logo_x + LOGO * s + 10.0 * s;
 
@@ -317,7 +333,10 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     let c = &mut bar.canvas;
     let opacity = bar.opacity.value(Instant::now());
     let (px, py) = if opacity <= 0.0 { (OFFSCREEN, OFFSCREEN) } else { (bar.monitor.left, bar.top) };
-    let _ = c.present(hwnd, px, py, opacity);
+    if c.present(hwnd, px, py, opacity).is_err() {
+        // A lost render target invalidates every icon made from it.
+        bar.icons.clear();
+    }
 }
 
 /// The notification banner over the bar's centre (`bar.banner`), hit first.
@@ -846,7 +865,11 @@ fn redraw(hwnd: HWND) {
 fn refresh_label() -> bool {
     let Some(f) = scene::focused() else { return false };
     let label = if f.is_desktop || f.name.is_empty() { f.name } else { app_label(&f.name, &f.title) };
-    with_bar(|bar| std::mem::replace(&mut bar.label, label.clone()) != label).unwrap_or(false)
+    with_bar(|bar| {
+        let icon_changed = std::mem::replace(&mut bar.logo_icon, f.icon.clone()) != f.icon;
+        (std::mem::replace(&mut bar.label, label.clone()) != label) | icon_changed
+    })
+    .unwrap_or(false)
 }
 
 fn start_animation(hwnd: HWND) {
@@ -1067,7 +1090,8 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             if let Some(tray) = PENDING_TRAY.with(|p| p.borrow_mut().take()) {
                 let entries = with_bar(|bar| {
                     let keep: Vec<String> = tray.iter().map(|t| format!("hicon:{}", t.hicon)).collect();
-                    bar.icons.retain(|k| keep.iter().any(|h| h == k));
+                    let logo = bar.logo_icon.as_ref().map(|(k, _)| k.clone());
+                    bar.icons.retain(|k| keep.iter().any(|h| h == k) || logo.as_deref() == Some(k));
                     bar.tray_exes.retain(|w, _| tray.iter().any(|t| t.hwnd == *w));
                     bar.tray_keys = tray
                         .iter()
@@ -1450,6 +1474,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             reserved: 0,
             top: monitor.top,
             label: String::new(),
+            logo_icon: None,
             clock: String::new(),
             animating: false,
             hide_when_maximized: settings.hide_when_maximized,

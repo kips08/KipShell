@@ -39,6 +39,11 @@ fn window_app_id(hwnd: HWND) -> Option<String> {
     store_string(&store)
 }
 
+/// The window's AppUserModelID, else its Store package's.
+pub(crate) fn app_id(hwnd: HWND, pid: u32) -> Option<String> {
+    window_app_id(hwnd).or_else(|| package_app_id(pid))
+}
+
 /// A Store app's AppUserModelID ("Family!App"), from its process.
 fn package_app_id(pid: u32) -> Option<String> {
     // SAFETY: opens the process for a limited query, reads into a local buffer and closes the handle.
@@ -75,7 +80,7 @@ extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return true.into();
     }
     let exe = process_path(pid).unwrap_or_default().to_lowercase();
-    let app_id = window_app_id(hwnd).or_else(|| package_app_id(pid)).unwrap_or_else(|| exe.clone());
+    let app_id = app_id(hwnd, pid).unwrap_or_else(|| exe.clone());
     c.out.push(Window { hwnd: hwnd.0 as isize, app_id, exe, title });
     true.into()
 }

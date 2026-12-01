@@ -1,5 +1,7 @@
 //! Shows the canvas on a layered strip in the middle of the screen: clear, light and blue
 //! fills in turn every 2 s, with text, the Windows logo glyph and an ellipsis. Quits after 8 s.
+//! PREVIEW_ICON=<exe or shell path>: that app's icon where the logo is, as the bar draws the app in
+//! front. PREVIEW_OFFSCREEN=1: the strip sits off-screen (capture it with PrintWindow).
 
 use island_core::bar::{text_color, Fill, Rgb};
 use island_win::canvas::{Canvas, Font, CLEAR_ALPHA};
@@ -18,6 +20,7 @@ const FILLS: [Fill; 3] = [Fill::Clear, Fill::Solid(Rgb(240, 240, 240)), Fill::So
 
 struct App {
     canvas: Canvas,
+    icons: island_win::icons::Icons,
     frame: usize,
     scale: f32,
 }
@@ -47,7 +50,17 @@ fn draw(hwnd: HWND) {
         c.text_shadow = fill == Fill::Clear;
         let fg = text_color(fill);
         let mut x = 12.0 * s;
-        x += c.windows_logo(x, 13.0 * s, fg, 0.95) + 10.0 * s;
+        let icon = std::env::var("PREVIEW_ICON").ok().and_then(|p| app.icons.for_app(&app.canvas, &p, &[p.clone()], (16.0 * s).round() as u32).cloned());
+        let c = &mut app.canvas;
+        match icon {
+            Some(icon) => {
+                let px = (16.0 * s).round();
+                let (x0, y0) = ((x + 6.5 * s - px / 2.0).round(), ((h as f32 - px) / 2.0).round());
+                c.image(&icon, (x0, y0, x0 + px, y0 + px), 1.0);
+                x += 13.0 * s + 10.0 * s;
+            }
+            None => x += c.windows_logo(x, 13.0 * s, fg, 0.95) + 10.0 * s,
+        }
         x += c.text("Google Chrome · YouTube", Font::Text, x, 280.0 * s, fg, 0.95) + 12.0 * s;
         c.text("Judul yang sangat panjang sekali sampai harus dipotong", Font::Text, x, 140.0 * s, fg, 0.95);
         // PREVIEW_BANNER=<seconds>: the notification banner that far into its motion.
@@ -56,7 +69,8 @@ fn draw(hwnd: HWND) {
         }
         // SAFETY: reads screen metrics.
         let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-        if let Err(e) = c.present(hwnd, (sw - w) / 2, sh / 2, 1.0) {
+        let at = if std::env::var("PREVIEW_OFFSCREEN").is_ok() { (-4000, 0) } else { ((sw - w) / 2, sh / 2) };
+        if let Err(e) = c.present(hwnd, at.0, at.1, 1.0) {
             eprintln!("present failed: {e}");
         }
         app.frame += 1;
@@ -77,7 +91,9 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let scale = GetDpiForSystem() as f32 / 96.0;
-        APP.with(|a| *a.borrow_mut() = Some(App { canvas: Canvas::new().expect("canvas"), frame: 0, scale }));
+        // COM for the shell's icon reader, as the bar thread has it.
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        APP.with(|a| *a.borrow_mut() = Some(App { canvas: Canvas::new().expect("canvas"), icons: Default::default(), frame: 0, scale }));
         let instance = GetModuleHandleW(PCWSTR::null()).expect("module");
         let class = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: instance.into(), lpszClassName: w!("CanvasPreview"), ..Default::default() };
         RegisterClassW(&class);

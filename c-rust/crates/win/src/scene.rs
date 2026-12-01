@@ -207,6 +207,8 @@ pub struct Focused {
     pub name: String,
     pub title: String,
     pub is_desktop: bool,
+    /// The app's icon: its cache key (AUMID or exe) and where to read it, best first.
+    pub icon: Option<(String, Vec<String>)>,
 }
 
 pub(crate) fn process_path(pid: u32) -> Option<String> {
@@ -290,20 +292,43 @@ pub fn focused() -> Option<Focused> {
     let path = process_path(window_pid(front));
     let exe = path.as_deref().map_or("", |p| p.rsplit('\\').next().unwrap_or(p));
     match shell_app(exe, &class_name(front)) {
-        Some(ShellApp::Desktop) => return Some(Focused { name: "Desktop".into(), title: String::new(), is_desktop: true }),
-        Some(ShellApp::Start) => return Some(Focused { name: "Start".into(), title: String::new(), is_desktop: false }),
+        Some(ShellApp::Desktop) => return Some(Focused { name: "Desktop".into(), is_desktop: true, ..Focused::default() }),
+        Some(ShellApp::Start) => return Some(Focused { name: "Start".into(), ..Focused::default() }),
         Some(ShellApp::Keep) => return None,
         None => {}
     }
     let title = window_text(front);
     let Some(path) = path else {
-        return Some(Focused { name: title, title: String::new(), is_desktop: false });
+        return Some(Focused { name: title, ..Focused::default() });
     };
+    let icon = app_icon(front, &path);
     if path.to_ascii_lowercase().ends_with("\\applicationframehost.exe") {
         // Store apps run inside this host; their title is the app's name.
-        return Some(Focused { name: title, title: String::new(), is_desktop: false });
+        return Some(Focused { name: title, title: String::new(), is_desktop: false, icon });
     }
-    Some(Focused { name: app_name(&path), title, is_desktop: false })
+    Some(Focused { name: app_name(&path), title, is_desktop: false, icon })
+}
+
+thread_local! {
+    /// The last front window's icon source: the AUMID is read once per window, not every second.
+    static ICON: RefCell<Option<(isize, Option<(String, Vec<String>)>)>> = const { RefCell::new(None) };
+}
+
+/// The dock's key for the app (AUMID, else the exe in lower case) and its icon sources.
+/// None for a Store app whose AUMID can't be read (the frame host's own icon is generic).
+fn app_icon(front: HWND, path: &str) -> Option<(String, Vec<String>)> {
+    if let Some((hwnd, icon)) = ICON.with(|c| c.borrow().clone()) {
+        if hwnd == front.0 as isize {
+            return icon;
+        }
+    }
+    let icon = match crate::apps::app_id(front, window_pid(front)) {
+        Some(aumid) => Some((aumid.clone(), vec![crate::apps::apps_folder(&aumid), path.to_string()])),
+        None if path.to_ascii_lowercase().ends_with("\\applicationframehost.exe") => None,
+        None => Some((path.to_lowercase(), vec![path.to_string()])),
+    };
+    ICON.with(|c| *c.borrow_mut() = Some((front.0 as isize, icon.clone())));
+    icon
 }
 
 static NOTIFY_HWND: AtomicIsize = AtomicIsize::new(0);
