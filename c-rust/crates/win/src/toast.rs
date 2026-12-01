@@ -118,10 +118,11 @@ pub fn show(xml: &str) -> Option<()> {
 }
 
 /// The reminder toast XML: `title`, "Tenggat <due_text>", buttons "Selesai" and "Tunda 10 menit".
+/// The reminder scenario keeps it on screen until one is clicked or it is dismissed.
 fn remind_xml(task_id: &str, reminder_id: &str, title: &str, due_text: &str) -> String {
     let (t, r) = (xml_escape(task_id), xml_escape(reminder_id));
     format!(
-        r#"<toast launch="kipshell:open/{t}" activationType="protocol"><visual><binding template="ToastGeneric"><text>{}</text><text>Tenggat {}</text></binding></visual><actions><action content="Selesai" activationType="protocol" arguments="kipshell:done/{t}"/><action content="Tunda 10 menit" activationType="protocol" arguments="kipshell:snooze/{r}"/></actions></toast>"#,
+        r#"<toast scenario="reminder" launch="kipshell:open/{t}" activationType="protocol"><visual><binding template="ToastGeneric"><text>{}</text><text>Tenggat {}</text></binding></visual><actions><action content="Selesai" activationType="protocol" arguments="kipshell:done/{t}"/><action content="Tunda 10 menit" activationType="protocol" arguments="kipshell:snooze/{r}"/></actions></toast>"#,
         xml_escape(title),
         xml_escape(due_text)
     )
@@ -156,6 +157,7 @@ mod tests {
         let xml = remind_xml(id, id, "a<b>\"", "14.00");
         assert!(xml.contains("<text>a&lt;b&gt;&quot;</text>"));
         assert!(xml.contains(&format!(r#"launch="kipshell:open/{id}""#)));
+        assert!(xml.contains(r#"scenario="reminder""#), "stays on screen until acted on");
         assert!(xml.contains(&format!(r#"arguments="kipshell:done/{id}""#)));
         assert!(xml.contains(&format!(r#"arguments="kipshell:snooze/{id}""#)));
         let doc = XmlDocument::new().unwrap();
