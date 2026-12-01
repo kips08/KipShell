@@ -1244,7 +1244,7 @@ fn new_item() {
     let Some((draft, edit)) = with(|w| match &w.side {
         Side::Tasks(view) => {
             let group = if let View::Group(g) = view { g.clone() } else { TUGAS.to_string() };
-            let edit = Edit::AddTask { id: id.clone(), group: group.clone(), parent: None, title: String::new(), due: None };
+            let edit = Edit::AddTask { id: id.clone(), group: group.clone(), parent: None, title: String::new(), due: None, priority: Default::default() };
             Some((Draft { item: Item::Task(id.clone()), due: None, priority: Priority::None, group, pinned: false }, edit))
         }
         Side::Notes(g) => {
@@ -1426,7 +1426,7 @@ fn add_subtask() {
         return;
     };
     let Some(id) = crate::popover::todo::new_id() else { return };
-    send(Edit::AddTask { id, group, parent: Some(parent), title, due: None });
+    send(Edit::AddTask { id, group, parent: Some(parent), title, due: None, priority: Default::default() });
     quiet(|| controls::set_text(c.sub, "", false));
 }
 

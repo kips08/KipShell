@@ -84,7 +84,7 @@ pub enum Edit {
     RenameGroup { id: Id, name: String },
     /// Contents move to the builtin group of its kind.
     DeleteGroup { id: Id },
-    AddTask { id: Id, group: Id, parent: Option<Id>, title: String, due: Option<i64> },
+    AddTask { id: Id, group: Id, parent: Option<Id>, title: String, due: Option<i64>, priority: Priority },
     UpdateTask { id: Id, title: String, description: String, due: Option<i64>, priority: Priority, group: Id },
     SetDone { id: Id, done: bool },
     SetReminders { task: Id, offsets: Vec<i64> },
@@ -130,6 +130,8 @@ pub struct Due {
 
 pub const DEFAULT_OFFSETS: [i64; 2] = [0, 15];
 pub const OFFSET_CHOICES: [i64; 6] = [0, 5, 15, 30, 60, 1440];
+/// A deadline picked or typed without a time: 09.00 (minutes after midnight).
+pub const DEFAULT_DUE_MIN: u32 = 9 * 60;
 pub const PURGE_SECS: i64 = 30 * 86_400;
 pub const MISSED_WINDOW_SECS: i64 = 86_400;
 pub const MAX_CATCH_UP: usize = 3;
@@ -278,6 +280,150 @@ pub fn parse_quick(s: &str) -> Quick {
         Some(rest) => Quick::Note(rest.trim().to_owned()),
         None => Quick::Task(s.chars().take(TITLE_MAX).collect()),
     }
+}
+
+/// A quick-add line read for its deadline and priority.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Parsed {
+    pub title: String,
+    pub due: Option<i64>,
+    pub priority: Priority,
+}
+
+/// Reads "beli susu besok 14.00 !tinggi": a day (hari ini, besok, lusa, senin..minggu = the next
+/// such day, "tgl 5", "5 des"), a time ("14.00", "14:00", "jam 9", "9 pagi", "3 sore", "8 malam")
+/// and a priority (!tinggi/!sedang/!rendah, !1/!2/!3). Every other word stays in the title, as
+/// does a second day or time. A day alone takes `default_min` (minutes after midnight), or the
+/// next whole hour when that is already gone today; a time alone is today's, or tomorrow's once gone.
+pub fn parse_task(s: &str, now: i64, offset: i64, default_min: u32) -> Parsed {
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let low: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let word = |i: usize| low.get(i).map_or("", String::as_str);
+    let today = local_day(now, offset);
+    let (ty, tm, td) = civil(today);
+    let (mut day, mut time, mut priority) = (None, None, Priority::None);
+    let mut used = vec![false; words.len()];
+    let mut i = 0;
+    while i < words.len() {
+        let w = word(i);
+        let mut n = 0;
+        if day.is_none() {
+            let weekday = calendar::DAYS.iter().position(|d| d.eq_ignore_ascii_case(w) || (w == "jum'at" && *d == "Jumat"));
+            let found = match (w, weekday) {
+                ("hari", _) if word(i + 1) == "ini" => Some((2, today)),
+                ("besok", _) => Some((1, today + 1)),
+                ("lusa", _) => Some((1, today + 2)),
+                // "minggu depan" is "next week": not a day.
+                (_, Some(_)) if matches!(word(i + 1), "depan" | "ini" | "lalu") => None,
+                (_, Some(k)) => {
+                    let ahead = (k as i64 - i64::from(calendar::weekday(ty, tm, td))).rem_euclid(7);
+                    Some((1, today + if ahead == 0 { 7 } else { ahead }))
+                }
+                ("tgl" | "tanggal", _) => number(word(i + 1)).and_then(|d| date_on(d, None, (ty, tm, td))).map(|t| (2, t)),
+                _ => number(w).zip(month(word(i + 1))).and_then(|(d, m)| date_on(d, Some(m), (ty, tm, td))).map(|t| (2, t)),
+            };
+            if let Some((k, d)) = found {
+                (n, day) = (k, Some(d));
+            }
+        }
+        if n == 0 && time.is_none() {
+            // "jam 9", "14.00", "9 pagi": the clock, then an optional part of the day.
+            let at = if w == "jam" { 1 } else { 0 };
+            let clock = clock(word(i + at)).filter(|(h, m)| at == 1 || *m > 0 || word(i).contains(['.', ':']) || part_of_day(*h, word(i + 1)).is_some());
+            if let Some((h, m)) = clock {
+                let h2 = part_of_day(h, word(i + at + 1));
+                (n, time) = (at + 1 + usize::from(h2.is_some()), Some((h2.unwrap_or(h), m)));
+            }
+        }
+        if n == 0 && priority == Priority::None {
+            priority = match w {
+                "!tinggi" | "!1" => Priority::High,
+                "!sedang" | "!2" => Priority::Medium,
+                "!rendah" | "!3" => Priority::Low,
+                _ => Priority::None,
+            };
+            n = usize::from(priority != Priority::None);
+        }
+        used[i..i + n].iter_mut().for_each(|u| *u = true);
+        i += n.max(1);
+    }
+    let at = |d: i64, (h, m): (u32, u32)| d * 86_400 + i64::from(h * 3600 + m * 60) - offset;
+    let due = match (day, time) {
+        (Some(d), Some(t)) => Some(at(d, t)),
+        (Some(d), None) => {
+            let t = at(d, (default_min / 60, default_min % 60));
+            Some(if t > now { t } else { ((now + offset).div_euclid(3600) + 1) * 3600 - offset })
+        }
+        (None, Some(t)) => Some(if at(today, t) > now { at(today, t) } else { at(today + 1, t) }),
+        (None, None) => None,
+    };
+    let rest: Vec<&str> = words.iter().zip(&used).filter(|(_, u)| !**u).map(|(w, _)| *w).collect();
+    let title = if rest.is_empty() { s.trim().to_owned() } else { rest.join(" ") };
+    Parsed { title: title.chars().take(TITLE_MAX).collect(), due, priority }
+}
+
+/// The small line under a quick-add box: "Besok 14.00 · Prioritas tinggi"; None when nothing was read.
+pub fn quick_chip(p: &Parsed, now: i64, offset: i64) -> Option<String> {
+    let level = match p.priority {
+        Priority::High => Some("Prioritas tinggi"),
+        Priority::Medium => Some("Prioritas sedang"),
+        Priority::Low => Some("Prioritas rendah"),
+        Priority::None => None,
+    };
+    let parts: Vec<String> = p.due.map(|d| due_text(d, now, offset)).into_iter().chain(level.map(String::from)).collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn number(w: &str) -> Option<u32> {
+    w.bytes().all(|b| b.is_ascii_digit()).then(|| w.parse().ok()).flatten().filter(|n| (1..=31).contains(n))
+}
+
+/// "jan".."des", "januari".."desember" (and "agt"/"ags"), as 1..=12.
+fn month(w: &str) -> Option<u32> {
+    let w = match w {
+        "agt" | "ags" => "agu",
+        w => w,
+    };
+    (w.len() >= 3).then(|| calendar::MONTHS.iter().position(|m| m.to_lowercase().starts_with(w))).flatten().map(|i| i as u32 + 1)
+}
+
+/// "14.00", "14:00" or a bare hour "9" as (hour, minute).
+fn clock(w: &str) -> Option<(u32, u32)> {
+    let digits = |s: &str| !s.is_empty() && s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit());
+    let (h, m) = w.split_once(['.', ':']).unwrap_or((w, "00"));
+    (digits(h) && m.len() == 2 && digits(m)).then(|| (h.parse().unwrap_or(99), m.parse().unwrap_or(99))).filter(|(h, m)| *h < 24 && *m < 60)
+}
+
+/// The 24-hour hour of "9 pagi", "12 siang", "3 sore", "8 malam" (1..=12 only).
+fn part_of_day(h: u32, w: &str) -> Option<u32> {
+    if !(1..=12).contains(&h) {
+        return None;
+    }
+    match w {
+        "pagi" => Some(h % 12),
+        "siang" => Some(if h < 11 { h + 12 } else { h }),
+        "sore" => Some(if h < 12 { h + 12 } else { h }),
+        // "jam 1 malam" is past midnight; "12 malam" is midnight itself.
+        "malam" => Some(match h {
+            1..=4 => h,
+            12 => 0,
+            _ => h + 12,
+        }),
+        _ => None,
+    }
+}
+
+/// The day count of day `d` (of month `m`, or of this month) on or after `today`: this month or
+/// year when still ahead, else the next; None when that date does not exist.
+fn date_on(d: u32, m: Option<u32>, (ty, tm, td): (i32, u32, u32)) -> Option<i64> {
+    let (y, m) = match m {
+        Some(m) if (m, d) >= (tm, td) => (ty, m),
+        Some(m) => (ty + 1, m),
+        None if d >= td && d <= calendar::days_in_month(ty, tm) => (ty, tm),
+        None if tm == 12 => (ty + 1, 1),
+        None => (ty, tm + 1),
+    };
+    (d <= calendar::days_in_month(y, m)).then(|| from_local((y, m, d, 0, 0), 0).div_euclid(86_400))
 }
 
 pub fn remind_at(due: i64, r: &Reminder) -> i64 {
@@ -800,6 +946,79 @@ mod tests {
         assert_eq!(short_due(NOW + 7 * 86_400, NOW, WIB), "6 Des");
         assert_eq!(short_due(NOW - 86_400, NOW, WIB), "28 Nov");
         assert_eq!(short_due(NOW + 40 * 86_400, NOW, WIB), "8 Jan 2027");
+    }
+
+    /// `parse_task` at NOW (Sunday 10.00 WIB) with the 09.00 default: (title, due, priority).
+    fn quick_add(s: &str) -> (String, Option<i64>, Priority) {
+        let p = parse_task(s, NOW, WIB, 9 * 60);
+        (p.title, p.due, p.priority)
+    }
+
+    const D: i64 = 86_400;
+
+    #[test]
+    fn quick_add_reads_day_time_and_priority() {
+        assert_eq!(quick_add("beli susu besok 14.00 !tinggi"), ("beli susu".into(), Some(NOW + 28 * H), Priority::High));
+        assert_eq!(quick_add("14:00 Besok beli susu"), ("beli susu".into(), Some(NOW + 28 * H), Priority::None), "any order, any case");
+        assert_eq!(quick_add("rapat hari ini 15:30").1, Some(NOW + 5 * H + 30 * 60));
+        assert_eq!(quick_add("lapor lusa").1, Some(NOW + 2 * D - H), "a day alone takes the default time");
+        assert_eq!(quick_add("!sedang a").2, Priority::Medium);
+        assert_eq!(quick_add("a !rendah").2, Priority::Low);
+        assert_eq!([quick_add("a !1").2, quick_add("a !2").2, quick_add("a !3").2], [Priority::High, Priority::Medium, Priority::Low]);
+    }
+
+    #[test]
+    fn quick_add_day_names_mean_the_next_such_day() {
+        assert_eq!(quick_add("senin jam 9").1, Some(NOW + D - H));
+        assert_eq!(quick_add("kamis").1, Some(NOW + 4 * D - H));
+        // Today is Sunday: "minggu" is next week's.
+        assert_eq!(quick_add("minggu 8 malam").1, Some(NOW + 7 * D + 10 * H));
+        // "minggu depan" is "next week", not a day: left alone.
+        assert_eq!(quick_add("rapat minggu depan"), ("rapat minggu depan".into(), None, Priority::None));
+    }
+
+    #[test]
+    fn quick_add_dates() {
+        assert_eq!(quick_add("bayar tgl 30").1, Some(NOW + D - H));
+        assert_eq!(quick_add("bayar tgl 5").1, Some(NOW + 6 * D - H), "a day gone this month is next month's");
+        assert_eq!(quick_add("bayar tanggal 29").1, Some(NOW + H), "today's date past the default time: the next hour");
+        assert_eq!(quick_add("ultah 5 des").1, Some(NOW + 6 * D - H));
+        assert_eq!(quick_add("ultah 5 Desember 10.00").1, Some(NOW + 6 * D));
+        assert_eq!(quick_add("libur 5 jan").1, Some(from_local((2027, 1, 5, 9, 0), WIB)), "a month gone this year is next year's");
+        assert_eq!(quick_add("x tgl 31 feb"), ("x feb".into(), Some(from_local((2026, 12, 31, 9, 0), WIB)), Priority::None), "no 31 Nov: 31 Des; feb stays a word");
+    }
+
+    #[test]
+    fn quick_add_times() {
+        assert_eq!(quick_add("telepon 3 sore").1, Some(NOW + 5 * H));
+        assert_eq!(quick_add("makan 12 siang").1, Some(NOW + 2 * H));
+        assert_eq!(quick_add("olahraga 9 pagi").1, Some(NOW + 23 * H), "a time gone today is tomorrow's");
+        assert_eq!(quick_add("nonton jam 9.30 malam").1, Some(NOW + 11 * H + 30 * 60));
+        assert_eq!(quick_add("x jam 21").1, Some(NOW + 11 * H));
+    }
+
+    #[test]
+    fn quick_add_leaves_unknown_words_in_the_title() {
+        for s in ["jam tangan baru", "tgl merah", "5 apel", "!penting", "x 25:00", "x jam 25", "x 9.5", "beli 2 roti"] {
+            assert_eq!(quick_add(s), (s.into(), None, Priority::None), "{s}");
+        }
+        // Only the first day and time count; a second stays a word.
+        assert_eq!(quick_add("besok lusa").0, "lusa");
+        // Nothing left: the typed text stays the title.
+        assert_eq!(quick_add("besok 14.00"), ("besok 14.00".into(), Some(NOW + 28 * H), Priority::None));
+    }
+
+    #[test]
+    fn quick_add_today_without_a_time_past_the_default_takes_the_next_hour() {
+        assert_eq!(quick_add("x hari ini").1, Some(NOW + H));
+        assert_eq!(parse_task("x hari ini", NOW, WIB, 17 * 60).due, Some(NOW + 7 * H));
+    }
+
+    #[test]
+    fn quick_chip_shows_what_was_read() {
+        assert_eq!(quick_chip(&parse_task("a besok 14.00 !1", NOW, WIB, 540), NOW, WIB).as_deref(), Some("Besok 14.00 · Prioritas tinggi"));
+        assert_eq!(quick_chip(&parse_task("a !rendah", NOW, WIB, 540), NOW, WIB).as_deref(), Some("Prioritas rendah"));
+        assert_eq!(quick_chip(&parse_task("a", NOW, WIB, 540), NOW, WIB), None);
     }
 
     #[test]

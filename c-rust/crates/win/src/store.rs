@@ -210,9 +210,9 @@ impl Store {
                     }
                 }
             }
-            Edit::AddTask { id, group, parent, title: t, due } => {
-                let sql = "INSERT INTO tasks(id, group_id, parent_task_id, title, due_at, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)";
-                tx.execute(sql, params![id, group, parent, title(t), due, now])?;
+            Edit::AddTask { id, group, parent, title: t, due, priority } => {
+                let sql = "INSERT INTO tasks(id, group_id, parent_task_id, title, due_at, priority, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)";
+                tx.execute(sql, params![id, group, parent, title(t), due, *priority as i64, now])?;
                 if due.is_some() {
                     add_reminders(&tx, id, &DEFAULT_OFFSETS, *due, now)?;
                 }
@@ -449,8 +449,17 @@ mod tests {
     }
 
     fn add_task(s: &mut Store, n: u32, group: &str, parent: Option<u32>, due: Option<i64>) {
-        let e = Edit::AddTask { id: id(n), group: group.into(), parent: parent.map(id), title: format!("t{n}"), due };
+        let e = Edit::AddTask { id: id(n), group: group.into(), parent: parent.map(id), title: format!("t{n}"), due, priority: Priority::None };
         s.apply(&e, NOW).unwrap();
+    }
+
+    #[test]
+    fn a_quick_added_task_keeps_its_priority() {
+        let d = dir("quick-priority");
+        let (mut s, _) = Store::open(&d, NOW).unwrap();
+        let e = Edit::AddTask { id: id(1), group: tugas(&s), parent: None, title: "a".into(), due: Some(NOW + 3600), priority: Priority::High };
+        s.apply(&e, NOW).unwrap();
+        assert_eq!(s.load().unwrap().tasks[0].priority, Priority::High);
     }
 
     #[test]
@@ -493,7 +502,7 @@ mod tests {
         let d = dir("blank");
         let (mut s, _) = Store::open(&d, NOW).unwrap();
         let (t, c) = (tugas(&s), catatan(&s));
-        s.apply(&Edit::AddTask { id: id(1), group: t.clone(), parent: None, title: " ".into(), due: None }, NOW).unwrap();
+        s.apply(&Edit::AddTask { id: id(1), group: t.clone(), parent: None, title: " ".into(), due: None, priority: Priority::None }, NOW).unwrap();
         s.apply(&Edit::AddNote { id: id(2), group: c, title: String::new(), body: String::new() }, NOW).unwrap();
         add_task(&mut s, 3, &t, None, None);
         for n in 1..=3 {
@@ -552,7 +561,7 @@ mod tests {
         let d = dir("blankrem");
         let (mut s, _) = Store::open(&d, NOW).unwrap();
         let t = tugas(&s);
-        let e = Edit::AddTask { id: id(1), group: t, parent: None, title: String::new(), due: None };
+        let e = Edit::AddTask { id: id(1), group: t, parent: None, title: String::new(), due: None, priority: Priority::None };
         s.apply(&e, NOW).unwrap();
         s.apply(&Edit::SetReminders { task: id(1), offsets: vec![15] }, NOW).unwrap();
         s.apply(&Edit::Delete { id: id(1) }, NOW).unwrap();
@@ -685,7 +694,7 @@ mod tests {
         let d = dir("title");
         let (mut s, _) = Store::open(&d, NOW).unwrap();
         let t = tugas(&s);
-        s.apply(&Edit::AddTask { id: id(1), group: t, parent: None, title: "é".repeat(400), due: None }, NOW).unwrap();
+        s.apply(&Edit::AddTask { id: id(1), group: t, parent: None, title: "é".repeat(400), due: None, priority: Priority::None }, NOW).unwrap();
         assert_eq!(s.load().unwrap().tasks[0].title.chars().count(), 300);
         drop(s);
         let _ = std::fs::remove_dir_all(&d);

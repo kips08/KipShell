@@ -1475,7 +1475,7 @@ mod tests {
         };
         let id = "{00000000-0000-0000-0000-0000000000B1}".to_owned();
         let sys = System::store_only(dir.clone());
-        sys.send(system::Command::Todo(Edit::AddTask { id: id.clone(), group, title: "Beli susu".into(), due: None, parent: None }));
+        sys.send(system::Command::Todo(Edit::AddTask { id: id.clone(), group, title: "Beli susu".into(), due: None, parent: None, priority: Default::default() }));
         TEST_SYSTEM.with(|s| *s.borrow_mut() = Some(sys));
         let waited = std::rc::Rc::new(Cell::new(std::time::Duration::MAX));
         let seen = waited.clone();

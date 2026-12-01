@@ -9,7 +9,7 @@ use island_core::bar::Rgb;
 use island_core::control_layout::Rect;
 use island_core::motion::{pop_open, OPEN_SCALE};
 use island_core::search::{self, Hit, Kind};
-use island_core::todo::{Edit, Quick};
+use island_core::todo::{self, Edit, Quick};
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -125,23 +125,36 @@ fn apps() -> Arc<Vec<(String, String)>> {
     APPS.lock().ok().and_then(|a| a.as_ref().map(|(_, l)| l.clone())).unwrap_or_default()
 }
 
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A "+ " line read for its deadline and priority.
+fn parse_typed(typed: &str) -> todo::Parsed {
+    todo::parse_task(typed, unix_now(), crate::clock::local_offset(), todo::DEFAULT_DUE_MIN)
+}
+
 /// Recomputes the results for what is typed; the first row is selected once something is.
 fn refresh(s: &mut Search) {
     let terms = search::terms(&s.text);
     let mut hits: Vec<Hit> = apps().iter().map(|(name, path)| Hit { kind: Kind::App, label: name.clone(), detail: String::new(), key: path.clone() }).collect();
     if let Some(b) = &s.snap.board {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-        hits.extend(search::board_hits(b, terms, now, crate::clock::local_offset()));
+        hits.extend(search::board_hits(b, terms, unix_now(), crate::clock::local_offset()));
     }
     hits.extend(search::actions(s.snap.dnd));
+    // The to-do row shows what was read from the line ("Besok 14.00 · Prioritas tinggi") where "Enter" would be.
     let add = match search::quick(&s.text) {
-        Some(Quick::Task(t)) => Some(format!("Tambah to-do: {t}")),
-        Some(Quick::Note(t)) => Some(format!("Catatan baru: {t}")),
+        Some(Quick::Task(t)) => {
+            let p = parse_typed(&t);
+            let chip = todo::quick_chip(&p, unix_now(), crate::clock::local_offset());
+            Some((format!("Tambah to-do: {}", p.title), chip.unwrap_or_else(|| "Enter".into())))
+        }
+        Some(Quick::Note(t)) => Some((format!("Catatan baru: {t}"), "Enter".into())),
         _ => None,
     };
     s.hits = search::rank(terms, hits, search::MAX_ROWS - usize::from(add.is_some()));
-    if let Some(label) = add {
-        s.hits.insert(0, Hit { kind: Kind::Action, label, detail: "Enter".into(), key: search::ADD.into() });
+    if let Some((label, detail)) = add {
+        s.hits.insert(0, Hit { kind: Kind::Action, label, detail, key: search::ADD.into() });
     }
     s.sel = search::first_selected(terms, s.hits.len());
 }
@@ -294,7 +307,10 @@ fn run(hit: Hit, text: &str, dnd: Option<bool>) {
         (_, search::ADD) => {
             let Some(id) = crate::popover::todo::new_id() else { return };
             let edit = match search::quick(text) {
-                Some(Quick::Task(title)) => Edit::AddTask { id, group: crate::store::TUGAS.into(), parent: None, title, due: None },
+                Some(Quick::Task(typed)) => {
+                    let p = parse_typed(&typed);
+                    Edit::AddTask { id, group: crate::store::TUGAS.into(), parent: None, title: p.title, due: p.due, priority: p.priority }
+                }
                 Some(Quick::Note(title)) => Edit::AddNote { id, group: crate::store::CATATAN.into(), title, body: String::new() },
                 _ => return,
             };

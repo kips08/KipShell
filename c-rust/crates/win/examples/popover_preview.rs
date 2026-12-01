@@ -1,6 +1,6 @@
 //! Opens one popover page under a fake bar item with sample values, for screenshots.
 //! Usage: popover_preview [control|battery|usage|weather|calendar|todo|todo-error|search] [seconds] [glass]
-//! search: the Alt+Space panel; PREVIEW_QUERY types into it.
+//! search: the Alt+Space panel; PREVIEW_QUERY types into it (and into the to-do page's quick add).
 
 use island_core::weather::Weather;
 use island_win::popover::{self, PageId};
@@ -144,6 +144,19 @@ fn main() {
         }
     } else {
         popover::toggle(page, slot, 36.0, (0.0, width), scale, snap, ignore, closed);
+        if let Ok(q) = std::env::var("PREVIEW_QUERY") {
+            use windows::core::w;
+            use windows::Win32::Foundation::{LPARAM, WPARAM};
+            use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CHAR};
+            // SAFETY: posts characters to our own popover window, found by its class.
+            unsafe {
+                if let Ok(h) = FindWindowW(w!("KipShellPopover"), None) {
+                    for c in q.encode_utf16() {
+                        let _ = PostMessageW(h, WM_CHAR, WPARAM(c as usize), LPARAM(0));
+                    }
+                }
+            }
+        }
     }
     let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
     let mut msg = MSG::default();

@@ -29,6 +29,8 @@ const FILL: f32 = 0.2;
 const HOLD: f32 = 0.15;
 const RING: f32 = 8.0;
 const CHECK_W: f32 = 32.0;
+/// The parsed deadline and priority inside the quick-add box.
+const CHIP: Font = Font::Sized(Face::Text, false, 105);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Spot {
@@ -167,7 +169,10 @@ impl Todo {
     fn submit(&mut self) {
         let Some(id) = new_id() else { return };
         let edit = match todo::parse_quick(&self.text) {
-            Quick::Task(title) => Edit::AddTask { id, group: TUGAS.into(), parent: None, title, due: None },
+            Quick::Task(typed) => {
+                let p = todo::parse_task(&typed, now_secs(), crate::clock::local_offset(), todo::DEFAULT_DUE_MIN);
+                Edit::AddTask { id, group: TUGAS.into(), parent: None, title: p.title, due: p.due, priority: p.priority }
+            }
             Quick::Note(title) => Edit::AddNote { id, group: CATATAN.into(), title, body: String::new() },
             Quick::Nothing => return,
         };
@@ -199,6 +204,17 @@ impl Todo {
                 ui.label("|", Font::Value, (text_r.0 - 3.0, text_r.1, text_r.2, text_r.3), false, 0.95);
             }
             return;
+        }
+        // What the line will set ("Besok 14.00 · Prioritas tinggi") sits at the field's right end.
+        let mut text_r = text_r;
+        if let Quick::Task(typed) = todo::parse_quick(&self.text) {
+            let (now, offset) = (now_secs(), crate::clock::local_offset());
+            if let Some(chip) = todo::quick_chip(&todo::parse_task(&typed, now, offset, todo::DEFAULT_DUE_MIN), now, offset) {
+                let w = ui.canvas.measure(&chip, CHIP) / ui.scale;
+                let chip_r = ui.at((text_r.2 - w, input.1, text_r.2, input.3));
+                ui.canvas.text_in(&chip, CHIP, chip_r, true, ACCENT, ui.alpha);
+                text_r.2 = (text_r.2 - w - 8.0).max(text_r.0 + 40.0);
+            }
         }
         // The end of what was typed stays in view, the caret after it.
         let room = (text_r.2 - text_r.0) * ui.scale;
@@ -493,12 +509,30 @@ mod tests {
         "#ide".chars().for_each(|c| assert!(p.char(c, now)));
         assert!(p.key(0x0D, &v, now));
         match &sent()[..] {
-            [Command::Todo(Edit::AddTask { id, group, title, due: None, parent: None }), Command::Todo(Edit::AddNote { id: n, group: g, title: nt, .. })] => {
+            [Command::Todo(Edit::AddTask { id, group, title, due: None, parent: None, .. }), Command::Todo(Edit::AddNote { id: n, group: g, title: nt, .. })] => {
                 assert!(todo::is_id(id) && todo::is_id(n) && id != n);
                 assert_eq!((group.as_str(), title.as_str(), g.as_str(), nt.as_str()), (TUGAS, "Beli susu", CATATAN, "ide"));
             }
             other => panic!("unexpected {} commands", other.len()),
         }
         assert!(p.text.is_empty());
+    }
+
+    #[test]
+    fn quick_add_reads_the_deadline_and_priority() {
+        let v = snap(vec![]);
+        let mut p = Todo::new(capture);
+        let now = Instant::now();
+        "beli susu besok 14.00 !tinggi".chars().for_each(|c| assert!(p.char(c, now)));
+        assert!(p.key(0x0D, &v, now));
+        match &sent()[..] {
+            [Command::Todo(Edit::AddTask { title, due: Some(due), priority: todo::Priority::High, .. })] => {
+                assert_eq!(title, "beli susu");
+                let (.., hh, mm) = todo::local_parts(*due, crate::clock::local_offset());
+                assert_eq!((hh, mm), (14, 0));
+                assert!(*due > now_secs());
+            }
+            other => panic!("unexpected {} commands", other.len()),
+        }
     }
 }
