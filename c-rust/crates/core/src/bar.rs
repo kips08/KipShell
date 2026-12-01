@@ -64,6 +64,31 @@ pub fn is_shell_overlay(exe_file_name: &str) -> bool {
     SHELL.contains(&exe_file_name.to_ascii_lowercase().as_str())
 }
 
+/// A shell window in front, which the bar names itself instead of by its exe's description.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShellApp {
+    Desktop,
+    /// Start and its search ("Search Host" otherwise).
+    Start,
+    /// A passing shell surface (notification center, quick settings, the hidden taskbar):
+    /// the bar keeps the app the user was in.
+    Keep,
+}
+
+/// None for an ordinary app window (File Explorer windows included).
+pub fn shell_app(exe_file_name: &str, class: &str) -> Option<ShellApp> {
+    match class {
+        "Progman" | "WorkerW" => return Some(ShellApp::Desktop),
+        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => return Some(ShellApp::Keep),
+        _ => {}
+    }
+    match exe_file_name.to_ascii_lowercase().as_str() {
+        "searchhost.exe" | "startmenuexperiencehost.exe" => Some(ShellApp::Start),
+        "shellexperiencehost.exe" | "shellhost.exe" => Some(ShellApp::Keep),
+        _ => None,
+    }
+}
+
 /// 0..1, the mod's weights (L2768).
 pub fn luminance(c: Rgb) -> f32 {
     (0.299 * c.0 as f32 + 0.587 * c.1 as f32 + 0.114 * c.2 as f32) / 255.0
@@ -169,5 +194,20 @@ mod tests {
     fn app_label_drops_a_title_equal_to_the_name() {
         assert_eq!(app_label("Notepad", "Notepad"), "Notepad");
         assert_eq!(app_label("Notepad", ""), "Notepad");
+    }
+
+    #[test]
+    fn shell_windows_get_a_proper_name_or_keep_the_previous_app() {
+        assert_eq!(shell_app("SearchHost.exe", "Windows.UI.Core.CoreWindow"), Some(ShellApp::Start));
+        assert_eq!(shell_app("StartMenuExperienceHost.exe", "Windows.UI.Core.CoreWindow"), Some(ShellApp::Start));
+        assert_eq!(shell_app("ShellExperienceHost.exe", "Windows.UI.Core.CoreWindow"), Some(ShellApp::Keep));
+        assert_eq!(shell_app("ShellHost.exe", "ControlCenterWindow"), Some(ShellApp::Keep));
+        assert_eq!(shell_app("explorer.exe", "Progman"), Some(ShellApp::Desktop));
+        assert_eq!(shell_app("explorer.exe", "WorkerW"), Some(ShellApp::Desktop));
+        assert_eq!(shell_app("explorer.exe", "Shell_TrayWnd"), Some(ShellApp::Keep));
+        assert_eq!(shell_app("explorer.exe", "Shell_SecondaryTrayWnd"), Some(ShellApp::Keep));
+        // File Explorer windows are an app like any other.
+        assert_eq!(shell_app("explorer.exe", "CabinetWClass"), None);
+        assert_eq!(shell_app("chrome.exe", "Chrome_WidgetWin_1"), None);
     }
 }

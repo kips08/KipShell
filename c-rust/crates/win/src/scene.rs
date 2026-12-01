@@ -2,7 +2,7 @@
 //! a fullscreen app, the cursor at the top edge, and the app in front.
 //! Nothing here sends messages to other windows, so a hung app can't stall the bar.
 
-use island_core::bar::{is_shell_overlay, Rgb, Scene};
+use island_core::bar::{is_shell_overlay, shell_app, Rgb, Scene, ShellApp};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
@@ -277,34 +277,33 @@ pub(crate) fn window_text(hwnd: HWND) -> String {
 }
 
 /// The app in front: its display name and window title. None when it is one of ours
-/// (the tray grid, a dock menu): the bar keeps showing the app the user was in.
+/// (the tray grid, a dock menu) or a passing shell surface: the bar keeps showing the app the user was in.
 pub fn focused() -> Option<Focused> {
     // SAFETY: plain queries.
     let (front, own) = unsafe { (GetForegroundWindow(), GetCurrentProcessId()) };
-    if !front.is_invalid() && window_pid(front) == own {
+    if front.is_invalid() {
+        return Some(Focused::default());
+    }
+    if window_pid(front) == own {
         return None;
     }
-    Some(focused_window())
-}
-
-fn focused_window() -> Focused {
-    // SAFETY: plain query.
-    let front = unsafe { GetForegroundWindow() };
-    if front.is_invalid() {
-        return Focused::default();
-    }
-    if matches!(class_name(front).as_str(), "Progman" | "WorkerW") {
-        return Focused { name: "Desktop".into(), title: String::new(), is_desktop: true };
+    let path = process_path(window_pid(front));
+    let exe = path.as_deref().map_or("", |p| p.rsplit('\\').next().unwrap_or(p));
+    match shell_app(exe, &class_name(front)) {
+        Some(ShellApp::Desktop) => return Some(Focused { name: "Desktop".into(), title: String::new(), is_desktop: true }),
+        Some(ShellApp::Start) => return Some(Focused { name: "Start".into(), title: String::new(), is_desktop: false }),
+        Some(ShellApp::Keep) => return None,
+        None => {}
     }
     let title = window_text(front);
-    let Some(path) = process_path(window_pid(front)) else {
-        return Focused { name: title, title: String::new(), is_desktop: false };
+    let Some(path) = path else {
+        return Some(Focused { name: title, title: String::new(), is_desktop: false });
     };
     if path.to_ascii_lowercase().ends_with("\\applicationframehost.exe") {
         // Store apps run inside this host; their title is the app's name.
-        return Focused { name: title, title: String::new(), is_desktop: false };
+        return Some(Focused { name: title, title: String::new(), is_desktop: false });
     }
-    Focused { name: app_name(&path), title, is_desktop: false }
+    Some(Focused { name: app_name(&path), title, is_desktop: false })
 }
 
 static NOTIFY_HWND: AtomicIsize = AtomicIsize::new(0);
