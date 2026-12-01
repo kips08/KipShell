@@ -1,5 +1,5 @@
-//! The Notes & To-do window (spec "Jendela"): a normal window with a dark Mica title bar; the
-//! sidebar, list and detail are drawn with Direct2D, text is typed into native EDITs and date/time
+//! The Notes & To-do window (spec "Jendela"): a normal resizable window whose title bar is drawn
+//! (macOS traffic lights, `island_core::chrome`); the sidebar, list and detail are drawn with Direct2D, text is typed into native EDITs and date/time
 //! pickers. The window only reads `Board` snapshots and sends `Command::Todo` edits. Typing is
 //! saved 0.5 s after it stops, and at once on item switch, close and exit. Text is never logged.
 
@@ -11,6 +11,7 @@ use crate::store::{CATATAN, TUGAS};
 use crate::system::Command;
 use controls::{FIELD, TEXT};
 use island_core::bar::Rgb;
+use island_core::chrome::{self, Light, LIGHTS};
 use island_core::control_layout::Rect;
 use island_core::todo::{self, Board, Bucket, Edit, Id, Kind, Note, Priority, Repeat, Task, View, OFFSET_CHOICES, TITLE_MAX};
 use std::cell::{Cell, RefCell};
@@ -19,19 +20,19 @@ use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, DeleteObject, EndPaint, InvalidateRect, MonitorFromRect, ScreenToClient, SetBkColor, SetTextColor, HDC, HFONT, MONITOR_DEFAULTTONULL, PAINTSTRUCT,
+    BeginPaint, ClientToScreen, DeleteObject, EndPaint, InvalidateRect, MonitorFromRect, ScreenToClient, SetBkColor, SetTextColor, HDC, HFONT, MONITOR_DEFAULTTONULL, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{NMHDR, DTN_DATETIMECHANGE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DELETE, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetClientRect, GetCursorPos, GetWindowPlacement, IsIconic, KillTimer,
-    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPlacement, SetWindowPos, ShowWindow, TrackPopupMenu, CS_HREDRAW, CS_VREDRAW, EN_CHANGE,
-    EN_KILLFOCUS, MF_CHECKED, MF_SEPARATOR, MF_STRING, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_RESTORE, SW_SHOWNA, SW_SHOWNORMAL, TPM_RETURNCMD,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetClientRect, GetCursorPos, GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, KillTimer,
+    PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPlacement, SetWindowPos, ShowWindow, TrackPopupMenu, CS_HREDRAW, CS_VREDRAW, EN_CHANGE,
+    EN_KILLFOCUS, MF_CHECKED, MF_SEPARATOR, MF_STRING, MINMAXINFO, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA, SW_SHOWNORMAL, TPM_RETURNCMD,
     WA_INACTIVE, WINDOWPLACEMENT, WM_ACTIVATE, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NOTIFY, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN,
-    WS_OVERLAPPEDWINDOW,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_NOTIFY, WM_PAINT, WM_RBUTTONUP, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN,
+    WS_OVERLAPPEDWINDOW, HTCAPTION, HTCLIENT, HTTOP,
 };
 
 const CLASS: PCWSTR = w!("KipShellNotes");
@@ -45,7 +46,9 @@ const SAVE_MS: u32 = 500;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const PAD: f32 = 24.0;
 const HEADER: f32 = 56.0;
-const SIDE_TOP: f32 = 56.0;
+/// The sidebar starts below the traffic lights.
+const CHROME: f32 = 40.0;
+const SIDE_TOP: f32 = 56.0 + CHROME;
 const SIDE_ROW: f32 = 30.0;
 const TASK_ROW: f32 = 52.0;
 const NOTE_ROW: f32 = 56.0;
@@ -126,6 +129,7 @@ enum Spot {
     Pin,
     SubCheck(usize),
     SubDelete(usize),
+    Light(Light),
 }
 
 /// The selected item's choices, kept apart from the board: a snapshot that is behind must not
@@ -164,6 +168,8 @@ struct Win {
     rows: Vec<Item>,
     naming: Option<(Naming, Rect)>,
     dirty: bool,
+    /// The window is the foreground one (the lights are grey otherwise).
+    active: bool,
 }
 
 /// The child controls and their fonts (plain handles, copied out so no borrow is held while they are messaged).
@@ -478,7 +484,7 @@ fn detail_of(w: &mut Win, width: f32, height: f32) -> Detail {
 fn control_rects(w: &mut Win, width: f32, height: f32) -> [Option<Rect>; 7] {
     let d = detail_of(w, width, height);
     let mut r = [None; 7];
-    r[0] = Some((40.0, 20.0, SIDEBAR - 18.0, 38.0));
+    r[0] = Some((40.0, 20.0 + CHROME, SIDEBAR - 18.0, 38.0 + CHROME));
     match d.mode {
         Mode::Task => {
             r[1] = Some(d.title);
@@ -629,12 +635,10 @@ fn create() -> windows::core::Result<HWND> {
         RegisterClassW(&class);
         CreateWindowExW(Default::default(), CLASS, w!("Notes & To-do"), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, h, HWND::default(), None, instance, None)?
     };
-    // SAFETY: DWM attributes on our own window from locals: dark title bar, Mica backdrop.
+    // SAFETY: a DWM attribute on our own window from a local: dark frame (border, system menu).
     unsafe {
         let dark: u32 = 1;
         let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(20), &dark as *const _ as *const _, 4);
-        let mica: u32 = 2; // DWMSBT_MAINWINDOW
-        let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(38), &mica as *const _ as *const _, 4);
     }
     // SAFETY: reads our own window's DPI.
     let scale = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
@@ -669,6 +673,7 @@ fn create() -> windows::core::Result<HWND> {
             rows: Vec::new(),
             naming: None,
             dirty: false,
+            active: true,
         })
     });
     restore_rect(hwnd);
@@ -939,12 +944,13 @@ fn hover_fill(w: &mut Win, spot: &Spot, r: Rect, radius: f32) {
 fn draw_sidebar(w: &mut Win, height: f32, now: i64, offset: i64) {
     let s = w.scale;
     w.canvas.fill(px(s, (0.0, 0.0, SIDEBAR, height)), SIDE_BG, 1.0);
-    w.canvas.rounded(px(s, (12.0, 14.0, SIDEBAR - 12.0, 44.0)), 8.0 * s, controls::SEARCH, 1.0, None);
-    w.canvas.centered("\u{E721}", ICON_SMALL, px(s, (16.0, 14.0, 38.0, 44.0)), TEXT, 0.6);
+    draw_lights(w);
+    w.canvas.rounded(px(s, (12.0, 14.0 + CHROME, SIDEBAR - 12.0, 44.0 + CHROME)), 8.0 * s, controls::SEARCH, 1.0, None);
+    w.canvas.centered("\u{E721}", ICON_SMALL, px(s, (16.0, 14.0 + CHROME, 38.0, 44.0 + CHROME)), TEXT, 0.6);
     let bottom = height - 48.0;
     let board = w.board.clone();
     let lines = sidebar(&board, now, offset);
-    w.canvas.clip(px(s, (0.0, 52.0, SIDEBAR, bottom)));
+    w.canvas.clip(px(s, (0.0, 52.0 + CHROME, SIDEBAR, bottom)));
     let mut y = SIDE_TOP - w.scroll[0];
     for line in &lines {
         match line {
@@ -954,7 +960,7 @@ fn draw_sidebar(w: &mut Win, height: f32, now: i64, offset: i64) {
             }
             SideLine::Entry { side, label, glyph, depth, count } => {
                 let r = (8.0, y, SIDEBAR - 8.0, y + SIDE_ROW);
-                if r.3 > 52.0 && r.1 < bottom {
+                if r.3 > 52.0 + CHROME && r.1 < bottom {
                     w.spots.push((Spot::Side(side.clone()), r));
                 }
                 if *side == w.side && w.query.trim().is_empty() {
@@ -990,6 +996,39 @@ fn draw_sidebar(w: &mut Win, height: f32, now: i64, offset: i64) {
         w.canvas.rounded(px(s, r), 6.0 * s, FIELD, 1.0, Some((ACCENT, 1.0)));
     }
     w.canvas.line((SIDEBAR * s, 0.0), (SIDEBAR * s, height * s), WHITE, 0.06, 1.0);
+}
+
+/// The close, minimize and zoom dots; hovering any shows all three glyphs, like macOS.
+fn draw_lights(w: &mut Win) {
+    let s = w.scale;
+    let lit = matches!(w.hover, Some(Spot::Light(_)));
+    for l in LIGHTS {
+        w.spots.push((Spot::Light(l), chrome::light_rect(l)));
+        let (x, y) = chrome::light_center(l);
+        let fill = match l {
+            _ if !w.active && !lit => Rgb(78, 78, 84),
+            Light::Close => Rgb(255, 95, 87),
+            Light::Minimize => Rgb(254, 188, 46),
+            Light::Zoom => Rgb(40, 200, 64),
+        };
+        w.canvas.circle((x * s, y * s), chrome::LIGHT_R * s, fill, 1.0);
+        if !lit {
+            continue;
+        }
+        let (x, y, k, width) = (x * s, y * s, 3.0 * s, 1.3 * s);
+        let ink = Rgb(0, 0, 0);
+        match l {
+            Light::Close => {
+                w.canvas.line((x - k, y - k), (x + k, y + k), ink, 0.6, width);
+                w.canvas.line((x - k, y + k), (x + k, y - k), ink, 0.6, width);
+            }
+            Light::Minimize => w.canvas.line((x - k - 0.5 * s, y), (x + k + 0.5 * s, y), ink, 0.6, width),
+            Light::Zoom => {
+                w.canvas.line((x - k - 0.5 * s, y), (x + k + 0.5 * s, y), ink, 0.6, width);
+                w.canvas.line((x, y - k - 0.5 * s), (x, y + k + 0.5 * s), ink, 0.6, width);
+            }
+        }
+    }
 }
 
 fn ring(w: &mut Win, center: (f32, f32), done: bool, lit: bool) {
@@ -1468,6 +1507,16 @@ fn picked_due() {
 
 fn click(hwnd: HWND, spot: Spot) {
     match spot {
+        Spot::Light(l) => {
+            // SAFETY: closes, minimizes or zooms our own window; no borrow held.
+            unsafe {
+                match l {
+                    Light::Close => drop(PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0))),
+                    Light::Minimize => drop(ShowWindow(hwnd, SW_MINIMIZE)),
+                    Light::Zoom => drop(ShowWindow(hwnd, if IsZoomed(hwnd).as_bool() { SW_RESTORE } else { SW_MAXIMIZE })),
+                }
+            }
+        }
         Spot::Side(side) => {
             let changed = with(|w| {
                 let changed = w.side != side || !w.query.is_empty();
@@ -1706,7 +1755,55 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             }
         }
         WM_TIMER if wparam.0 == SAVE_TIMER => flush(),
-        WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => flush(),
+        WM_ACTIVATE => {
+            let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
+            with(|w| w.active = active);
+            if !active {
+                flush();
+            }
+            invalidate();
+        }
+        // No caption: the client starts at the window's top (the side and bottom frames stay
+        // native, for resizing and snap); maximized, it drops by the frame so it stays on screen.
+        WM_NCCALCSIZE => {
+            // The proposed client rect comes first either way (a RECT, or NCCALCSIZE_PARAMS.rgrc[0]).
+            let p = lparam.0 as *mut RECT;
+            // SAFETY: lparam points at the rect Windows passes for this message; read and
+            // written only through the raw pointer, around the default handling that fills it.
+            unsafe {
+                let (top, left) = ((*p).top, (*p).left);
+                DefWindowProcW(hwnd, msg, wparam, lparam);
+                let frame = (*p).left - left;
+                (*p).top = top + if IsZoomed(hwnd).as_bool() { frame } else { 0 };
+            }
+        }
+        WM_NCHITTEST => {
+            // SAFETY: default hit testing (side and bottom frames) with our own arguments.
+            let native = unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            if native.0 != HTCLIENT as isize {
+                return native;
+            }
+            let mut pt = POINT { x: (lparam.0 & 0xFFFF) as i16 as i32, y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 };
+            let (mut wr, mut origin) = (RECT::default(), POINT::default());
+            // SAFETY: reads our own window's rect and client origin, and converts a point, into locals.
+            let zoomed = unsafe {
+                let _ = GetWindowRect(hwnd, &mut wr);
+                let _ = ClientToScreen(hwnd, &mut origin);
+                let _ = ScreenToClient(hwnd, &mut pt);
+                IsZoomed(hwnd).as_bool()
+            };
+            let hit = with(|w| {
+                let p = (pt.x as f32 / w.scale, pt.y as f32 / w.scale);
+                let on_spot = w.spots.iter().any(|(_, r)| inside(p, *r));
+                // The top resize edge is as thick as the native side frame.
+                chrome::hit(p, list_end(client_dip(w).0), (origin.x - wr.left) as f32 / w.scale, zoomed, on_spot)
+            });
+            return LRESULT(match hit {
+                Some(chrome::Hit::Top) => HTTOP,
+                Some(chrome::Hit::Caption) => HTCAPTION,
+                _ => HTCLIENT,
+            } as isize);
+        }
         WM_CLOSE => destroy(),
         WM_KEYDOWN if wparam.0 as u16 == VK_DELETE.0 => {
             // SAFETY: reads which window has the keyboard focus.
