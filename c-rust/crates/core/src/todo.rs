@@ -345,6 +345,8 @@ pub fn parse_task(s: &str, now: i64, offset: i64, default_min: u32) -> Parsed {
                 ("lusa", _) => Some((1, today + 2)),
                 // "minggu depan" is "next week": not a day.
                 (_, Some(_)) if matches!(word(i + 1), "depan" | "ini" | "lalu") => None,
+                // "2 minggu", "tiap minggu", "akhir minggu": the week, not Sunday.
+                (_, Some(_)) if i > 0 && (number(word(i - 1)).is_some() || matches!(word(i - 1), "tiap" | "setiap" | "akhir")) => None,
                 (_, Some(k)) => {
                     let ahead = (k as i64 - i64::from(calendar::weekday(ty, tm, td))).rem_euclid(7);
                     Some((1, today + if ahead == 0 { 7 } else { ahead }))
@@ -1035,6 +1037,10 @@ mod tests {
         assert_eq!(quick_add("minggu 8 malam").1, Some(NOW + 7 * D + 10 * H));
         // "minggu depan" is "next week", not a day: left alone.
         assert_eq!(quick_add("rapat minggu depan"), ("rapat minggu depan".into(), None, Priority::None));
+        // "minggu" is also "week": after a number or tiap/setiap/akhir it is no day.
+        for s in ["selesai dalam 2 minggu", "olahraga tiap minggu", "cuci mobil setiap minggu", "libur akhir minggu", "3 minggu lagi"] {
+            assert_eq!(quick_add(s), (s.into(), None, Priority::None), "{s}");
+        }
     }
 
     #[test]
