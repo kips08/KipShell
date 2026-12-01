@@ -1,6 +1,7 @@
 //! Opens one popover page under a fake bar item with sample values, for screenshots.
 //! Usage: popover_preview [control|battery|usage|weather|calendar|todo|todo-error|search] [seconds] [glass]
 //! search: the Alt+Space panel; PREVIEW_QUERY types into it (and into the to-do page's quick add).
+//! PREVIEW_EMPTY=1: no notifications and no to-dos (the empty states).
 
 use island_core::weather::Weather;
 use island_win::popover::{self, PageId};
@@ -134,6 +135,10 @@ fn main() {
         stripes.present(hwnd, width as i32 - sw, 0, 1.0).unwrap();
     }
     let mut snap = sample();
+    // PREVIEW_EMPTY: no notifications and no to-dos, for the empty states.
+    if std::env::var("PREVIEW_EMPTY").is_ok() {
+        (snap.notices, snap.board) = (Some(Vec::new()), Some(std::sync::Arc::default()));
+    }
     if std::env::args().nth(1).as_deref() == Some("todo-error") {
         (snap.board, snap.store_error) = (None, true);
     }

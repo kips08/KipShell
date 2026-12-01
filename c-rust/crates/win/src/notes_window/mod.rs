@@ -1034,13 +1034,13 @@ fn draw_list(w: &mut Win, width: f32, height: f32, now: i64, offset: i64) {
     }
     w.rows.clear();
     if lines.is_empty() {
-        let text = match (&w.side, w.query.trim().is_empty()) {
-            (_, false) => "Tidak ditemukan",
-            (Side::Notes(_), _) => "Belum ada catatan",
-            (Side::Deleted, _) => "Kosong",
-            _ => "Tidak ada to-do",
+        let (glyph, text) = match (&w.side, w.query.trim().is_empty()) {
+            (_, false) => ("\u{E721}", "Tidak ditemukan"),
+            (Side::Notes(_), _) => ("\u{E70B}", "Belum ada catatan"),
+            (Side::Deleted, _) => ("\u{E74D}", "Kosong"),
+            _ => ("\u{E930}", "Tidak ada to-do"),
         };
-        w.canvas.centered(text, ROW_FONT, px(s, (x0, HEADER + 40.0, x1, HEADER + 70.0)), TEXT, 0.45);
+        w.canvas.empty_line(px(s, (x0, HEADER + 40.0, x1, HEADER + 70.0)), glyph, ICON, text, ROW_FONT, TEXT, 0.45);
     }
     w.canvas.clip(px(s, (x0, HEADER, x1, height)));
     let selected = w.draft.as_ref().map(|d| d.item.clone());

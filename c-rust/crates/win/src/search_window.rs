@@ -259,7 +259,7 @@ fn render(s: &mut Search) {
     let (label, small) = (Font::Sized(Face::Text, false, 140), Font::Sized(Face::Text, false, 120));
     for (l, y0, y1) in lines(&s.hits) {
         match l {
-            Line::Empty => ui.label("Tidak ada hasil", label, (24.0, y0, WIDTH - 24.0, y1), false, 0.6),
+            Line::Empty => ui.empty((24.0, y0, WIDTH - 24.0, y1), "\u{E721}", "Tidak ada hasil"),
             Line::Header(kind) => ui.label(search::section_title(kind), Font::Sized(Face::Text, true, 110), (24.0, y0 + 6.0, WIDTH - 24.0, y1), false, 0.6),
             Line::Row(i) => {
                 let hit = &s.hits[i];

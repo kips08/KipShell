@@ -87,6 +87,13 @@ impl Ui<'_> {
         self.canvas.text_in(s, font, rr, right, WHITE, crate::glass::text_alpha(alpha) * self.alpha);
     }
 
+    /// An empty list: a glyph and one faint line, centred in `r`.
+    pub fn empty(&mut self, r: Rect, glyph: &str, text: &str) {
+        let rr = self.at(r);
+        let icon = Font::Sized(crate::canvas::Face::Icons, false, 140);
+        self.canvas.empty_line(rr, glyph, icon, text, Font::Body, WHITE, crate::glass::text_alpha(0.55) * self.alpha);
+    }
+
     pub fn centered(&mut self, s: &str, font: Font, r: Rect, rgb: Rgb, alpha: f32) {
         let rr = self.at(r);
         self.canvas.centered(s, font, rr, rgb, alpha * self.alpha);

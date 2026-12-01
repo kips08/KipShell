@@ -290,7 +290,7 @@ impl Page for Todo {
         }
         if let Some(m) = l.message {
             match (rows.is_some(), v.store_error) {
-                (true, _) => ui.centered("Tidak ada to-do hari ini", Font::Body, m, WHITE, 0.55),
+                (true, _) => ui.empty(m, "\u{E930}", "Tidak ada to-do hari ini"),
                 // Two lines: the full sentence does not fit 320 DIP, and "mencoba lagi" must show.
                 (false, true) => {
                     let mid = (m.1 + m.3) / 2.0;

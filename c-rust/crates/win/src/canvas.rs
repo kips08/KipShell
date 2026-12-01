@@ -531,6 +531,17 @@ impl Canvas {
         }
     }
 
+    /// An empty list's line: a faint glyph and `text` side by side, centred in `rect`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn empty_line(&mut self, rect: (f32, f32, f32, f32), glyph: &str, icon: Font, text: &str, font: Font, rgb: Rgb, alpha: f32) {
+        let gap = 8.0 * self.scale;
+        let gw = self.measure(glyph, icon);
+        let tw = self.measure_cut(text, font, (rect.2 - rect.0 - gw - gap).max(1.0));
+        let x = ((rect.0 + rect.2 - gw - gap - tw) / 2.0).max(rect.0);
+        self.text_in(glyph, icon, (x, rect.1, x + gw + 1.0, rect.3), false, rgb, 0.8 * alpha);
+        self.text_in(text, font, (x + gw + gap, rect.1, (x + gw + gap + tw + 1.0).min(rect.2), rect.3), false, rgb, alpha);
+    }
+
     /// `s` in `rect`, vertically centred, left- or right-aligned, cut with an ellipsis.
     pub fn text_in(&mut self, s: &str, font: Font, rect: (f32, f32, f32, f32), right: bool, rgb: Rgb, alpha: f32) {
         let Some(format) = self.layout_format(font) else { return };

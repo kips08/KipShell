@@ -48,6 +48,8 @@ const WIDGET_H: f32 = 104.0;
 const SECTION_H: f32 = 24.0;
 const CARD_H: f32 = 70.0;
 const CARD_GAP: f32 = 8.0;
+/// The one-line "Tidak ada notifikasi" in place of the cards.
+const EMPTY_NOTICES: f32 = SECTION_H + CARD_GAP;
 /// Cards shown; the rest are counted in the section title.
 /// shortcut: no scrolling list, upgrade when people keep more than a handful.
 const MAX_CARDS: usize = 4;
@@ -76,7 +78,10 @@ fn notices(v: &Snapshot) -> &[Notice] {
 
 /// The notification section's height (0 when there are none) — everything below moves down by it.
 fn section_height(v: &Snapshot) -> f32 {
-    cards_height(cards_shown(notices(v).len()))
+    match v.notices.as_deref() {
+        Some([]) => EMPTY_NOTICES,
+        _ => cards_height(cards_shown(notices(v).len())),
+    }
 }
 fn cards_height(n: usize) -> f32 {
     if n == 0 { 0.0 } else { SECTION_H + CARD_GAP + n as f32 * (CARD_H + CARD_GAP) + 4.0 }
@@ -292,6 +297,9 @@ impl Calendar {
     fn draw_notices(&self, ui: &mut Ui, v: &Snapshot) {
         let all = notices(v);
         if all.is_empty() {
+            if v.notices.is_some() {
+                ui.empty((EDGE, BODY_TOP, WIDTH - EDGE, BODY_TOP + SECTION_H), BELL, "Tidak ada notifikasi");
+            }
             return;
         }
         let now = ui.now;
@@ -402,7 +410,7 @@ impl Calendar {
         }
         if tasks.is_empty() {
             let empty = if (y, m, d) == today { "Tidak ada to-do pada hari ini" } else { "Tidak ada to-do" };
-            ui.label(empty, BODY, message, false, 0.55);
+            ui.empty(message, "\u{E787}", empty);
             return;
         }
         let fit = rows_shown(dy);
@@ -651,6 +659,12 @@ mod tests {
     }
 
     #[test]
+    fn no_notifications_take_one_line_but_no_access_takes_none() {
+        assert_eq!(section_height(&snap(0, 0, false)), EMPTY_NOTICES);
+        assert_eq!(section_height(&Snapshot { notices: None, ..snap(0, 0, false) }), 0.0);
+    }
+
+    #[test]
     fn the_panel_never_outgrows_the_screen() {
         for notes in 0..=6 {
             for n in 0..=8 {
@@ -670,7 +684,7 @@ mod tests {
         let mut c = Calendar::new(capture);
         let v = snap(2, 0, false);
         sent();
-        let r = agenda_row(0.0, 0);
+        let r = agenda_row(section_height(&v), 0);
         let later = || Instant::now() + std::time::Duration::from_secs_f32(FILL + HOLD + 0.1);
         click(&mut c, &v, r);
         assert!(c.busy(Instant::now()) && sent().is_empty(), "nothing goes out while the circle fills");
@@ -692,7 +706,7 @@ mod tests {
     fn more_focuses_the_first_hidden_to_do() {
         let mut c = Calendar::new(capture);
         let v = snap(AGENDA_ROWS + 2, 0, false);
-        let a = click(&mut c, &v, more_link(0.0));
+        let a = click(&mut c, &v, more_link(section_height(&v)));
         assert!(matches!(a, Action::OpenTodo(Some(ref id)) if id == "t4"), "{:?}", matches!(a, Action::OpenTodo(None)));
     }
 }
