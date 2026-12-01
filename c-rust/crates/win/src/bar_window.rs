@@ -1194,22 +1194,12 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let moved = with_bar(|bar| {
                 let hit = hit_at(bar, x);
+                // Only lights the item: an open popover moves to another item on a click, not a hover.
                 let changed = bar.hover != hit;
-                bar.hover = hit.clone();
-                // While a popover is open, moving onto another item with a page switches to it.
-                let switch = hit.filter(|_| changed).and_then(|h| {
-                    let page = page_of(&h, &bar.snap)?;
-                    let (a, b) = bar.items.iter().find(|i| i.2 == h).map(|i| (i.0, i.1))?;
-                    Some((h, page, slot_of(bar, a, b)))
-                });
-                (changed, !std::mem::replace(&mut bar.tracking, true), switch)
+                bar.hover = hit;
+                (changed, !std::mem::replace(&mut bar.tracking, true))
             });
-            if let Some((changed, arm, switch)) = moved {
-                if let Some((hit, page, slot)) = switch {
-                    if popover::open_page().is_some_and(|open| open != page) && popover::switch(page, slot) {
-                        with_bar(|bar| bar.panel_origin = Some(hit));
-                    }
-                }
+            if let Some((changed, arm)) = moved {
                 if arm {
                     let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                     // SAFETY: asks for WM_MOUSELEAVE on our own window; `t` is a local.
@@ -1295,8 +1285,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 }
             });
             start_animation(hwnd);
-            // Items without a page close the popover first.
-            if matches!(target, Some(Target::Chevron(..) | Target::Tray(_) | Target::Next(_))) {
+            // Any click but on an item with a page closes the popover: empty bar and app name too
+            // (the bar never takes focus, so the popover's own close on losing it misses these).
+            if !matches!(target, Some(Target::Page(..))) {
                 popover::close();
             }
             // Acted on with no borrow held: menus and the apps' answers can pump messages.
