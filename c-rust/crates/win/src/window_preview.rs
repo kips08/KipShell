@@ -250,6 +250,10 @@ fn create(on_close: fn()) -> windows::core::Result<()> {
     Ok(())
 }
 
+pub fn is_open() -> bool {
+    PREVIEW.with(|p| p.try_borrow().map_or(true, |p| p.as_ref().is_some_and(|p| p.shown)))
+}
+
 /// Shows previews of `windows` (handle, title) standing on `anchor` (bottom centre, screen px).
 /// `front` gets the accent mark. `on_close` runs when the panel goes away, with no borrow held.
 pub fn show(anchor: POINT, scale: f32, windows: Vec<(isize, String)>, front: isize, on_close: fn()) {

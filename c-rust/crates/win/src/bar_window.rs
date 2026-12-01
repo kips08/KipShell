@@ -813,8 +813,15 @@ fn check(hwnd: HWND) {
 
 /// Gives the pages back to Windows once per quiet stretch with nothing open (they fault back in softly when used).
 fn trim_when_idle() {
-    let busy = popover::is_shown() || search_window::is_open() || notes_window::is_open() || crate::settings_window::is_open();
-    if with_bar(|bar| bar.idle.poll(busy, Instant::now())) == Some(true) {
+    let busy = popover::is_shown()
+        || search_window::is_open()
+        || notes_window::is_open()
+        || crate::settings_window::is_open()
+        || crate::tray_overflow::is_open()
+        || crate::window_preview::is_open()
+        || dock_window::is_busy();
+    // A bar fade (hover, lyric line) only postpones the trim: lyric lines change too often to restart the wait.
+    if with_bar(|bar| !bar.animating && bar.idle.poll(busy, Instant::now())) == Some(true) {
         // SAFETY: trims our own process's working set; the pseudo-handle needs no closing.
         let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
     }

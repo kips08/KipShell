@@ -228,6 +228,10 @@ fn create(on_pin: fn(&str)) -> windows::core::Result<()> {
     Ok(())
 }
 
+pub fn is_open() -> bool {
+    OVERFLOW.with(|o| o.try_borrow().map_or(true, |o| o.as_ref().is_some_and(|o| o.shown)))
+}
+
 /// Opens the grid hanging from `anchor` (its top-right corner, screen px), or closes it if open.
 pub fn toggle(anchor: (i32, i32), scale: f32, entries: Vec<Entry>, on_pin: fn(&str)) {
     if OVERFLOW.with(|o| o.borrow().is_none()) && create(on_pin).is_err() {

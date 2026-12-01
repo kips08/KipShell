@@ -139,6 +139,11 @@ fn with_dock<T>(f: impl FnOnce(&mut Dock) -> T) -> Option<T> {
     DOCK.with(|d| d.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
+/// Animating or under the cursor (a borrowed slot counts as busy).
+pub fn is_busy() -> bool {
+    DOCK.with(|d| d.try_borrow().map_or(true, |d| d.as_ref().is_some_and(|d| d.interval == FAST_MS)))
+}
+
 fn primary_scale() -> f32 {
     let (mut dpi, mut unused) = (96u32, 0u32);
     // SAFETY: reads the effective DPI of the primary monitor into locals.
