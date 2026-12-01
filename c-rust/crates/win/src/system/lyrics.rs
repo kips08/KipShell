@@ -5,7 +5,7 @@
 use super::http::{get, HttpError};
 use super::media::Ask;
 use super::{LyricsState, Shared};
-use island_core::lyrics::{get_url, loose_url, parse_get, parse_search, search_url, skip, Found};
+use island_core::lyrics::{get_url, loose_url, parse_get, parse_search, private_window, search_url, skip, Found};
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
@@ -44,6 +44,29 @@ fn lookup(a: &Ask) -> Result<Option<Found>, HttpError> {
     Ok(None)
 }
 
+/// Whether a visible window is a private browser window showing `title`. Titles are only
+/// compared here, never kept or logged.
+fn playing_in_private(title: &str) -> bool {
+    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, IsWindowVisible};
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        // SAFETY: `lp` is the `(title, found)` below, alive for the whole EnumWindows call.
+        let (title, found) = unsafe { &mut *(lp.0 as *mut (&str, bool)) };
+        let mut buf = [0u16; 512];
+        // SAFETY: reads a window's caption into a local buffer (no message is sent to other processes).
+        let n = unsafe { if IsWindowVisible(hwnd).as_bool() { GetWindowTextW(hwnd, &mut buf) } else { 0 } };
+        if n > 0 && private_window(&String::from_utf16_lossy(&buf[..n as usize]), title) {
+            *found = true;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut state = (title, false);
+    // SAFETY: the callback only touches `state` through the pointer, during this call.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut state as *mut _ as isize)) };
+    state.1
+}
+
 fn state(found: &Option<Arc<Found>>) -> LyricsState {
     match found {
         Some(f) if f.instrumental => LyricsState::Instrumental,
@@ -79,7 +102,8 @@ pub fn run(shared: &Shared, rx: &Receiver<Ask>) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         retry = None;
-        if skip(&ask.title, &ask.artist, &ask.app, ask.duration, ask.video) {
+        // A song from a private browser window never goes to lrclib.net.
+        if skip(&ask.title, &ask.artist, &ask.app, ask.duration, ask.video) || playing_in_private(&ask.title) {
             publish(shared, &ask.key, LyricsState::Skipped);
             continue;
         }
@@ -116,5 +140,19 @@ mod tests {
         assert!(retryable(&Err(HttpError::Status(503))));
         assert!(!retryable(&Err(HttpError::Status(404))));
         assert!(!retryable(&Ok(String::new())));
+    }
+
+    #[test]
+    fn a_visible_private_window_with_the_song_is_found() {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE};
+        // SAFETY: an off-screen 1x1 static window of this thread, destroyed below.
+        let hwnd = unsafe {
+            CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Lagu Uji Kipshell 7319 - YouTube - [InPrivate] - Microsoft Edge"), WS_POPUP | WS_VISIBLE, -32000, -32000, 1, 1, None, None, None, None).unwrap()
+        };
+        let (found, other) = (playing_in_private("Lagu Uji Kipshell 7319"), playing_in_private("Lagu Lain Kipshell 7319"));
+        // SAFETY: our own window.
+        let _ = unsafe { DestroyWindow(hwnd) };
+        assert!(found && !other);
     }
 }

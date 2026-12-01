@@ -78,6 +78,15 @@ pub fn fold(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+/// Whether a window titled `window` is a private browser window (Edge InPrivate, Chrome
+/// incognito, Firefox private browsing, in English or Indonesian) showing the song `title`:
+/// its lyrics are then never looked up online.
+pub fn private_window(window: &str, title: &str) -> bool {
+    const MARKS: [&str; 5] = ["inprivate", "incognito", "private browsing", "penjelajahan pribadi", "penyamaran"];
+    let (low, song) = (window.to_lowercase(), fold(title));
+    !song.is_empty() && MARKS.iter().any(|m| low.contains(m)) && fold(window).contains(&song)
+}
+
 /// The title without " - Remastered", " (Live)", " [Edit]" or " feat. …".
 fn bare_title(title: &str) -> &str {
     let low = title.to_ascii_lowercase();
@@ -199,6 +208,18 @@ pub fn parse_search(json: &str, title: &str, artist: &str, duration: f64) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_private_browser_window_showing_the_song_is_private() {
+        let song = "Sampai Jadi Debu";
+        assert!(private_window("Banda Neira - Sampai Jadi Debu - YouTube - [InPrivate] - Microsoft\u{200B} Edge", song));
+        assert!(private_window("Sampai Jadi Debu - YouTube — Mozilla Firefox Private Browsing", song));
+        assert!(private_window("Sampai Jadi Debu - YouTube - Google Chrome (Incognito)", song));
+        assert!(private_window("sampai jadi debu – YouTube — Penjelajahan Pribadi Mozilla Firefox", song));
+        assert!(!private_window("Sampai Jadi Debu - YouTube - Google Chrome", song), "a normal window");
+        assert!(!private_window("Berita - [InPrivate] - Microsoft Edge", song), "a private window playing something else");
+        assert!(!private_window("[InPrivate] - Microsoft Edge", ""), "no title, nothing to match");
+    }
 
     #[test]
     fn until_next_counts_to_the_next_line_shown_early() {

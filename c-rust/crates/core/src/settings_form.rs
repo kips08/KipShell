@@ -216,7 +216,7 @@ pub fn rows(section: Section, s: &Settings) -> Vec<Row> {
             Row::Note("Kosongkan untuk memakai lokasi Windows. Tekan Enter untuk menyimpan."),
         ],
         Section::Lyrics => vec![
-            Row::Switch(Switch::Lyrics, "Cari lirik", "Lirik tersinkron di bar dan pemutar"),
+            Row::Switch(Switch::Lyrics, "Cari lirik online", "Lirik tersinkron di bar dan pemutar"),
             Row::Note("Judul dan artis lagu dikirim ke lrclib.net untuk mencari liriknya."),
         ],
         Section::Todo => vec![
