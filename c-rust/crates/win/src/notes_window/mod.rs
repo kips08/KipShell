@@ -12,7 +12,7 @@ use crate::system::Command;
 use controls::{FIELD, TEXT};
 use island_core::bar::Rgb;
 use island_core::control_layout::Rect;
-use island_core::todo::{self, Board, Bucket, Edit, Id, Kind, Note, Priority, Task, View, OFFSET_CHOICES, TITLE_MAX};
+use island_core::todo::{self, Board, Bucket, Edit, Id, Kind, Note, Priority, Repeat, Task, View, OFFSET_CHOICES, TITLE_MAX};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use windows::core::{w, HSTRING, PCWSTR};
@@ -78,6 +78,8 @@ const TIME: u16 = 14;
 const SUB: u16 = 15;
 const NAME: u16 = 16;
 
+const REPEATS: [(Repeat, &str); 5] =
+    [(Repeat::None, "Tidak"), (Repeat::Daily, "Harian"), (Repeat::Weekly, "Mingguan"), (Repeat::Monthly, "Bulanan"), (Repeat::Weekdays, "Hari kerja")];
 const PRIORITIES: [(Priority, &str); 4] = [(Priority::None, "Tidak ada"), (Priority::Low, "Rendah"), (Priority::Medium, "Sedang"), (Priority::High, "Tinggi")];
 
 fn offset_label(min: i64) -> &'static str {
@@ -120,6 +122,7 @@ enum Spot {
     Priority(Priority),
     Group,
     Remind(i64),
+    Repeat(Repeat),
     Pin,
     SubCheck(usize),
     SubDelete(usize),
@@ -333,6 +336,7 @@ struct Detail {
     prio: Vec<Rect>,
     group: Rect,
     remind: Vec<Rect>,
+    repeat: Vec<Rect>,
     sub_head: f32,
     subs: Vec<Rect>,
     sub_add: Rect,
@@ -432,6 +436,11 @@ fn detail(b: &Board, d: Option<&Draft>, width: f32, height: f32, scroll: f32) ->
             y += drop;
             let (c, bottom) = chips(OFFSET_CHOICES.iter().map(|m| offset_label(*m)), cx, y + 1.0, right);
             out.remind = c;
+            y = bottom + 12.0;
+            out.labels.push(("Ulangi", (x0, y, x0 + LABEL, y + label_h)));
+            y += drop;
+            let (c, bottom) = chips(REPEATS.iter().map(|(_, l)| *l), cx, y + 1.0, right);
+            out.repeat = c;
             y = bottom + 18.0;
             out.sub_head = y;
             y += 26.0;
@@ -1089,7 +1098,9 @@ fn draw_list(w: &mut Win, width: f32, height: f32, now: i64, offset: i64) {
                 } else {
                     if let Some(due) = t.due {
                         let late = t.done_at.is_none() && todo::bucket(t, now, offset) == Bucket::Overdue;
-                        part(w, &todo::due_text(due, now, offset), if late { RED } else { TEXT }, if late { 1.0 } else { 0.6 });
+                        let text = todo::due_text(due, now, offset);
+                        let text = if t.repeat == Repeat::None { text } else { format!("{text} {}", todo::REPEAT_MARK) };
+                        part(w, &text, if late { RED } else { TEXT }, if late { 1.0 } else { 0.6 });
                     }
                     if let Some((mark, rgb)) = priority_mark(t.priority) {
                         part(w, mark, rgb, 1.0);
@@ -1210,8 +1221,13 @@ fn draw_detail(w: &mut Win, width: f32, height: f32, now: i64) {
             for (m, r) in OFFSET_CHOICES.iter().zip(d.remind.clone()) {
                 chip(w, Spot::Remind(*m), r, offset_label(*m), draft.due.is_some() && on.contains(m), ACCENT, alpha);
             }
+            // A to-do repeats from its deadline: without one the choice is greyed, like the reminders.
+            let repeat = board.tasks.iter().find(|t| t.id == *id).map_or(Repeat::None, |t| t.repeat);
+            for ((rep, label), r) in REPEATS.iter().zip(d.repeat.clone()) {
+                chip(w, Spot::Repeat(*rep), r, label, draft.due.is_some() && repeat == *rep, ACCENT, alpha);
+            }
             if draft.due.is_none() {
-                w.spots.retain(|(sp, _)| !matches!(sp, Spot::Remind(_)));
+                w.spots.retain(|(sp, _)| !matches!(sp, Spot::Remind(_) | Spot::Repeat(_)));
             }
             heading(w, "SUBTASK", d.sub_head);
             let subs = todo::subtasks(&board, id);
@@ -1527,6 +1543,11 @@ fn click(hwnd: HWND, spot: Spot) {
             invalidate();
         }
         Spot::Group => pick_group(hwnd),
+        Spot::Repeat(repeat) => {
+            if let Some(Some(Draft { item: Item::Task(id), .. })) = with(|w| w.draft.clone()) {
+                send(Edit::SetRepeat { id, repeat });
+            }
+        }
         Spot::Remind(m) => {
             let edit = with(|w| match &w.draft {
                 Some(Draft { item: Item::Task(id), .. }) => {
@@ -1768,6 +1789,7 @@ mod tests {
             created_at: NOW,
             updated_at: NOW,
             deleted_at: None,
+            repeat: todo::Repeat::None,
         }
     }
 

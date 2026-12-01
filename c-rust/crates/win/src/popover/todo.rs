@@ -245,7 +245,7 @@ impl Todo {
             ui.canvas.circle(center, RING * s * fill, ACCENT, ui.alpha);
             ui.centered(CHECK, Font::Sized(Face::Icons, false, 100), (cx - RING, cy - RING, cx + RING, cy + RING), WHITE, fill);
         }
-        let due = t.due.map(|d| todo::short_due(d, now, offset));
+        let due = t.due.map(|d| todo::short_due(d, now, offset)).map(|d| if t.repeat == todo::Repeat::None { d } else { format!("{d} {}", todo::REPEAT_MARK) });
         let due_w = due.as_ref().map_or(0.0, |d| ui.canvas.measure(d, Font::Value) / s + 10.0);
         let title_a = if fill > 0.0 { 0.5 } else { 0.92 };
         ui.label(&t.title, Font::Value, (r.0 + CHECK_W, r.1, r.2 - 8.0 - due_w, r.3), false, title_a);
@@ -422,6 +422,7 @@ mod tests {
             created_at: 1,
             updated_at: 1,
             deleted_at: None,
+            repeat: todo::Repeat::None,
         }
     }
 

@@ -38,9 +38,10 @@ fn sample(now: i64) -> Board {
         created_at: now - n as i64,
         updated_at: now,
         deleted_at: None,
+        repeat: island_core::todo::Repeat::None,
     };
     let mut tasks = vec![
-        Task { description: "Ringkas angka penjualan Q4, lampirkan grafik, kirim ke Bu Rina.\nCek ulang total sebelum dikirim.".into(), ..task(100, id(10), "Kirim laporan bulanan", Some(now + 4 * 3600), Priority::High, false) },
+        Task { repeat: island_core::todo::Repeat::Weekly, description: "Ringkas angka penjualan Q4, lampirkan grafik, kirim ke Bu Rina.\nCek ulang total sebelum dikirim.".into(), ..task(100, id(10), "Kirim laporan bulanan", Some(now + 4 * 3600), Priority::High, false) },
         task(101, TUGAS.into(), "Bayar listrik", Some(now - 2 * 3600), Priority::Medium, false),
         task(102, id(11), "Beli kopi", None, Priority::None, true),
         task(103, id(11), "Servis motor", Some(now + 3 * 86_400), Priority::Low, false),

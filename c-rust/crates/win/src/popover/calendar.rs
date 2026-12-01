@@ -637,6 +637,7 @@ mod tests {
                 created_at: 1,
                 updated_at: 1,
                 deleted_at: None,
+                repeat: todo::Repeat::None,
             })
             .collect();
         let notice = |i| Notice { id: i, app: String::new(), aumid: String::new(), title: String::new(), body: String::new(), time: 0 };

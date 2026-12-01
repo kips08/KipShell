@@ -23,6 +23,34 @@ pub enum Priority {
     High = 3,
 }
 
+/// How a to-do comes back once it is ticked (`next_due`); the number is what the store keeps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Repeat {
+    #[default]
+    None = 0,
+    Daily = 1,
+    Weekly = 2,
+    Monthly = 3,
+    /// Monday to Friday.
+    Weekdays = 4,
+}
+
+/// Beside a repeating to-do's deadline in a row.
+pub const REPEAT_MARK: &str = "↻";
+
+impl Repeat {
+    /// The stored number; anything unknown is no repeat.
+    pub fn from_i64(n: i64) -> Repeat {
+        match n {
+            1 => Repeat::Daily,
+            2 => Repeat::Weekly,
+            3 => Repeat::Monthly,
+            4 => Repeat::Weekdays,
+            _ => Repeat::None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
     pub id: Id,
@@ -58,6 +86,7 @@ pub struct Task {
     pub created_at: i64,
     pub updated_at: i64,
     pub deleted_at: Option<i64>,
+    pub repeat: Repeat,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,6 +117,7 @@ pub enum Edit {
     UpdateTask { id: Id, title: String, description: String, due: Option<i64>, priority: Priority, group: Id },
     SetDone { id: Id, done: bool },
     SetReminders { task: Id, offsets: Vec<i64> },
+    SetRepeat { id: Id, repeat: Repeat },
     AddNote { id: Id, group: Id, title: String, body: String },
     UpdateNote { id: Id, title: String, body: String, pinned: bool, group: Id },
     /// A note or a task (a task takes its subtasks).
@@ -426,6 +456,35 @@ fn date_on(d: u32, m: Option<u32>, (ty, tm, td): (i32, u32, u32)) -> Option<i64>
     (d <= calendar::days_in_month(y, m)).then(|| from_local((y, m, d, 0, 0), 0).div_euclid(86_400))
 }
 
+/// The deadline after `due` for a to-do that repeats, the first one past `now` (ticked days late,
+/// the missed ones are skipped), at the same local time. Monthly keeps the day of the month, or
+/// a short month's last day. None when it does not repeat.
+pub fn next_due(due: i64, repeat: Repeat, now: i64, offset: i64) -> Option<i64> {
+    let (y, m, d, hh, mm) = local_parts(due, offset);
+    let mut day = local_day(due, offset);
+    for k in 1.. {
+        let next = match repeat {
+            Repeat::None => return None,
+            Repeat::Daily => day + 1,
+            Repeat::Weekly => day + 7,
+            // Day 0 (1970-01-01) was a Thursday: 1 is a Friday, 2 a Saturday.
+            Repeat::Weekdays => day + match day.rem_euclid(7) { 1 => 3, 2 => 2, _ => 1 },
+            Repeat::Monthly => {
+                let months = i64::from(m) - 1 + k;
+                let (ny, nm) = (y + months.div_euclid(12) as i32, months.rem_euclid(12) as u32 + 1);
+                from_local((ny, nm, d.min(calendar::days_in_month(ny, nm)), 0, 0), 0).div_euclid(86_400)
+            }
+        };
+        let (ny, nm, nd) = civil(next);
+        let t = from_local((ny, nm, nd, hh, mm), offset);
+        if t > now {
+            return Some(t);
+        }
+        day = next;
+    }
+    None
+}
+
 pub fn remind_at(due: i64, r: &Reminder) -> i64 {
     r.snoozed_until.unwrap_or(due - r.offset_min * 60)
 }
@@ -646,6 +705,7 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             deleted_at: None,
+            repeat: Repeat::None,
         }
     }
 
@@ -1019,6 +1079,21 @@ mod tests {
         assert_eq!(quick_chip(&parse_task("a besok 14.00 !1", NOW, WIB, 540), NOW, WIB).as_deref(), Some("Besok 14.00 · Prioritas tinggi"));
         assert_eq!(quick_chip(&parse_task("a !rendah", NOW, WIB, 540), NOW, WIB).as_deref(), Some("Prioritas rendah"));
         assert_eq!(quick_chip(&parse_task("a", NOW, WIB, 540), NOW, WIB), None);
+    }
+
+    #[test]
+    fn next_due_moves_a_repeating_deadline_forward() {
+        let at = |y, m, d| from_local((y, m, d, 9, 0), WIB);
+        assert_eq!(next_due(NOW + 4 * H, Repeat::Daily, NOW, WIB), Some(NOW + 28 * H));
+        assert_eq!(next_due(NOW + 4 * H, Repeat::Weekly, NOW, WIB), Some(NOW + 7 * D + 4 * H));
+        assert_eq!(next_due(at(2026, 12, 4), Repeat::Weekdays, NOW, WIB), Some(at(2026, 12, 7)), "Friday to Monday");
+        assert_eq!(next_due(NOW + H, Repeat::Weekdays, NOW, WIB), Some(at(2026, 11, 30) + 2 * H), "Sunday to Monday");
+        assert_eq!(next_due(at(2026, 12, 29), Repeat::Monthly, NOW, WIB), Some(at(2027, 1, 29)));
+        assert_eq!(next_due(at(2027, 1, 31), Repeat::Monthly, NOW, WIB), Some(at(2027, 2, 28)), "a short month takes its last day");
+        assert_eq!(next_due(NOW + H, Repeat::None, NOW, WIB), None);
+        // Ticked days late: the next one still ahead, not a string of overdue copies.
+        assert_eq!(next_due(NOW - 3 * D - H, Repeat::Daily, NOW, WIB), Some(NOW + D - H));
+        assert_eq!(next_due(at(2026, 9, 30), Repeat::Monthly, NOW, WIB), Some(at(2026, 11, 30)));
     }
 
     #[test]

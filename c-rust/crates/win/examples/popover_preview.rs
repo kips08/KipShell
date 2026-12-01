@@ -39,6 +39,7 @@ fn sample_board(now: i64) -> island_core::todo::Board {
             created_at: now - i as i64,
             updated_at: now,
             deleted_at: None,
+            repeat: island_core::todo::Repeat::None,
         })
         .collect();
     Board { tasks, ..Board::default() }

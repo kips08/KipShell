@@ -1,7 +1,7 @@
 //! The notes and to-do database: `data.db` (SQLite, WAL) in the data dir, the `Edit` rules, hourly and
 //! daily backups, and recovery from a corrupt file. One thread owns a `Store`; nothing here logs text.
 
-use island_core::todo::{self, Board, Edit, Group, Kind, Note, Priority, Reminder, Task, BODY_MAX, PURGE_SECS, TITLE_MAX};
+use island_core::todo::{self, Board, Edit, Group, Kind, Note, Priority, Reminder, Repeat, Task, BODY_MAX, PURGE_SECS, TITLE_MAX};
 use island_core::tray_pins::guid_string;
 use rusqlite::types::Value;
 use rusqlite::{params, Connection, DatabaseName, OptionalExtension, Params, Row, Transaction};
@@ -41,17 +41,17 @@ CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY, group_id TEXT NOT NULL, ti
     pinned INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER);
 CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, group_id TEXT NOT NULL, parent_task_id TEXT, title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '', due_at INTEGER, priority INTEGER NOT NULL DEFAULT 0, done_at INTEGER,
-    sort INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER);
+    sort INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER, repeat INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS reminders(id TEXT PRIMARY KEY, task_id TEXT NOT NULL, offset_min INTEGER NOT NULL, fired_at INTEGER, snoozed_until INTEGER);
 CREATE INDEX IF NOT EXISTS reminders_task ON reminders(task_id);
-INSERT INTO schema_version(version) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM schema_version);
+INSERT INTO schema_version(version) SELECT 2 WHERE NOT EXISTS (SELECT 1 FROM schema_version);
 ";
 
 /// Every table's columns, for copying rows out of a damaged file or a backup.
 const TABLES: [(&str, &str); 4] = [
     ("groups", "id, kind, parent_id, name, color, sort, builtin, created_at, updated_at, deleted_at"),
     ("notes", "id, group_id, title, body_md, pinned, created_at, updated_at, deleted_at"),
-    ("tasks", "id, group_id, parent_task_id, title, description, due_at, priority, done_at, sort, created_at, updated_at, deleted_at"),
+    ("tasks", "id, group_id, parent_task_id, title, description, due_at, priority, done_at, sort, created_at, updated_at, deleted_at, repeat"),
     ("reminders", "id, task_id, offset_min, fired_at, snoozed_until"),
 ];
 
@@ -118,6 +118,11 @@ impl Store {
         conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
         conn.execute_batch("PRAGMA synchronous=NORMAL;")?;
         conn.execute_batch(SCHEMA)?;
+        // Version 2 added tasks.repeat; CREATE TABLE IF NOT EXISTS leaves an older table as it was.
+        let cols = all(&conn, "PRAGMA table_info(tasks)", [], |r| r.get::<_, String>(1))?;
+        if !cols.iter().any(|c| c == "repeat") {
+            conn.execute_batch("ALTER TABLE tasks ADD COLUMN repeat INTEGER NOT NULL DEFAULT 0; UPDATE schema_version SET version = 2;")?;
+        }
         Ok(Store { conn, dir: dir.to_path_buf() })
     }
 
@@ -145,6 +150,9 @@ impl Store {
         let mut whole = true;
         if let Ok(tx) = self.conn.unchecked_transaction() {
             for (table, cols) in TABLES {
+                // Only the columns `src` has: a backup from before a column was added still copies.
+                let have = all(&tx, &format!("PRAGMA src.table_info({table})"), [], |r| r.get::<_, String>(1)).unwrap_or_default();
+                let cols = cols.split(", ").filter(|c| have.iter().any(|h| h == c)).collect::<Vec<_>>().join(", ");
                 let n = cols.split(',').count();
                 let insert = format!("INSERT OR IGNORE INTO main.{table}({cols}) VALUES ({})", vec!["?"; n].join(", "));
                 let Ok(mut select) = tx.prepare(&format!("SELECT {cols} FROM src.{table}")) else {
@@ -184,7 +192,7 @@ impl Store {
         let notes = all(c, "SELECT id, group_id, title, body_md, pinned, created_at, updated_at, deleted_at FROM notes ORDER BY created_at, rowid", [], |r| {
             Ok(Note { id: r.get(0)?, group: r.get(1)?, title: r.get(2)?, body: r.get(3)?, pinned: r.get(4)?, created_at: r.get(5)?, updated_at: r.get(6)?, deleted_at: r.get(7)? })
         })?;
-        let sql = "SELECT id, group_id, parent_task_id, title, description, due_at, priority, done_at, created_at, updated_at, deleted_at FROM tasks ORDER BY created_at, rowid";
+        let sql = "SELECT id, group_id, parent_task_id, title, description, due_at, priority, done_at, created_at, updated_at, deleted_at, repeat FROM tasks ORDER BY created_at, rowid";
         let tasks = all(c, sql, [], |r| {
             Ok(Task {
                 id: r.get(0)?,
@@ -198,6 +206,7 @@ impl Store {
                 created_at: r.get(8)?,
                 updated_at: r.get(9)?,
                 deleted_at: r.get(10)?,
+                repeat: Repeat::from_i64(r.get(11)?),
             })
         })?;
         let reminders = all(c, &format!("{REMINDERS} ORDER BY task_id, offset_min"), [], reminder)?;
@@ -256,7 +265,25 @@ impl Store {
                 }
             }
             Edit::SetDone { id, done } => {
+                let sql = "SELECT due_at, repeat FROM tasks WHERE id = ?1 AND done_at IS NULL AND deleted_at IS NULL";
+                let open: Option<(Option<i64>, i64)> = tx.query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
                 tx.execute("UPDATE tasks SET done_at = ?2, updated_at = ?3 WHERE id = ?1", params![id, done.then_some(now), now])?;
+                // A repeating to-do ticked: its next one, with the same reminders; the series moves
+                // to it, so unticking and ticking this one again adds no second copy.
+                let next = open.filter(|_| *done).and_then(|(due, rep)| todo::next_due(due?, Repeat::from_i64(rep), now, crate::clock::local_offset()));
+                if let Some(next) = next {
+                    let raw: Vec<u8> = tx.query_row("SELECT randomblob(16)", [], |r| r.get(0))?;
+                    let new = guid_string(&raw.try_into().unwrap_or([0; 16]));
+                    let sql = "INSERT INTO tasks(id, group_id, parent_task_id, title, description, due_at, priority, repeat, created_at, updated_at)
+                               SELECT ?2, group_id, parent_task_id, title, description, ?3, priority, repeat, ?4, ?4 FROM tasks WHERE id = ?1";
+                    tx.execute(sql, params![id, new, next, now])?;
+                    tx.execute("UPDATE tasks SET repeat = 0 WHERE id = ?1", [id])?;
+                    let offsets = all(&tx, "SELECT offset_min FROM reminders WHERE task_id = ?1 ORDER BY offset_min", [id], |r| r.get::<_, i64>(0))?;
+                    add_reminders(&tx, &new, &offsets, Some(next), now)?;
+                }
+            }
+            Edit::SetRepeat { id, repeat } => {
+                tx.execute("UPDATE tasks SET repeat = ?2, updated_at = ?3 WHERE id = ?1", params![id, *repeat as i64, now])?;
             }
             Edit::SetReminders { task, offsets } => {
                 // Offsets that stay keep their fired state, so they do not go off twice.
@@ -365,14 +392,14 @@ fn reminder(r: &Row) -> rusqlite::Result<Reminder> {
     Ok(Reminder { id: r.get(0)?, task: r.get(1)?, offset_min: r.get(2)?, fired_at: r.get(3)?, snoozed_until: r.get(4)? })
 }
 
-/// New reminders of a task due at `due`; one whose time has already passed counts as fired, so
-/// it never shows a late toast.
 /// The reminders a new deadline gets (Pengaturan > To-do), read when needed so a change applies
 /// without a restart; `settings.json` sits beside `data.db`.
 fn default_offsets(dir: &Path) -> Vec<i64> {
     island_core::settings::Settings::load(&island_core::settings::Settings::file(dir)).todo_offsets()
 }
 
+/// New reminders of a task due at `due`; one whose time has already passed counts as fired, so
+/// it never shows a late toast.
 fn add_reminders(tx: &Transaction, task: &str, offsets: &[i64], due: Option<i64>, now: i64) -> rusqlite::Result<()> {
     for o in offsets {
         let raw: Vec<u8> = tx.query_row("SELECT randomblob(16)", [], |r| r.get(0))?;
@@ -450,7 +477,7 @@ fn prune(dir: &Path, prefix: &str, keep: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use island_core::todo::{Edit, Kind};
+    use island_core::todo::{Edit, Kind, Repeat};
     use std::path::PathBuf;
 
     const NOW: i64 = 1_795_921_200;
@@ -491,6 +518,52 @@ mod tests {
         s.apply(&e, NOW).unwrap();
         let offsets: Vec<(String, i64)> = s.load().unwrap().reminders.iter().map(|r| (r.task.clone(), r.offset_min)).collect();
         assert_eq!(offsets, [(id(1), 60), (id(2), 60)]);
+    }
+
+    /// A database as the first version made it: `tasks` without `repeat`.
+    fn old_db(path: &Path) {
+        let c = Connection::open(path).unwrap();
+        c.execute_batch(&SCHEMA.replace(", repeat INTEGER NOT NULL DEFAULT 0", "")).unwrap();
+        let sql = "INSERT INTO tasks(id, group_id, title, created_at, updated_at) VALUES (?1, ?2, 'lama', 1, 1)";
+        c.execute(sql, params![id(1), TUGAS]).unwrap();
+    }
+
+    #[test]
+    fn ticking_a_repeating_task_adds_the_next_one() {
+        let d = dir("repeat");
+        let (mut s, _) = Store::open(&d, NOW).unwrap();
+        let t = tugas(&s);
+        add_task(&mut s, 1, &t, None, Some(NOW + 3600));
+        s.apply(&Edit::UpdateTask { id: id(1), title: "t1".into(), description: "isi".into(), due: Some(NOW + 3600), priority: Priority::High, group: t.clone() }, NOW).unwrap();
+        s.apply(&Edit::SetRepeat { id: id(1), repeat: Repeat::Daily }, NOW).unwrap();
+        s.apply(&Edit::SetDone { id: id(1), done: true }, NOW).unwrap();
+        let b = s.load().unwrap();
+        assert_eq!(b.tasks.len(), 2);
+        let (old, new) = (&b.tasks[0], &b.tasks[1]);
+        assert!(old.done_at.is_some() && old.repeat == Repeat::None, "the series moves to the new one");
+        assert!(todo::is_id(&new.id) && new.done_at.is_none());
+        assert_eq!((new.title.as_str(), new.description.as_str(), new.priority, new.group.as_str(), new.repeat), ("t1", "isi", Priority::High, t.as_str(), Repeat::Daily));
+        assert_eq!(new.due, Some(NOW + 3600 + 86_400));
+        let offsets: Vec<(i64, Option<i64>)> = b.reminders.iter().filter(|r| r.task == new.id).map(|r| (r.offset_min, r.fired_at)).collect();
+        assert_eq!(offsets, [(0, None), (15, None)]);
+        // Unticked and ticked again: no second copy.
+        s.apply(&Edit::SetDone { id: id(1), done: false }, NOW).unwrap();
+        s.apply(&Edit::SetDone { id: id(1), done: true }, NOW).unwrap();
+        assert_eq!(s.load().unwrap().tasks.len(), 2);
+    }
+
+    #[test]
+    fn an_old_database_and_an_old_backup_gain_repeat() {
+        let d = dir("migrate");
+        old_db(&d.join("data.db"));
+        let (s, _) = Store::open(&d, NOW).unwrap();
+        assert_eq!(s.load().unwrap().tasks[0].repeat, Repeat::None);
+        let d = dir("migrate-backup");
+        std::fs::create_dir_all(d.join("backup")).unwrap();
+        old_db(&d.join("backup").join("hourly-2026112900.db"));
+        let (s, opened) = Store::open(&d, NOW).unwrap();
+        assert_eq!(opened, Opened::Recovered);
+        assert_eq!(s.load().unwrap().tasks[0].title, "lama", "rows of a backup from before repeat still come back");
     }
 
     #[test]

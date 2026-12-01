@@ -382,6 +382,7 @@ mod tests {
             created_at: 0,
             updated_at: 0,
             deleted_at: None,
+            repeat: todo::Repeat::None,
         };
         let b = Board {
             groups: vec![Group { id: "g".into(), kind: todo::Kind::Task, parent: None, name: "Tugas".into(), sort: 0, builtin: true }],
