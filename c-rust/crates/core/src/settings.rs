@@ -142,6 +142,9 @@ fn read_map(path: &Path) -> serde_json::Map<String, serde_json::Value> {
 
 /// Changes the file's map through a temp file and a rename, so a crash mid-write never leaves a half file.
 fn update(path: &Path, change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> std::io::Result<()> {
+    // One writer at a time: the bar thread and the slow worker (Fokus) share the file and its temp.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut map = read_map(path);
     change(&mut map);
     let tmp = path.with_extension("json.tmp");
@@ -175,6 +178,24 @@ mod tests {
             std::fs::write(&p, b).unwrap();
         }
         p
+    }
+
+    /// Fokus writes focus.dndOwed from the slow worker while the bar thread saves settings.
+    #[test]
+    fn writes_from_two_threads_never_lose_a_key() {
+        let p = tmp("threads", None);
+        let writers: Vec<_> = (0..4)
+            .map(|t| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    for i in 0..25 {
+                        let _ = write_key(&p, &format!("k{t}.{i}"), &i);
+                    }
+                })
+            })
+            .collect();
+        writers.into_iter().for_each(|w| w.join().unwrap());
+        assert_eq!(read_map(&p).len(), 100);
     }
 
     #[test]
