@@ -314,10 +314,11 @@ pub fn due_reminders(b: &Board, now: i64) -> Due {
     due
 }
 
-/// The reminder toast's second line for a task due at `due` whose reminder was set for `at`.
+/// The reminder toast's second line for a task due at `due` whose reminder was set for `at`:
+/// "Terlewat" only when it shows late and the deadline itself has already passed.
 pub fn remind_line(due: i64, at: i64, now: i64, offset: i64) -> String {
     let when = due_text(due, now, offset);
-    if now - at > MISSED_LATE_SECS { format!("Terlewat · {when}") } else { format!("Tenggat {when}") }
+    if now - at > MISSED_LATE_SECS && due <= now { format!("Terlewat · {when}") } else { format!("Tenggat {when}") }
 }
 
 pub fn next_wake(b: &Board, now: i64) -> Option<i64> {
@@ -758,6 +759,8 @@ mod tests {
         assert_eq!(remind_line(NOW + 4 * H, NOW - 60, NOW, WIB), "Tenggat 14.00");
         assert_eq!(remind_line(NOW + 4 * H, NOW - MISSED_LATE_SECS, NOW, WIB), "Tenggat 14.00");
         assert_eq!(remind_line(NOW - H, NOW - H - 15 * 60, NOW, WIB), "Terlewat · 09.00");
+        // Late, but the deadline itself is still ahead: "Terlewat · Besok 14.00" would mislead.
+        assert_eq!(remind_line(NOW + 28 * H, NOW - 2 * H, NOW, WIB), "Tenggat Besok 14.00");
     }
 
     #[test]
