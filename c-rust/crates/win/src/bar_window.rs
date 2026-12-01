@@ -133,8 +133,12 @@ const BANNER_TIMER: usize = 6;
 /// The banner's title is cut with an ellipsis past this many DIP.
 const BANNER_TEXT_MAX: f32 = 300.0;
 const BANNER_ICON: f32 = 16.0;
-/// Segoe Fluent Icons' bell, for an app whose icon can't be read.
-const BELL_GLYPH: &str = "\u{EA8F}";
+/// Segoe Fluent Icons' bell: the notifications item, and the banner of an app whose icon can't be read.
+pub const BELL_GLYPH: &str = "\u{EA8F}";
+/// The bell crossed out (RingerSilent): the notifications item in Jangan Ganggu.
+pub const BELL_OFF_GLYPH: &str = "\u{E7ED}";
+/// macOS's dark-mode system red, for the unread notifications badge.
+pub const BADGE_RED: Rgb = Rgb(255, 69, 58);
 
 type Callback = RefCell<Option<Box<dyn FnMut()>>>;
 
@@ -154,6 +158,8 @@ enum Hit {
     /// The next deadline: opens the to-do window on it.
     Next,
     Todo,
+    /// The bell: opens the calendar and notifications panel under it.
+    Notifications,
     Clock,
     /// Cover and title: opens the player.
     Media,
@@ -404,6 +410,16 @@ fn draw_item(bar: &mut Bar, id: ItemId, right: f32, fg: Rgb) -> f32 {
             todo_badge(bar, right);
             next
         }
+        // Windows' list, the panel's list: shown in Jangan Ganggu too (crossed out), hidden when unreadable.
+        ItemId::Notifications => match bar.snap.notices.as_ref().map(Vec::len) {
+            Some(n) => {
+                let g = if bar.snap.dnd == Some(true) { BELL_OFF_GLYPH } else { BELL_GLYPH };
+                let next = glyph_item(bar, Hit::Notifications, &[(g.to_string(), Font::Icon)], right, fg);
+                draw_badge(&mut bar.canvas, n, right, bar.height as f32, bar.scale, BADGE_RED);
+                next
+            }
+            None => right,
+        },
         ItemId::Wifi => match &bar.snap.wifi {
             Some(w) => {
                 let g = wifi_glyph(w.connected, w.signal).to_string();
@@ -463,15 +479,17 @@ fn todo_badge(bar: &mut Bar, right: f32) {
     let Some(board) = bar.snap.board.as_ref() else { return };
     let now = unix_now();
     let n = island_core::todo::badge(board, now, crate::clock::local_offset());
-    if n == 0 {
-        return;
-    }
-    let s = bar.scale;
-    let text = if n > 9 { "9+".to_string() } else { n.to_string() };
-    let (cx, cy, r) = (right - PILL_PAD * s, bar.height as f32 / 2.0 - 5.0 * s, 6.0 * s);
-    let w = (bar.canvas.measure(&text, METER) / 2.0 + 2.5 * s).max(r);
-    bar.canvas.rounded((cx - w, cy - r, cx + w, cy + r), r, popover::ui::ACCENT, 1.0, None);
-    bar.canvas.centered(&text, METER, (cx - w, cy - r, cx + w, cy + r), Rgb(255, 255, 255), 1.0);
+    draw_badge(&mut bar.canvas, n, right, bar.height as f32, bar.scale, popover::ui::ACCENT);
+}
+
+/// `n` in a small `rgb` pill on the top-right corner of the item ending at `right` ("9+" past 9,
+/// nothing for 0), on a bar `h` px tall. Public for examples/canvas_preview.
+pub fn draw_badge(c: &mut Canvas, n: usize, right: f32, h: f32, s: f32, rgb: Rgb) {
+    let Some(text) = island_core::bar_items::badge_text(n) else { return };
+    let (cx, cy, r) = (right - PILL_PAD * s, h / 2.0 - 5.0 * s, 6.0 * s);
+    let w = (c.measure(&text, METER) / 2.0 + 2.5 * s).max(r);
+    c.rounded((cx - w, cy - r, cx + w, cy + r), r, rgb, 1.0, None);
+    c.centered(&text, METER, (cx - w, cy - r, cx + w, cy + r), Rgb(255, 255, 255), 1.0);
 }
 
 fn unix_now() -> i64 {
@@ -713,6 +731,7 @@ fn page_of(hit: &Hit, snap: &Snapshot) -> Option<popover::PageId> {
         Hit::Weather => ItemId::Weather,
         Hit::ControlCenter => ItemId::ControlCenter,
         Hit::Todo => ItemId::Todo,
+        Hit::Notifications => ItemId::Notifications,
         Hit::Media => ItemId::Media,
         Hit::Lyrics => ItemId::Lyrics,
         Hit::Clock => ItemId::Clock,

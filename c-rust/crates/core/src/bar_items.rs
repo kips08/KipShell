@@ -14,10 +14,12 @@ pub enum ItemId {
     /// The nearest deadline ("Kirim laporan · 14.30"); clicking opens the to-do window.
     Next,
     Todo,
+    /// A bell (crossed out in Jangan Ganggu) with the count of notifications in Windows' list.
+    Notifications,
     Clock,
 }
 
-pub const DEFAULT_ITEMS: [ItemId; 12] = [
+pub const DEFAULT_ITEMS: [ItemId; 13] = [
     ItemId::Tray,
     ItemId::Lyrics,
     ItemId::Media,
@@ -29,6 +31,7 @@ pub const DEFAULT_ITEMS: [ItemId; 12] = [
     ItemId::ControlCenter,
     ItemId::Next,
     ItemId::Todo,
+    ItemId::Notifications,
     ItemId::Clock,
 ];
 
@@ -59,7 +62,7 @@ impl ItemId {
             ItemId::ControlCenter => PageKind::Control,
             ItemId::Media => PageKind::Player,
             ItemId::Lyrics => PageKind::Lyrics,
-            ItemId::Clock => PageKind::Calendar,
+            ItemId::Clock | ItemId::Notifications => PageKind::Calendar,
             ItemId::Todo => PageKind::Todo,
             ItemId::Tray | ItemId::Next => return None,
         })
@@ -79,6 +82,7 @@ impl ItemId {
             ItemId::ControlCenter => "controlCenter",
             ItemId::Next => "next",
             ItemId::Todo => "todo",
+            ItemId::Notifications => "notifications",
             ItemId::Clock => "clock",
         }
     }
@@ -97,6 +101,7 @@ impl ItemId {
             ItemId::ControlCenter => "Pusat Kontrol",
             ItemId::Next => "Tenggat berikutnya",
             ItemId::Todo => "To-do",
+            ItemId::Notifications => "Notifikasi",
             ItemId::Clock => "Jam",
         }
     }
@@ -114,6 +119,7 @@ impl ItemId {
             "controlCenter" => ItemId::ControlCenter,
             "next" => ItemId::Next,
             "todo" => ItemId::Todo,
+            "notifications" => ItemId::Notifications,
             "clock" => ItemId::Clock,
             _ => return None,
         })
@@ -138,10 +144,10 @@ pub fn items(list: Option<&[String]>, weather: bool, usage: bool) -> Vec<ItemId>
 }
 
 /// The `bar.itemsVersion` that has every item below.
-pub const ITEMS_VERSION: u32 = 3;
+pub const ITEMS_VERSION: u32 = 4;
 
 /// Adds the items newer than a saved `bar.items` of `version`: `"todo"` (2) before the clock,
-/// `"next"` (3) before the to-do or the clock (or last). Run once per version, so a user who
+/// `"next"` (3) before the to-do or the clock (or last), `"notifications"` (4) before the clock. Run once per version, so a user who
 /// removes one later keeps it removed.
 pub fn with_new_items(mut saved: Vec<String>, version: u32) -> Vec<String> {
     let mut add = |name: &str, before: &[&str]| {
@@ -156,7 +162,19 @@ pub fn with_new_items(mut saved: Vec<String>, version: u32) -> Vec<String> {
     if version < 3 {
         add("next", &["todo", "clock"]);
     }
+    if version < 4 {
+        add("notifications", &["clock"]);
+    }
     saved
+}
+
+/// A count badge's text: none for 0, "9+" past 9.
+pub fn badge_text(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1..=9 => Some(n.to_string()),
+        _ => Some("9+".to_owned()),
+    }
 }
 
 #[cfg(test)]
@@ -172,7 +190,7 @@ mod tests {
     fn default_order_when_missing() {
         assert_eq!(items(None, true, true), DEFAULT_ITEMS.to_vec());
         assert_eq!(DEFAULT_ITEMS[0], Tray);
-        assert_eq!(DEFAULT_ITEMS[11], Clock);
+        assert_eq!(DEFAULT_ITEMS[12], Clock);
     }
 
     #[test]
@@ -212,9 +230,9 @@ mod tests {
 
     #[test]
     fn saved_list_gets_todo_before_clock_once() {
-        assert_eq!(with_new_items(list(&["wifi", "clock"]), 0), list(&["wifi", "next", "todo", "clock"]));
-        assert_eq!(with_new_items(list(&["clock", "todo"]), 1), list(&["clock", "next", "todo"]));
-        assert_eq!(with_new_items(list(&["wifi"]), 0), list(&["wifi", "next", "todo"]));
+        assert_eq!(with_new_items(list(&["wifi", "clock"]), 0), list(&["wifi", "next", "todo", "notifications", "clock"]));
+        assert_eq!(with_new_items(list(&["clock", "todo"]), 1), list(&["notifications", "clock", "next", "todo"]));
+        assert_eq!(with_new_items(list(&["wifi"]), 0), list(&["wifi", "next", "todo", "notifications"]));
     }
 
     #[test]
@@ -226,10 +244,34 @@ mod tests {
 
     #[test]
     fn saved_list_gets_next_before_todo_once() {
-        assert_eq!(with_new_items(list(&["todo", "clock"]), 2), list(&["next", "todo", "clock"]));
-        assert_eq!(with_new_items(list(&["wifi", "clock"]), 2), list(&["wifi", "next", "clock"]), "a removed to-do stays removed");
-        assert_eq!(with_new_items(list(&["wifi"]), 2), list(&["wifi", "next"]));
-        assert_eq!(with_new_items(list(&["next", "todo"]), 2), list(&["next", "todo"]));
+        assert_eq!(with_new_items(list(&["todo", "clock"]), 2), list(&["next", "todo", "notifications", "clock"]));
+        assert_eq!(with_new_items(list(&["wifi", "clock"]), 2), list(&["wifi", "next", "notifications", "clock"]), "a removed to-do stays removed");
+        assert_eq!(with_new_items(list(&["wifi"]), 2), list(&["wifi", "next", "notifications"]));
+        assert_eq!(with_new_items(list(&["next", "todo"]), 3), list(&["next", "todo", "notifications"]));
+    }
+
+    #[test]
+    fn notifications_sit_before_the_clock_and_open_the_panel() {
+        assert_eq!(DEFAULT_ITEMS[11], Notifications);
+        assert_eq!(Notifications.page(), Some(PageKind::Calendar));
+        assert_eq!(Notifications.label(), "Notifikasi");
+        assert_eq!(ITEMS_VERSION, 4);
+    }
+
+    #[test]
+    fn saved_list_gets_notifications_before_the_clock_once() {
+        let mine = list(&["clock", "wifi", "todo"]);
+        assert_eq!(with_new_items(mine.clone(), 3), list(&["notifications", "clock", "wifi", "todo"]), "the user's order is kept");
+        assert_eq!(with_new_items(list(&["wifi"]), 3), list(&["wifi", "notifications"]));
+        assert_eq!(with_new_items(list(&["wifi"]), 4), list(&["wifi"]), "removed later: stays removed");
+    }
+
+    #[test]
+    fn badge_text_hides_zero_and_caps_at_nine() {
+        assert_eq!(badge_text(0), None);
+        assert_eq!(badge_text(3).as_deref(), Some("3"));
+        assert_eq!(badge_text(9).as_deref(), Some("9"));
+        assert_eq!(badge_text(10).as_deref(), Some("9+"));
     }
 
     #[test]

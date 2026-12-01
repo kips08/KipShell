@@ -67,6 +67,18 @@ fn draw(hwnd: HWND) {
         if let Some(t) = std::env::var("PREVIEW_BANNER").ok().and_then(|t| t.parse().ok()) {
             island_win::bar_window::draw_banner(c, None, "Rapat tim dipindah ke jam 15.00", w as f32, h as f32, s, t);
         }
+        // PREVIEW_BELL=1: the notifications item at the right end, as the bar draws it: 3 unread,
+        // then 12 unread in Jangan Ganggu, then none.
+        if std::env::var("PREVIEW_BELL").is_ok() {
+            use island_win::bar_window::{draw_badge, BADGE_RED, BELL_GLYPH, BELL_OFF_GLYPH};
+            let mut right = w as f32 - 12.0 * s;
+            for (glyph, n) in [(BELL_GLYPH, 0), (BELL_OFF_GLYPH, 12), (BELL_GLYPH, 3)] {
+                let gw = c.measure(glyph, Font::Icon);
+                c.text(glyph, Font::Icon, right - 6.0 * s - gw, gw + 1.0, fg, 0.95);
+                draw_badge(c, n, right, h as f32, s, BADGE_RED);
+                right -= gw + 16.0 * s + 16.0 * s;
+            }
+        }
         // SAFETY: reads screen metrics.
         let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
         let at = if std::env::var("PREVIEW_OFFSCREEN").is_ok() { (-4000, 0) } else { ((sw - w) / 2, sh / 2) };

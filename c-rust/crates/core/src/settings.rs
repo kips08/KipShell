@@ -260,8 +260,8 @@ mod tests {
     fn saved_items_get_todo_once() {
         let mut s = Settings { items: Some(vec!["wifi".into(), "clock".into()]), ..Settings::default() };
         assert!(s.upgrade_items());
-        assert_eq!(s.items, Some(vec!["wifi".to_string(), "next".to_string(), "todo".to_string(), "clock".to_string()]));
-        assert_eq!(s.items_version, 3);
+        assert_eq!(s.items, Some(vec!["wifi".to_string(), "next".to_string(), "todo".to_string(), "notifications".to_string(), "clock".to_string()]));
+        assert_eq!(s.items_version, 4);
         // Removed by the user afterwards: stays removed.
         s.items = Some(vec!["clock".into()]);
         assert!(!s.upgrade_items());
