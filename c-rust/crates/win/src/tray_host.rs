@@ -150,10 +150,10 @@ fn update_store(change: impl FnOnce(&mut TrayStore) -> bool) {
 }
 
 fn on_copydata(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // SAFETY: for WM_COPYDATA the system guarantees lParam points to a COPYDATASTRUCT
-    // whose lpData holds cbData readable bytes, valid until we return.
+    // SAFETY: for WM_COPYDATA lParam points to a COPYDATASTRUCT whose lpData holds cbData
+    // readable bytes, valid until we return; a null lParam (a hand-posted message) is refused.
     let (dw_data, bytes) = unsafe {
-        let cds = &*(lparam.0 as *const COPYDATASTRUCT);
+        let Some(cds) = (lparam.0 as *const COPYDATASTRUCT).as_ref() else { return LRESULT(0) };
         let bytes = if cds.lpData.is_null() || cds.cbData == 0 {
             &[][..]
         } else {
