@@ -141,7 +141,7 @@ fn not_ready() -> windows::core::Error {
 /// screen edge, a new Explorer) instead of on the next slow poll. Out of context: nothing
 /// is injected into Explorer. Call `unwatch` on the same thread; events arrive through its loop.
 pub fn watch() -> HWINEVENTHOOK {
-    install(WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
+    install(0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
 }
 
 pub fn unwatch(hook: HWINEVENTHOOK) {
@@ -149,9 +149,10 @@ pub fn unwatch(hook: HWINEVENTHOOK) {
     let _ = unsafe { UnhookWinEvent(hook) };
 }
 
-fn install(flags: u32) -> HWINEVENTHOOK {
-    // SAFETY: an out-of-context hook with a static callback, all processes (Explorer may restart).
-    unsafe { SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), 0, 0, flags) }
+/// `pid` 0: all processes (Explorer may restart); a test passes its own so the real taskbar is never seen.
+fn install(pid: u32, flags: u32) -> HWINEVENTHOOK {
+    // SAFETY: an out-of-context hook with a static callback.
+    unsafe { SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), pid, 0, flags) }
 }
 
 #[cfg(test)]
@@ -254,8 +255,9 @@ mod tests {
             )
             .unwrap()
         };
-        // Our own process: the test hook must not skip it.
-        let hook = install(WINEVENT_OUTOFCONTEXT);
+        // Our own process only: never the owner's real taskbar, and not skipped as our own.
+        // SAFETY: reads our own process id.
+        let hook = install(unsafe { GetCurrentProcessId() }, WINEVENT_OUTOFCONTEXT);
         assert!(!hook.is_invalid());
         // SAFETY: reads the visibility flag of our own window.
         let visible = || unsafe { IsWindowVisible(hwnd) }.as_bool();
