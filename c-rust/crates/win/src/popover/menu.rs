@@ -13,6 +13,8 @@ use std::time::Instant;
 const WIDTH: f32 = 248.0;
 const INSET: f32 = 6.0;
 const HEADER: f32 = 58.0;
+const LOGO_TILE: Rgb = Rgb(0x1e, 0x29, 0x3b);
+const LOGO_MOON: Rgb = Rgb(0xfd, 0xe6, 0x8a);
 const ROW: f32 = 30.0;
 /// The space a separator takes between two groups.
 const GAP: f32 = 11.0;
@@ -113,13 +115,16 @@ impl Page for Menu {
     fn draw(&mut self, ui: &mut Ui, _v: &Snapshot) {
         let (rects, lines, _) = layout();
         let (s, a) = (ui.scale, ui.alpha);
-        // Header: the KipShell mark (the bar's logo on an accent tile), its name and a caption.
-        let mark = (14.0, 12.0, 48.0, 46.0);
-        let mr = ui.at(mark);
-        ui.canvas.rounded(mr, 9.0 * s, ACCENT, a, None);
-        let logo = 16.0 * s;
-        let (lx, ly) = (((mr.0 + mr.2 - logo) / 2.0).round(), ((mr.1 + mr.3 - logo) / 2.0).round());
-        ui.canvas.windows_logo_at(lx, ly, logo, WHITE, a);
+        // Header: the KipShell logo (assets/logo/kipshell-icon.svg, a bar and a crescent forming a K),
+        // its name and a caption. The SVG's 140-unit box maps onto the 34 DIP tile.
+        let mr = ui.at((14.0, 12.0, 48.0, 46.0));
+        let k = (mr.2 - mr.0) / 140.0;
+        let p = |x: f32, y: f32| (mr.0 + x * k, mr.1 + y * k);
+        ui.canvas.rounded(mr, 34.0 * k, LOGO_TILE, a, None);
+        let (b0, b1) = (p(34.5, 26.0), p(52.5, 114.0));
+        ui.canvas.rounded((b0.0, b0.1, b1.0, b1.1), 9.0 * k, WHITE, a, None);
+        ui.canvas.circle(p(86.5, 70.0), 36.0 * k, LOGO_MOON, a);
+        ui.canvas.circle(p(109.5, 70.0), 31.0 * k, LOGO_TILE, a);
         ui.label("KipShell", Font::Text, (58.0, 13.0, WIDTH - 14.0, 30.0), false, 0.95);
         let caption = concat!("Bar & dock bergaya macOS · v", env!("CARGO_PKG_VERSION"));
         ui.label(caption, Font::Small, (58.0, 30.0, WIDTH - 14.0, 45.0), false, 0.55);
