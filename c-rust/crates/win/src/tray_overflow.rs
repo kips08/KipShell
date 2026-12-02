@@ -15,10 +15,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetForegroundWindow, GetWindowLongW, IsWindowVisible, KillTimer,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, IsWindowVisible, KillTimer,
     PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, ShowWindow, GWL_EXSTYLE, SW_HIDE, SW_SHOWNA, WA_INACTIVE,
     WM_ACTIVATE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    WS_POPUP, GUITHREADINFO, GUI_INMENUMODE, GUI_POPUPMENUMODE,
 };
 
 /// Not exported by the windows crate without the UI_Controls feature.
@@ -66,6 +66,8 @@ struct Watch {
     menu_up: bool,
     /// Since the right-click.
     ms: u32,
+    /// The foreground window is the one that was in front while the menu was up.
+    menu_front: bool,
 }
 
 fn after_menu(w: Watch) -> Next {
@@ -75,6 +77,7 @@ fn after_menu(w: Watch) -> Next {
         Front::OwnerPopup => Next::Wait,
         _ if w.ms < GRACE_MS => Next::Wait,
         Front::OwnerHidden => Next::Refocus,
+        Front::Other if w.menu_front => Next::Refocus,
         Front::Other => Next::Hide,
     }
 }
@@ -100,6 +103,8 @@ struct Overflow {
     on_pin: fn(&str),
     /// Watching a right-clicked icon's menu: its app's process and when.
     menu: Option<(u32, std::time::Instant)>,
+    /// The foreground window while that menu was up.
+    menu_fg: HWND,
 }
 
 thread_local! {
@@ -190,8 +195,18 @@ fn stop_watch(o: &mut Overflow) {
     }
 }
 
-/// Any Win32 menu on screen (a hidden #32768 window always exists).
+/// A menu is up: the foreground thread is in menu mode, or a Win32 menu window shows.
 fn menu_up() -> bool {
+    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: reads the foreground thread's GUI state into a local.
+    if unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() && (info.flags.0 & (GUI_INMENUMODE.0 | GUI_POPUPMENUMODE.0) != 0 || !info.hwndMenuOwner.is_invalid()) {
+        return true;
+    }
+    menu_window()
+}
+
+/// Any Win32 menu window on screen (a hidden #32768 window always exists).
+fn menu_window() -> bool {
     let mut after = HWND::default();
     // SAFETY: walks top-level windows of the menu class; handles are only read.
     unsafe {
@@ -230,7 +245,19 @@ fn front(o: &Overflow, owner: u32) -> Front {
 fn watch_tick(o: &mut Overflow) {
     let Some((owner, since)) = o.menu else { return };
     let ms = since.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    match after_menu(Watch { fg: front(o, owner), menu_up: menu_up(), ms }) {
+    let (fg, menu_up) = (front(o, owner), menu_up());
+    // SAFETY: reads the foreground window handle.
+    let fg_hwnd = unsafe { GetForegroundWindow() };
+    if menu_up {
+        o.menu_fg = fg_hwnd;
+    }
+    let menu_front = !o.menu_fg.is_invalid() && o.menu_fg == fg_hwnd;
+    let next = after_menu(Watch { fg, menu_up, ms, menu_front });
+    #[cfg(not(test))]
+    if next != Next::Wait {
+        island_core::log::write(&format!("tray: menu watch {next:?} after {ms} ms (front {fg:?})"));
+    }
+    match next {
         Next::Wait => {}
         Next::Back => stop_watch(o),
         Next::Refocus => {
@@ -299,6 +326,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                     with(|o| {
                         let owner = crate::scene::window_pid(HWND(entry.icon.hwnd as usize as _));
                         o.menu = Some((owner, std::time::Instant::now()));
+                        o.menu_fg = HWND::default();
                         o.hover = None;
                         render(o);
                         // SAFETY: a timer on our own window.
@@ -353,6 +381,7 @@ fn create(on_pin: fn(&str)) -> windows::core::Result<()> {
             shown: false,
             on_pin,
             menu: None,
+            menu_fg: HWND::default(),
         })
     });
     Ok(())
@@ -411,7 +440,7 @@ mod tests {
     use super::*;
 
     fn at(fg: Front, menu_up: bool, ms: u32) -> Next {
-        after_menu(Watch { fg, menu_up, ms })
+        after_menu(Watch { fg, menu_up, ms, menu_front: false })
     }
 
     #[test]
@@ -427,6 +456,8 @@ mod tests {
         assert_eq!(at(Front::Other, false, GRACE_MS), Next::Hide);
         // Back on the grid already: watching ends, it stays open.
         assert_eq!(at(Front::Grid, false, 100), Next::Back);
+        // Esc on a menu whose app shows a visible window: the window in front while the menu was up is in front again.
+        assert_eq!(after_menu(Watch { fg: Front::Other, menu_up: false, ms: GRACE_MS, menu_front: true }), Next::Refocus);
     }
 }
 

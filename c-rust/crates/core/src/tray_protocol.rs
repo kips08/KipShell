@@ -85,6 +85,26 @@ fn wide_at(bytes: &[u8], off: usize, chars: usize) -> String {
     String::from_utf16_lossy(&units)
 }
 
+/// Half the side of the box `icon_rect_reply` puts round the cursor (px).
+pub const ICON_HALF: i32 = 12;
+
+/// The answer to `Shell_NotifyIconGetRect` (`dwData == 3`: magic, then 1 for the top-left
+/// corner or 2 for the bottom-right): a box round the cursor, as (x, y) packed in one LPARAM.
+/// Explorer's own answer is its hidden taskbar's, which puts an app's menu at the screen's corner.
+/// shortcut: the cursor stands in for the icon (apps ask right after its click), upgrade by passing the icon's rect.
+pub fn icon_rect_reply(dw_data: usize, bytes: &[u8], cursor: (i32, i32)) -> Option<isize> {
+    if dw_data != 3 || bytes.len() < 8 || u32::from_le_bytes(bytes[0..4].try_into().ok()?) != 0x3475_3423 {
+        return None;
+    }
+    let d = match u32::from_le_bytes(bytes[4..8].try_into().ok()?) {
+        1 => -ICON_HALF,
+        2 => ICON_HALF,
+        _ => return None,
+    };
+    let (x, y) = (cursor.0 + d, cursor.1 + d);
+    Some(((y as u16 as u32) << 16 | x as u16 as u32) as i32 as isize)
+}
+
 pub fn parse_copydata(dw_data: usize, bytes: &[u8]) -> Result<TrayMessage, ParseError> {
     if dw_data != 1 {
         return Err(ParseError::NotTrayMessage);
@@ -191,6 +211,28 @@ fn merge(icon: &mut TrayIconData, data: &TrayIconData) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn identifier(message: u32) -> Vec<u8> {
+        let mut b = 0x3475_3423u32.to_le_bytes().to_vec();
+        b.extend(message.to_le_bytes());
+        b.extend([0u8; 32]);
+        b
+    }
+
+    #[test]
+    fn an_icons_rect_is_the_box_round_the_cursor_packed_as_two_points() {
+        // Message 1 asks for the top-left corner, 2 for the bottom-right, as (x, y) in one LPARAM.
+        assert_eq!(icon_rect_reply(3, &identifier(1), (1213, 125)), Some(((125 - ICON_HALF) << 16 | (1213 - ICON_HALF)) as isize));
+        assert_eq!(icon_rect_reply(3, &identifier(2), (1213, 125)), Some(((125 + ICON_HALF) << 16 | (1213 + ICON_HALF)) as isize));
+        // Off the left edge of the primary screen x is negative: it still packs as a signed 16-bit value.
+        let packed = icon_rect_reply(3, &identifier(1), (-100, 20)).unwrap();
+        assert_eq!(((packed & 0xFFFF) as i16, (packed >> 16) as i16), ((-100 - ICON_HALF) as i16, (20 - ICON_HALF) as i16));
+        // Anything else is not ours to answer.
+        assert_eq!(icon_rect_reply(1, &identifier(1), (0, 0)), None);
+        assert_eq!(icon_rect_reply(3, &identifier(7), (0, 0)), None);
+        assert_eq!(icon_rect_reply(3, &[0u8; 4], (0, 0)), None);
+        assert_eq!(icon_rect_reply(3, &{ let mut b = identifier(1); b[0] = 0; b }, (0, 0)), None);
+    }
 
     /// Bytes laid out as Shell_NotifyIcon sends them (see the table in the module docs).
     fn build(msg: u32, flags: u32, hwnd: u32, uid: u32, tip: &str, guid: Option<[u8; 16]>) -> Vec<u8> {

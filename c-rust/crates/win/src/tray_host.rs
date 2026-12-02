@@ -1,7 +1,7 @@
 //! Our own `Shell_TrayWnd`: kept above Explorer's so `Shell_NotifyIcon` reaches it
 //! first. Every message is passed on to Explorer unchanged, so its tray keeps working.
 
-use island_core::tray_protocol::{parse_copydata, TrayCommand, TrayIconData, TrayStore};
+use island_core::tray_protocol::{icon_rect_reply, parse_copydata, TrayCommand, TrayIconData, TrayStore};
 use std::cell::RefCell;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -161,6 +161,13 @@ fn on_copydata(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         };
         (cds.dwData, bytes)
     };
+    // Where an icon is: ours to answer, the icons sit on our bar.
+    let mut cursor = POINT::default();
+    // SAFETY: reads the cursor position into a local.
+    let _ = unsafe { GetCursorPos(&mut cursor) };
+    if let Some(reply) = icon_rect_reply(dw_data, bytes, (cursor.x, cursor.y)) {
+        return LRESULT(reply);
+    }
     let parsed = parse_copydata(dw_data, bytes);
     if let Ok(message) = &parsed {
         update_store(|store| {
