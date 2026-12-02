@@ -177,7 +177,40 @@ pub fn icon_sources(item: &Item, exe: Option<&str>) -> Vec<String> {
 }
 
 /// Opens `path` through Explorer: we run elevated, and an app started straight from here would be elevated too.
+/// The desktop's own Explorer runs the ShellExecute, so the app gets SW_SHOWNORMAL (or its shortcut's
+/// show command) like a taskbar launch and restores its last size; `explorer.exe <path>`, the fallback,
+/// hands it SW_SHOWDEFAULT, and apps that only restore on SW_SHOWNORMAL then open windowed.
 pub fn open_path(path: &str) {
+    if let Err(e) = open_via_desktop(path) {
+        island_core::log::write(&format!("apps: desktop ShellExecute failed ({e}), using explorer.exe"));
+        open_via_explorer_exe(path);
+    }
+}
+
+/// Raymond Chen's "launch unelevated from an elevated process": desktop window → its folder view →
+/// the Shell.Application object living in Explorer → IShellDispatch2::ShellExecute.
+fn open_via_desktop(path: &str) -> windows::core::Result<()> {
+    use windows::core::{Interface, BSTR, VARIANT};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, IDispatch, IServiceProvider, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{
+        IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellView, IShellWindows, ShellWindows, SID_STopLevelBrowser,
+        SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH,
+    };
+    // SAFETY: COM calls on interfaces we create and own; the VARIANTs outlive the calls that read them.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED); // already initialized on UI threads: harmless
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let (empty, mut hwnd) = (VARIANT::default(), 0i32);
+        let desktop = windows.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
+        let browser: IShellBrowser = desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+        let view: IShellView = browser.QueryActiveShellView()?;
+        let folder: IShellFolderViewDual = view.GetItemObject::<IDispatch>(SVGIO_BACKGROUND)?.cast()?; // the view hands out IDispatch only
+        let shell: IShellDispatch2 = folder.Application()?.cast()?;
+        shell.ShellExecute(&BSTR::from(path), &empty, &empty, &VARIANT::from("open"), &VARIANT::from(SW_SHOWNORMAL.0))
+    }
+}
+
+fn open_via_explorer_exe(path: &str) {
     let args = HSTRING::from(format!("\"{path}\""));
     // SAFETY: ShellExecuteW with owned, NUL-terminated strings.
     unsafe { ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from("explorer.exe"), &args, PCWSTR::null(), SW_SHOWNORMAL) };
