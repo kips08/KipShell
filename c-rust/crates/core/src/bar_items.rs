@@ -47,6 +47,8 @@ pub enum PageKind {
     Player,
     Lyrics,
     Calendar,
+    /// The bell's panel: notifications only.
+    Notifications,
     Todo,
 }
 
@@ -62,7 +64,8 @@ impl ItemId {
             ItemId::ControlCenter => PageKind::Control,
             ItemId::Media => PageKind::Player,
             ItemId::Lyrics => PageKind::Lyrics,
-            ItemId::Clock | ItemId::Notifications => PageKind::Calendar,
+            ItemId::Clock => PageKind::Calendar,
+            ItemId::Notifications => PageKind::Notifications,
             ItemId::Todo => PageKind::Todo,
             ItemId::Tray | ItemId::Next => return None,
         })
@@ -253,7 +256,7 @@ mod tests {
     #[test]
     fn notifications_sit_before_the_clock_and_open_the_panel() {
         assert_eq!(DEFAULT_ITEMS[11], Notifications);
-        assert_eq!(Notifications.page(), Some(PageKind::Calendar));
+        assert_eq!(Notifications.page(), Some(PageKind::Notifications));
         assert_eq!(Notifications.label(), "Notifikasi");
         assert_eq!(ITEMS_VERSION, 4);
     }

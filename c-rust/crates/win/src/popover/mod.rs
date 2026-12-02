@@ -58,6 +58,8 @@ pub enum PageId {
     Wifi,
     Control,
     Calendar,
+    /// The bell's panel: notifications only.
+    Notifications,
     Todo,
     Media(MediaView),
     /// The KipShell menu under the bar's logo.
@@ -137,6 +139,7 @@ fn make(id: PageId, send: fn(Command)) -> Box<dyn Page> {
         PageId::Wifi => Box::new(wifi::Wifi::new(send)),
         PageId::Control => Box::new(control::Control::new(send)),
         PageId::Calendar => Box::new(calendar::Calendar::new(send)),
+        PageId::Notifications => Box::new(calendar::Calendar::bell(send)),
         PageId::Todo => Box::new(todo::Todo::new(send)),
         PageId::Media(view) => Box::new(media::MediaPage::new(send, view, LYRICS.with(Cell::get))),
         PageId::Menu => Box::<menu::Menu>::default(),

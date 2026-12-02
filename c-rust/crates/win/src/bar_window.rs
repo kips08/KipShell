@@ -158,7 +158,7 @@ enum Hit {
     /// The next deadline: opens the to-do window on it.
     Next,
     Todo,
-    /// The bell: opens the calendar and notifications panel under it.
+    /// The bell: opens the notifications panel under it.
     Notifications,
     Clock,
     /// Cover and title: opens the player.
@@ -342,11 +342,16 @@ fn render(hwnd: HWND, bar: &mut Bar) {
     }
 }
 
+/// The clock's or the bell's panel is open: both list the notifications.
+fn notices_open() -> bool {
+    matches!(popover::open_page(), Some(popover::PageId::Calendar | popover::PageId::Notifications))
+}
+
 /// The notification banner over the bar's centre (`bar.banner`), hit first.
 fn banner_item(bar: &mut Bar, w: f32) {
     let Some((since, aumid, title)) = bar.banner.clone() else { return };
     // The panel opened over it lists the notice already (and a click here would close it).
-    if popover::open_page() == Some(popover::PageId::Calendar) {
+    if notices_open() {
         bar.banner = None;
         return;
     }
@@ -746,6 +751,7 @@ fn page_of(hit: &Hit, snap: &Snapshot) -> Option<popover::PageId> {
         PageKind::Weather => PageId::Weather,
         PageKind::Control => PageId::Control,
         PageKind::Calendar => PageId::Calendar,
+        PageKind::Notifications => PageId::Notifications,
         PageKind::Todo => PageId::Todo,
         PageKind::Player if media => PageId::Media(MediaView::Player),
         PageKind::Lyrics if media => PageId::Media(MediaView::Lyrics),
@@ -1138,7 +1144,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         MSG_SYSTEM => {
             // The open notifications panel lists a new notice already: no banner over it.
-            let panel = popover::open_page() == Some(popover::PageId::Calendar);
+            let panel = notices_open();
             let mut banner = false;
             let changed = with_bar(|bar| {
                 let snap = bar.system.as_ref().map(System::latest).unwrap_or_default();
@@ -1270,10 +1276,17 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                     },
                     Some((a, b, Hit::Banner)) => {
                         bar.banner = None;
-                        // The panel opens where the clock opens it, when the clock is on the bar.
-                        let (hit, a, b) = bar.items.iter().find(|i| i.2 == Hit::Clock).map_or((Hit::Banner, a, b), |i| (Hit::Clock, i.0, i.1));
+                        // The bell's panel under the bell; without one, the clock's panel (or here).
+                        let on_bar = |h: Hit| bar.items.iter().find(|i| i.2 == h).map(|i| (h, i.0, i.1));
+                        let (hit, a, b, page) = match on_bar(Hit::Notifications) {
+                            Some((h, a, b)) => (h, a, b, popover::PageId::Notifications),
+                            None => {
+                                let (h, a, b) = on_bar(Hit::Clock).unwrap_or((Hit::Banner, a, b));
+                                (h, a, b, popover::PageId::Calendar)
+                            }
+                        };
                         let screen = (bar.monitor.left as f32, bar.monitor.right as f32);
-                        Target::Page(hit, popover::PageId::Calendar, slot_of(bar, a, b), (bar.top + bar.height) as f32, screen, bar.scale, bar.snap.clone())
+                        Target::Page(hit, page, slot_of(bar, a, b), (bar.top + bar.height) as f32, screen, bar.scale, bar.snap.clone())
                     }
                     // The media items open on a left click only (a right click there is the app's).
                     Some((_, _, Hit::Media | Hit::Lyrics)) if right => Target::Nothing,

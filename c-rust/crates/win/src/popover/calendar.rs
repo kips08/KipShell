@@ -200,12 +200,27 @@ pub struct Calendar {
     /// Ticked rows: task id, when, and whether `SetDone` went out. Rows keep their place
     /// until it does, so a second click lands on the same to-do and undoes it.
     ticked: Vec<(String, Instant, bool)>,
+    /// The bell's panel: the notifications alone, without the month, agenda and widgets.
+    only_notices: bool,
 }
 
 impl Calendar {
     pub fn new(send: fn(Command)) -> Calendar {
         let (y, m, d) = crate::clock::today();
-        Calendar { send, month: (y, m), hovers: Hovers::default(), slide: (Tween::rest(1.0), 0.0), selected: Some(d), ticked: Vec::new() }
+        Calendar { send, month: (y, m), hovers: Hovers::default(), slide: (Tween::rest(1.0), 0.0), selected: Some(d), ticked: Vec::new(), only_notices: false }
+    }
+
+    pub fn bell(send: fn(Command)) -> Calendar {
+        Calendar { only_notices: true, ..Calendar::new(send) }
+    }
+
+    /// Notification cards drawn: the bell's panel takes as many as fit the screen.
+    fn shown(&self, v: &Snapshot) -> usize {
+        let n = notices(v).len();
+        if !self.only_notices {
+            return cards_shown(n);
+        }
+        (0..=n).rev().find(|&c| BODY_TOP + cards_height(c) + EDGE <= MAX_H).unwrap_or(0)
     }
 
     fn go(&mut self, delta: i32, now: Instant) {
@@ -248,8 +263,11 @@ impl Calendar {
 
     fn spot_at(&self, v: &Snapshot, pt: (f32, f32)) -> Option<Spot> {
         let dy = section_height(v);
-        let shown = cards_shown(notices(v).len());
-        let mut spots = vec![(prev_button(dy), Spot::Prev), (next_button(dy), Spot::Next), (month_title(dy), Spot::Title)];
+        let shown = self.shown(v);
+        let mut spots = Vec::new();
+        if !self.only_notices {
+            spots.extend([(prev_button(dy), Spot::Prev), (next_button(dy), Spot::Next), (month_title(dy), Spot::Title)]);
+        }
         if v.notices.is_none() {
             spots.push((BELL_BUTTON, Spot::Bell));
         }
@@ -260,6 +278,9 @@ impl Calendar {
         for i in 0..shown {
             spots.push((close_button(i), Spot::Close(i)));
             spots.push((card(i), Spot::Card(i)));
+        }
+        if self.only_notices {
+            return spots.into_iter().find(|(r, _)| inside(*r, pt)).map(|(_, s)| s);
         }
         let (y, m) = self.month;
         let lead = weekday(y, m, 1) as usize;
@@ -283,8 +304,17 @@ impl Calendar {
     fn draw_header(&self, ui: &mut Ui, v: &Snapshot, today: (i32, u32, u32)) {
         let (y, m, d) = today;
         let wd = island_core::calendar::weekday(y, m, d) as usize;
-        ui.label(DAYS[wd], Font::Body, (HEADER.0, HEADER.1, HEADER.2 - 48.0, HEADER.1 + 18.0), false, 0.6);
-        ui.label(&long_date(y, m, d), DATE, (HEADER.0, HEADER.1 + 18.0, HEADER.2 - 48.0, HEADER.3), false, 1.0);
+        let (small, big) = if self.only_notices {
+            let count = match notices(v).len() {
+                0 => String::new(),
+                n => format!("{n} notifikasi"),
+            };
+            (count, "Notifikasi".to_owned())
+        } else {
+            (DAYS[wd].to_owned(), long_date(y, m, d))
+        };
+        ui.label(&small, Font::Body, (HEADER.0, HEADER.1, HEADER.2 - 48.0, HEADER.1 + 18.0), false, 0.6);
+        ui.label(&big, DATE, (HEADER.0, HEADER.1 + 18.0, HEADER.2 - 48.0, HEADER.3), false, 1.0);
         if v.notices.is_none() {
             let lit = self.hovers.lit(Spot::Bell, ui.now).min(2.0);
             let b = ui.at(BELL_BUTTON);
@@ -297,14 +327,18 @@ impl Calendar {
     fn draw_notices(&self, ui: &mut Ui, v: &Snapshot) {
         let all = notices(v);
         if all.is_empty() {
+            let line = (EDGE, BODY_TOP, WIDTH - EDGE, BODY_TOP + SECTION_H);
             if v.notices.is_some() {
-                ui.empty((EDGE, BODY_TOP, WIDTH - EDGE, BODY_TOP + SECTION_H), BELL, "Tidak ada notifikasi");
+                ui.empty(line, BELL, "Tidak ada notifikasi");
+            } else if self.only_notices {
+                ui.empty(line, BELL, "Lonceng membuka notifikasi Windows");
             }
             return;
         }
         let now = ui.now;
-        let shown = cards_shown(all.len());
-        let title = if all.len() > shown { format!("Notifikasi · {}", all.len()) } else { "Notifikasi".to_owned() };
+        let shown = self.shown(v);
+        let name = if self.only_notices { "Terbaru" } else { "Notifikasi" };
+        let title = if all.len() > shown { format!("{name} · {}", all.len()) } else { name.to_owned() };
         ui.label(&title, MONTH, (EDGE + 4.0, BODY_TOP, WIDTH - EDGE - 100.0, BODY_TOP + SECTION_H), false, 1.0);
         let link = clear_link();
         ui.hover_box(link, self.hovers.lit(Spot::Clear, now));
@@ -482,7 +516,7 @@ impl Calendar {
 
 impl Page for Calendar {
     fn id(&self) -> PageId {
-        PageId::Calendar
+        if self.only_notices { PageId::Notifications } else { PageId::Calendar }
     }
 
     fn width(&self) -> f32 {
@@ -494,6 +528,10 @@ impl Page for Calendar {
     }
 
     fn height(&self, v: &Snapshot) -> f32 {
+        if self.only_notices {
+            let list = if self.shown(v) == 0 { EMPTY_NOTICES } else { cards_height(self.shown(v)) };
+            return BODY_TOP + list + EDGE;
+        }
         weather_widget(self.widgets_dy(v, section_height(v))).3 + EDGE
     }
 
@@ -502,6 +540,9 @@ impl Page for Calendar {
         let dy = section_height(v);
         self.draw_header(ui, v, today);
         self.draw_notices(ui, v);
+        if self.only_notices {
+            return;
+        }
         self.draw_month(ui, dy, v, today);
         self.draw_agenda(ui, dy, v, today);
         let wy = self.widgets_dy(v, dy);
@@ -579,7 +620,7 @@ impl Page for Calendar {
     }
 
     fn wheel(&mut self, _pt: (f32, f32), delta: f32, _v: &Snapshot, now: Instant) -> bool {
-        if delta == 0.0 {
+        if delta == 0.0 || self.only_notices {
             return false;
         }
         // Wheel down (negative) moves on to the next month, like scrolling a list of months.
@@ -700,6 +741,21 @@ mod tests {
         assert!(matches!(&sent()[..], [Command::Todo(Edit::SetDone { id, done: true })] if id == "t0"));
         c.snapshot(&snap(1, 0, true));
         assert!(c.ticked.is_empty(), "done on the board: reopened later, it draws unticked");
+    }
+
+    #[test]
+    fn the_bell_panel_lists_notifications_only() {
+        let c = Calendar::bell(capture);
+        assert_eq!(c.id(), PageId::Notifications);
+        let v = snap(3, 3, false);
+        assert_eq!(c.height(&v), BODY_TOP + cards_height(3) + EDGE, "no month, agenda or widgets");
+        assert!(c.spot_at(&v, (day_cell(20, section_height(&v)).0 + 4.0, day_cell(20, section_height(&v)).1 + 4.0)).is_none());
+        // More cards than the clock's panel, still within the screen; none at all is one line.
+        for notes in 0..=12 {
+            assert!(c.height(&snap(0, notes, false)) <= MAX_H, "{notes} notices");
+        }
+        assert!(c.shown(&snap(0, 12, false)) > MAX_CARDS);
+        assert_eq!(c.height(&snap(0, 0, false)), BODY_TOP + EMPTY_NOTICES + EDGE);
     }
 
     #[test]

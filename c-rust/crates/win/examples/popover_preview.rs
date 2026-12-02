@@ -1,5 +1,5 @@
 //! Opens one popover page under a fake bar item with sample values, for screenshots.
-//! Usage: popover_preview [control|battery|usage|weather|calendar|todo|todo-error|menu|search] [seconds] [glass]
+//! Usage: popover_preview [control|battery|usage|weather|calendar|notifications|todo|todo-error|menu|search] [seconds] [glass]
 //! PREVIEW_OFFSCREEN=1: the popover opens off-screen and never takes the focus (capture it with PrintWindow).
 //! search: the Alt+Space panel; PREVIEW_QUERY types into it (and into the to-do page's quick add).
 //! PREVIEW_EMPTY=1: no notifications and no to-dos (the empty states). PREVIEW_MEDIA=1|<image>: a song plays.
@@ -92,6 +92,7 @@ fn main() {
         Some("usage") => PageId::Usage,
         Some("weather") => PageId::Weather,
         Some("calendar") => PageId::Calendar,
+        Some("notifications") => PageId::Notifications,
         Some("todo" | "todo-error") => PageId::Todo,
         Some("menu") => PageId::Menu,
         _ => PageId::Control,
