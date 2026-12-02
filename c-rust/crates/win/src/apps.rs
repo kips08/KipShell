@@ -17,8 +17,8 @@ use windows::Win32::UI::Shell::{
     ShellExecuteW, ShellLink, ADLT_RECENT, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, EnumWindows, GetWindow, GetWindowLongW, IsIconic, IsWindowVisible, PostMessageW,
-    SetForegroundWindow, ShowWindowAsync, ASFW_ANY, GWL_EXSTYLE, GW_OWNER, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    AllowSetForegroundWindow, EnumWindows, GetForegroundWindow, GetWindow, GetWindowLongW, IsIconic, IsWindowVisible,
+    PostMessageW, SetForegroundWindow, ShowWindowAsync, SwitchToThisWindow, ASFW_ANY, GWL_EXSTYLE, GW_OWNER, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
     WM_CLOSE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
 };
 
@@ -196,6 +196,11 @@ pub fn focus(hwnd: isize) {
             let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
         let _ = SetForegroundWindow(hwnd);
+        // A UAC "is requesting permission" button belongs to consent.exe (SYSTEM): UIPI drops our restore
+        // and the focus can't stick. SwitchToThisWindow is the taskbar's own path and gets through.
+        if GetForegroundWindow() != hwnd {
+            SwitchToThisWindow(hwnd, true);
+        }
     }
 }
 
