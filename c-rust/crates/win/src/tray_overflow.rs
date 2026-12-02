@@ -1,6 +1,7 @@
 //! The tray icons' grid under the bar's arrow (like Windows' overflow): every icon, the pinned
 //! ones marked. Click an icon for its app, right-click for its menu, click the corner dot to pin
-//! or unpin it (pinned icons sit on the bar). Closes when it loses focus.
+//! or unpin it (pinned icons sit on the bar). Closes when it loses focus, except to a right-clicked
+//! icon's menu: it stays while the menu is up and closes once something else takes over.
 
 use crate::canvas::{Canvas, Font};
 use crate::icons::Icons;
@@ -14,9 +15,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, SW_HIDE,
-    SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetForegroundWindow, GetWindowLongW, IsWindowVisible, KillTimer,
+    PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, ShowWindow, GWL_EXSTYLE, SW_HIDE, SW_SHOWNA, WA_INACTIVE,
+    WM_ACTIVATE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 /// Not exported by the windows crate without the UI_Controls feature.
@@ -31,6 +33,51 @@ const DOT: f32 = 4.0;
 const PANEL: Rgb = Rgb(32, 32, 38);
 const ACCENT: Rgb = Rgb(76, 160, 255);
 const HINT: &str = "Klik titik untuk pin ke bar";
+/// After a right-click the grid stays up while the icon's menu is, polled this often; the menu
+/// gets this long to appear before a missing one counts as closed.
+const WATCH_TIMER: usize = 1;
+const WATCH_MS: u32 = 100;
+const GRACE_MS: u32 = 700;
+
+/// The foreground window while the grid watches an icon's menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Front {
+    Grid,
+    /// The icon's app, through a hidden window (where focus falls after Esc on its menu).
+    OwnerHidden,
+    /// The icon's app, through a topmost or tool window: its own menu.
+    OwnerPopup,
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Next {
+    Wait,
+    /// The menu closed without opening anything: the grid takes the focus back.
+    Refocus,
+    Hide,
+    /// The grid has the focus again: watching ends.
+    Back,
+}
+
+struct Watch {
+    fg: Front,
+    /// A Win32 menu (#32768) is on screen.
+    menu_up: bool,
+    /// Since the right-click.
+    ms: u32,
+}
+
+fn after_menu(w: Watch) -> Next {
+    match w.fg {
+        Front::Grid => Next::Back,
+        _ if w.menu_up => Next::Wait,
+        Front::OwnerPopup => Next::Wait,
+        _ if w.ms < GRACE_MS => Next::Wait,
+        Front::OwnerHidden => Next::Refocus,
+        Front::Other => Next::Hide,
+    }
+}
 
 /// One icon in the grid: its data, its key and whether it is pinned.
 #[derive(Clone)]
@@ -51,6 +98,8 @@ struct Overflow {
     hover: Option<usize>,
     shown: bool,
     on_pin: fn(&str),
+    /// Watching a right-clicked icon's menu: its app's process and when.
+    menu: Option<(u32, std::time::Instant)>,
 }
 
 thread_local! {
@@ -129,8 +178,68 @@ fn hit(o: &Overflow, x: f32, y: f32) -> Option<(usize, bool)> {
 fn hide(o: &mut Overflow) {
     o.shown = false;
     o.hover = None;
+    stop_watch(o);
     // SAFETY: hides our own window.
     let _ = unsafe { ShowWindow(o.hwnd, SW_HIDE) };
+}
+
+fn stop_watch(o: &mut Overflow) {
+    if o.menu.take().is_some() {
+        // SAFETY: stops our own window's timer.
+        let _ = unsafe { KillTimer(o.hwnd, WATCH_TIMER) };
+    }
+}
+
+/// Any Win32 menu on screen (a hidden #32768 window always exists).
+fn menu_up() -> bool {
+    let mut after = HWND::default();
+    // SAFETY: walks top-level windows of the menu class; handles are only read.
+    unsafe {
+        while let Ok(h) = FindWindowExW(HWND::default(), after, w!("#32768"), PCWSTR::null()) {
+            if h.is_invalid() {
+                break;
+            }
+            if IsWindowVisible(h).as_bool() {
+                return true;
+            }
+            after = h;
+        }
+    }
+    false
+}
+
+fn front(o: &Overflow, owner: u32) -> Front {
+    // SAFETY: reads the foreground window's state.
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg == o.hwnd {
+            return Front::Grid;
+        }
+        // No foreground at all happens between the click and the menu: count it as the app's.
+        if fg.is_invalid() || (crate::scene::window_pid(fg) == owner && !IsWindowVisible(fg).as_bool()) {
+            return Front::OwnerHidden;
+        }
+        let ex = GetWindowLongW(fg, GWL_EXSTYLE) as u32;
+        if crate::scene::window_pid(fg) == owner && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) != 0 {
+            return Front::OwnerPopup;
+        }
+    }
+    Front::Other
+}
+
+fn watch_tick(o: &mut Overflow) {
+    let Some((owner, since)) = o.menu else { return };
+    let ms = since.elapsed().as_millis().min(u32::MAX as u128) as u32;
+    match after_menu(Watch { fg: front(o, owner), menu_up: menu_up(), ms }) {
+        Next::Wait => {}
+        Next::Back => stop_watch(o),
+        Next::Refocus => {
+            stop_watch(o);
+            // SAFETY: gives our own window the focus back, so a click elsewhere closes it again.
+            let _ = unsafe { SetForegroundWindow(o.hwnd) };
+        }
+        Next::Hide => hide(o),
+    }
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -147,8 +256,16 @@ fn point(lparam: LPARAM) -> (f32, f32) {
 
 fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        // The icon's menu takes the focus: the watch decides when the grid goes.
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
-            with(hide);
+            with(|o| {
+                if o.menu.is_none() {
+                    hide(o);
+                }
+            });
+        }
+        WM_TIMER if wparam.0 == WATCH_TIMER => {
+            with(watch_tick);
         }
         WM_MOUSEMOVE => {
             let (x, y) = point(lparam);
@@ -177,9 +294,21 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                     // No borrow held: the bar updates its pins and calls `update` back.
                     on_pin(&entry.key);
                 }
+                Some((entry, _, _)) if msg == WM_RBUTTONUP => {
+                    // Like Windows' overflow: the grid stays while the icon's menu is up.
+                    with(|o| {
+                        let owner = crate::scene::window_pid(HWND(entry.icon.hwnd as usize as _));
+                        o.menu = Some((owner, std::time::Instant::now()));
+                        o.hover = None;
+                        render(o);
+                        // SAFETY: a timer on our own window.
+                        unsafe { SetTimer(o.hwnd, WATCH_TIMER, WATCH_MS, None) };
+                    });
+                    tray_host::send_click(&entry.icon, true);
+                }
                 Some((entry, _, _)) => {
                     with(hide);
-                    tray_host::send_click(&entry.icon, msg == WM_RBUTTONUP);
+                    tray_host::send_click(&entry.icon, false);
                 }
                 None => {}
             }
@@ -223,6 +352,7 @@ fn create(on_pin: fn(&str)) -> windows::core::Result<()> {
             hover: None,
             shown: false,
             on_pin,
+            menu: None,
         })
     });
     Ok(())
@@ -274,6 +404,30 @@ pub fn destroy() {
         let _ = unsafe { DestroyWindow(hwnd) };
     }
     OVERFLOW.with(|o| o.borrow_mut().take());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(fg: Front, menu_up: bool, ms: u32) -> Next {
+        after_menu(Watch { fg, menu_up, ms })
+    }
+
+    #[test]
+    fn the_grid_stays_while_an_icons_menu_is_up_and_closes_once_something_else_takes_over() {
+        // The menu is up (Win32 or the app's own popup): the grid stays.
+        assert_eq!(at(Front::Other, true, 300), Next::Wait);
+        assert_eq!(at(Front::OwnerPopup, false, 5000), Next::Wait);
+        // The menu is not up yet: wait a moment for it.
+        assert_eq!(at(Front::OwnerHidden, false, 200), Next::Wait);
+        // Esc: focus falls back to the app's hidden window, so the grid takes it back.
+        assert_eq!(at(Front::OwnerHidden, false, GRACE_MS), Next::Refocus);
+        // An item opened a window, or a click went elsewhere: the grid closes.
+        assert_eq!(at(Front::Other, false, GRACE_MS), Next::Hide);
+        // Back on the grid already: watching ends, it stays open.
+        assert_eq!(at(Front::Grid, false, 100), Next::Back);
+    }
 }
 
 /// The Windhawk mod's pinned tray icons, to start from the same bar.
