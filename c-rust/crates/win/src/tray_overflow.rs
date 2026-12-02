@@ -53,8 +53,6 @@ enum Front {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Next {
     Wait,
-    /// The menu closed without opening anything: the grid takes the focus back.
-    Refocus,
     Hide,
     /// The grid has the focus again: watching ends.
     Back,
@@ -78,8 +76,9 @@ fn after_menu(w: Watch) -> Next {
         _ if w.menu_up => Next::Wait,
         Front::OwnerPopup => Next::Wait,
         _ if w.ms < GRACE_MS => Next::Wait,
-        Front::OwnerHidden => Next::Refocus,
-        Front::Other if w.menu_front => Next::Refocus,
+        // The menu closed and nothing new came forward (Esc): the grid stays.
+        Front::OwnerHidden => Next::Wait,
+        Front::Other if w.menu_front => Next::Wait,
         Front::Other => Next::Hide,
     }
 }
@@ -262,11 +261,6 @@ fn watch_tick(o: &mut Overflow) {
     match next {
         Next::Wait => {}
         Next::Back => stop_watch(o),
-        Next::Refocus => {
-            stop_watch(o);
-            // SAFETY: gives our own window the focus back, so a click elsewhere closes it again.
-            let _ = unsafe { SetForegroundWindow(o.hwnd) };
-        }
         Next::Hide => hide(o),
     }
 }
@@ -454,8 +448,9 @@ mod tests {
         assert_eq!(at(Front::OwnerPopup, false, 5000), Next::Wait);
         // The menu is not up yet: wait a moment for it.
         assert_eq!(at(Front::OwnerHidden, false, 200), Next::Wait);
-        // Esc: focus falls back to the app's hidden window, so the grid takes it back.
-        assert_eq!(at(Front::OwnerHidden, false, GRACE_MS), Next::Refocus);
+        // Esc: focus falls back to the app's hidden window. Windows won't hand the grid the focus back,
+        // so it stays and keeps watching (measured: SetForegroundWindow failed there).
+        assert_eq!(at(Front::OwnerHidden, false, GRACE_MS), Next::Wait);
         // An item opened a window, or a click went elsewhere: the grid closes.
         assert_eq!(at(Front::Other, false, GRACE_MS), Next::Hide);
         // Right after the click the grid still has the focus: the app has yet to take it.
@@ -463,7 +458,7 @@ mod tests {
         // Back on the grid after that: watching ends, it stays open.
         assert_eq!(at(Front::Grid, false, GRACE_MS), Next::Back);
         // Esc on a menu whose app shows a visible window: the window in front while the menu was up is in front again.
-        assert_eq!(after_menu(Watch { fg: Front::Other, menu_up: false, ms: GRACE_MS, menu_front: true }), Next::Refocus);
+        assert_eq!(after_menu(Watch { fg: Front::Other, menu_up: false, ms: GRACE_MS, menu_front: true }), Next::Wait);
     }
 }
 
