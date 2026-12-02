@@ -58,6 +58,13 @@ pub fn is_fullscreen_window(window: [i32; 4], monitor: [i32; 4], zoomed: bool) -
     covers && (!zoomed || window == monitor)
 }
 
+/// SHQueryUserNotificationState says a fullscreen app is up: a D3D exclusive-fullscreen game or
+/// presentation mode. Not QUNS_BUSY: it sticks on while Explorer's desktop is half started, and the
+/// window geometry already catches borderless fullscreen (video, players).
+pub fn notification_state_is_fullscreen(state: i32) -> bool {
+    matches!(state, 3 | 4)
+}
+
 /// Shell processes whose overlays (Task View, Alt+Tab, Start, search, snipping) cover the
 /// monitor briefly; they must not count as a fullscreen app, or maximized windows jump.
 pub fn is_shell_overlay(exe_file_name: &str) -> bool {
@@ -175,6 +182,14 @@ mod tests {
         // A borderless game or player window covering the monitor.
         assert!(is_fullscreen_window([-8, -8, 1928, 1088], monitor, false));
         assert!(!is_fullscreen_window([100, 100, 800, 600], monitor, false));
+    }
+
+    #[test]
+    fn only_d3d_and_presentation_mode_count_as_fullscreen_from_the_notification_state() {
+        // QUNS_NOT_PRESENT 1, BUSY 2, RUNNING_D3D_FULL_SCREEN 3, PRESENTATION_MODE 4, ACCEPTS 5, QUIET 6, APP 7.
+        // BUSY stays on while Explorer's desktop is half started, which hid the dock for good.
+        let counts: Vec<i32> = (1..=7).filter(|&s| notification_state_is_fullscreen(s)).collect();
+        assert_eq!(counts, [3, 4]);
     }
 
     #[test]

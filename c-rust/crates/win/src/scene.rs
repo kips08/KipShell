@@ -19,7 +19,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    SHQueryUserNotificationState,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, LoadCursorW, HCURSOR, IDC_ARROW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
@@ -156,8 +156,7 @@ pub fn forget_color() {
 
 fn fullscreen(monitor: RECT) -> bool {
     // SAFETY: plain query with no arguments.
-    let busy = unsafe { SHQueryUserNotificationState() }
-        .is_ok_and(|s| matches!(s, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE));
+    let busy = unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| island_core::bar::notification_state_is_fullscreen(s.0));
     if busy {
         return true;
     }
