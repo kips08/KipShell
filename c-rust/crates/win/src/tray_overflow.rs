@@ -72,6 +72,8 @@ struct Watch {
 
 fn after_menu(w: Watch) -> Next {
     match w.fg {
+        // Measured: 100 ms after the click the app had yet to take the focus.
+        Front::Grid if w.ms < GRACE_MS => Next::Wait,
         Front::Grid => Next::Back,
         _ if w.menu_up => Next::Wait,
         Front::OwnerPopup => Next::Wait,
@@ -332,6 +334,8 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         // SAFETY: a timer on our own window.
                         unsafe { SetTimer(o.hwnd, WATCH_TIMER, WATCH_MS, None) };
                     });
+                    #[cfg(not(test))]
+                    island_core::log::write(&format!("tray: right-click, icon version {}", entry.icon.version));
                     tray_host::send_click(&entry.icon, true);
                 }
                 Some((entry, _, _)) => {
@@ -454,8 +458,10 @@ mod tests {
         assert_eq!(at(Front::OwnerHidden, false, GRACE_MS), Next::Refocus);
         // An item opened a window, or a click went elsewhere: the grid closes.
         assert_eq!(at(Front::Other, false, GRACE_MS), Next::Hide);
-        // Back on the grid already: watching ends, it stays open.
-        assert_eq!(at(Front::Grid, false, 100), Next::Back);
+        // Right after the click the grid still has the focus: the app has yet to take it.
+        assert_eq!(at(Front::Grid, false, 100), Next::Wait);
+        // Back on the grid after that: watching ends, it stays open.
+        assert_eq!(at(Front::Grid, false, GRACE_MS), Next::Back);
         // Esc on a menu whose app shows a visible window: the window in front while the menu was up is in front again.
         assert_eq!(after_menu(Watch { fg: Front::Other, menu_up: false, ms: GRACE_MS, menu_front: true }), Next::Refocus);
     }

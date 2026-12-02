@@ -166,6 +166,8 @@ fn on_copydata(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: reads the cursor position into a local.
     let _ = unsafe { GetCursorPos(&mut cursor) };
     if let Some(reply) = icon_rect_reply(dw_data, bytes, (cursor.x, cursor.y)) {
+        #[cfg(not(test))]
+        island_core::log::write(&format!("tray: icon rect asked, answered at {},{}", cursor.x, cursor.y));
         return LRESULT(reply);
     }
     let parsed = parse_copydata(dw_data, bytes);
