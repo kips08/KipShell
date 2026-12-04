@@ -1,5 +1,5 @@
 # Builds a KipShell release into dist\:
-#   KipShell-Setup-<version>.exe   (Inno Setup 6 installer; skipped with a warning if ISCC is missing)
+#   KipShell-Setup-<version>.exe   (Inno Setup 6/7 installer; skipped with a warning if ISCC is missing)
 #   KipShell-<version>-portable.zip
 #   SHA256SUMS.txt
 #   tools/package.ps1 -Version 0.1.0 [-SkipBuild]
@@ -33,17 +33,18 @@ $zip = Join-Path $dist "KipShell-$Version-portable.zip"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
 
+# Inno Setup 6 or 7, newest first.
 $iscc = @(
-    (Get-Command iscc -ErrorAction SilentlyContinue).Source,
-    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-    "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
-    "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
-) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    (Get-Command iscc -ErrorAction SilentlyContinue).Source
+    foreach ($base in $env:ProgramFiles, ${env:ProgramFiles(x86)}, "$env:LOCALAPPDATA\Programs") {
+        if ($base) { Get-ChildItem (Join-Path $base 'Inno Setup *\ISCC.exe') -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object FullName }
+    }
+) | Where-Object { $_ } | Select-Object -First 1
 if ($iscc) {
     & $iscc /Q "/DAppVersion=$Version" "/DStage=$stage" "/DOutDir=$dist" (Join-Path $root 'installer\kipshell.iss')
     if ($LASTEXITCODE) { throw "ISCC failed ($LASTEXITCODE)" }
 } else {
-    Write-Warning 'Inno Setup 6 (ISCC.exe) not found: installer skipped, only the portable zip was made.'
+    Write-Warning 'Inno Setup (ISCC.exe) not found: installer skipped, only the portable zip was made.'
 }
 
 Remove-Item $stage -Recurse -Force

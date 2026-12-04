@@ -21,7 +21,6 @@ AppPublisher=Rizky Permana
 AppPublisherURL=https://github.com/kips08/KipShell
 DefaultDirName={autopf}\KipShell
 DefaultGroupName=KipShell
-DisableProgramDirPage=auto
 DisableReadyPage=yes
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
