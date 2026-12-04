@@ -1,5 +1,22 @@
 //! How much the glass dims what is behind it, so white text stays readable on bright backdrops.
 
+/// What a panel is drawn on: live acrylic under it, a still capture of the screen, or a plain fill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlassMaterial {
+    Live,
+    Captured,
+    Solid,
+}
+
+/// Glass `enabled` in Settings; Windows "Transparency effects" on; the acrylic accent API found.
+pub fn material(enabled: bool, transparency: bool, accent: bool) -> GlassMaterial {
+    match (enabled, transparency && accent) {
+        (false, _) => GlassMaterial::Solid,
+        (true, true) => GlassMaterial::Live,
+        (true, false) => GlassMaterial::Captured,
+    }
+}
+
 /// How bright the backdrop counts as (0..1): 0 at mean luminance <= 0.05, 1 at >= 0.6.
 fn brightness(mean_luminance: f32) -> f32 {
     ((mean_luminance - 0.05) / (0.6 - 0.05)).clamp(0.0, 1.0)
@@ -154,6 +171,14 @@ mod tests {
         assert_eq!(ring[0].1, max(&ring), "top-left catches the light");
         assert!(ring.iter().any(|s| s.1 == 0.0), "fades out between the corners");
         assert!(ring.windows(2).all(|w| w[0].0 < w[1].0), "stops in order: {ring:?}");
+    }
+
+    #[test]
+    fn material_falls_back_in_order() {
+        assert_eq!(material(true, true, true), GlassMaterial::Live);
+        assert_eq!(material(true, false, true), GlassMaterial::Captured, "Windows transparency effects off");
+        assert_eq!(material(true, true, false), GlassMaterial::Captured, "no accent API");
+        assert_eq!(material(false, true, true), GlassMaterial::Solid);
     }
 
     #[test]

@@ -91,6 +91,10 @@ pub struct Canvas {
     pub text_shadow: bool,
     /// The glass capture as a bitmap of this target, and the capture it was made from.
     backdrop: Option<(u64, ID2D1Bitmap)>,
+    /// This frame's live-glass panel (window px after the transform, radius px), set by `glass::panel`.
+    live: Option<((f32, f32, f32, f32), f32)>,
+    /// The acrylic window kept under this canvas's window while it shows a live-glass panel.
+    live_window: Option<crate::glass::Backdrop>,
 }
 
 /// Room a panel's `shadow` takes around it, DIP: left and right, top, bottom. The top is no more
@@ -149,6 +153,8 @@ impl Canvas {
                 sized: std::collections::HashMap::new(),
                 text_shadow: false,
                 backdrop: None,
+                live: None,
+                live_window: None,
             })
         }
     }
@@ -213,6 +219,7 @@ impl Canvas {
             self.width = width;
             self.height = height;
         }
+        self.live = None;
         let rect = RECT { left: 0, top: 0, right: width, bottom: height };
         // SAFETY: binds the render target to our DC and its selected DIB for this frame.
         unsafe {
@@ -566,6 +573,43 @@ impl Canvas {
         }
     }
 
+    /// Marks `rect` (px, under the current transform) as this frame's live-glass panel: `present`
+    /// puts the acrylic backdrop under it.
+    pub fn live_backdrop(&mut self, rect: (f32, f32, f32, f32), radius: f32) {
+        let mut m = Matrix3x2::default();
+        // SAFETY: reads the render target's transform into a local.
+        unsafe { self.target.GetTransform(&mut m) };
+        let p = |x: f32, y: f32| (x * m.M11 + y * m.M21 + m.M31, x * m.M12 + y * m.M22 + m.M32);
+        let (a, b) = (p(rect.0, rect.1), p(rect.2, rect.3));
+        self.live = Some(((a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)), radius * m.M11.abs()));
+    }
+
+    /// Hides the live-glass backdrop (the window is being hidden without another `present`).
+    pub fn hide_backdrop(&mut self) {
+        if let Some(b) = &mut self.live_window {
+            b.hide();
+        }
+    }
+
+    /// macOS's panel edge: a 1 px dark line just outside `rect` and a faint white one just inside.
+    pub fn sequoia_rim(&mut self, rect: (f32, f32, f32, f32), radius: f32) {
+        use island_core::sequoia::{RIM_INNER, RIM_OUTER};
+        let rr = |d: f32| D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: rect.0 + d, top: rect.1 + d, right: rect.2 - d, bottom: rect.3 - d },
+            radiusX: (radius - d).max(0.0),
+            radiusY: (radius - d).max(0.0),
+        };
+        // SAFETY: draws inside an open BeginDraw; brushes live for the call.
+        unsafe {
+            if let Ok(b) = self.target.CreateSolidColorBrush(&color(Rgb(0, 0, 0), RIM_OUTER), None) {
+                self.target.DrawRoundedRectangle(&rr(-0.5), &b, 1.0, None);
+            }
+            if let Ok(b) = self.target.CreateSolidColorBrush(&color(Rgb(255, 255, 255), RIM_INNER), None) {
+                self.target.DrawRoundedRectangle(&rr(0.5), &b, 1.0, None);
+            }
+        }
+    }
+
     pub fn circle(&mut self, center: (f32, f32), radius: f32, rgb: Rgb, alpha: f32) {
         let e = D2D1_ELLIPSE { point: D2D_POINT_2F { x: center.0, y: center.1 }, radiusX: radius, radiusY: radius };
         // SAFETY: draws inside an open BeginDraw; the brush lives for the call.
@@ -749,6 +793,21 @@ impl Canvas {
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let size = SIZE { cx: self.width, cy: self.height };
+        // The backdrop goes first: it is under the panel, so it is never seen late. It can't fade
+        // (a system backdrop on a layered window draws black), so it shows from half opacity on.
+        match self.live {
+            Some((r, radius)) if opacity >= 0.5 => {
+                // 1 px inside the panel's edge, so no unblurred acrylic edge peeks past its rim.
+                let rect = (x + r.0.ceil() as i32 + 1, y + r.1.ceil() as i32 + 1, x + r.2.floor() as i32 - 1, y + r.3.floor() as i32 - 1);
+                if self.live_window.is_none() {
+                    self.live_window = crate::glass::Backdrop::new();
+                }
+                if let Some(b) = &mut self.live_window {
+                    b.place(rect, (radius - 1.0).max(0.0).round() as i32, hwnd);
+                }
+            }
+            _ => self.hide_backdrop(),
+        }
         // SAFETY: ends the open frame, then copies our DIB to our own layered window.
         unsafe {
             self.target.EndDraw(None, None)?;

@@ -30,9 +30,12 @@ pub struct Settings {
     /// Which new items `items` has been given (2: the to-do item); see `upgrade_items`.
     #[serde(rename = "bar.itemsVersion")]
     pub items_version: u32,
-    /// Bar, popovers and dock on blurred glass (true) or solid (false, the original look).
+    /// Bar, popovers and dock on frosted glass (true) or solid (false).
     #[serde(rename = "appearance.glass")]
     pub glass: bool,
+    /// Whether the switch to glass by default has been made for this file; see `upgrade_glass`.
+    #[serde(rename = "appearance.glassVersion")]
+    pub glass_version: u32,
     /// The screen edge the dock sits on.
     #[serde(rename = "dock.position")]
     pub dock_edge: crate::dock::Edge,
@@ -59,12 +62,14 @@ pub struct Settings {
     pub focus_dnd: bool,
 }
 
+/// 1: glass became the default with the Sequoia look; files from before get it switched on once.
+pub const GLASS_VERSION: u32 = 1;
 pub const DOCK_ICON: (f32, f32) = (24.0, 72.0);
 pub const DOCK_MAGNIFY: (f32, f32) = (1.0, 2.5);
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, items_version: 0, glass: false, dock_edge: crate::dock::Edge::Bottom, dock_icon: 32.0, dock_magnify: 1.7,
+        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, items_version: 0, glass: true, glass_version: 0, dock_edge: crate::dock::Edge::Bottom, dock_icon: 32.0, dock_magnify: 1.7,
             todo_reminders: crate::todo::DEFAULT_OFFSETS.to_vec(), todo_due_time: crate::todo::DEFAULT_DUE_MIN, todo_show_done: false, todo_sound: true, focus_dnd: true }
     }
 }
@@ -119,6 +124,17 @@ impl Settings {
         }
         self.items = self.items.take().map(|l| crate::bar_items::with_new_items(l, version));
         self.items_version = crate::bar_items::ITEMS_VERSION;
+        true
+    }
+
+    /// Switches glass on once for files saved before it was the default; true when it changed
+    /// something (save it). The owner's choice after that sticks.
+    pub fn upgrade_glass(&mut self) -> bool {
+        if self.glass_version >= GLASS_VERSION {
+            return false;
+        }
+        self.glass = true;
+        self.glass_version = GLASS_VERSION;
         true
     }
 
@@ -269,15 +285,28 @@ mod tests {
     }
 
     #[test]
-    fn glass_is_off_by_default_and_read_from_its_key() {
-        assert!(!Settings::load(&tmp("glass-missing", None)).glass);
-        assert!(Settings::load(&tmp("glass", Some(r#"{"appearance.glass": true}"#))).glass);
+    fn glass_is_on_by_default_and_read_from_its_key() {
+        assert!(Settings::load(&tmp("glass-missing", None)).glass);
+        assert!(!Settings::load(&tmp("glass", Some(r#"{"appearance.glass": false, "appearance.glassVersion": 1}"#))).glass);
+    }
+
+    #[test]
+    fn glass_migration_runs_once() {
+        let p = tmp("glass-migrate", Some(r#"{"appearance.glass": false}"#));
+        let mut s = Settings::load(&p);
+        assert!(s.upgrade_glass(), "an old false is switched on once");
+        assert!(s.glass);
+        s.glass = false;
+        s.save(&p).unwrap();
+        let mut back = Settings::load(&p);
+        assert!(!back.upgrade_glass(), "the owner's later choice sticks");
+        assert!(!back.glass);
     }
 
     #[test]
     fn save_round_trips_every_key() {
         let p = tmp("roundtrip", None);
-        let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), items_version: 2, glass: true, dock_edge: crate::dock::Edge::Left, dock_icon: 40.0, dock_magnify: 1.0,
+        let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), items_version: 2, glass: true, glass_version: 1, dock_edge: crate::dock::Edge::Left, dock_icon: 40.0, dock_magnify: 1.0,
             todo_reminders: vec![60], todo_due_time: 480, todo_show_done: true, todo_sound: false, focus_dnd: false };
         s.save(&p).unwrap();
         let back = Settings::load(&p);

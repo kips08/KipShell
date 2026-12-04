@@ -1465,7 +1465,9 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     });
     let settings_path = Settings::file(&island_core::paths::data_dir());
     let mut settings = Settings::load(&settings_path);
-    if settings.upgrade_items() && !cfg!(test) {
+    // Both run, so a file gets both upgrades in one save.
+    let upgraded = settings.upgrade_items() | settings.upgrade_glass();
+    if upgraded && !cfg!(test) {
         let _ = settings.save(&settings_path);
     }
     crate::glass::set_enabled(settings.glass);

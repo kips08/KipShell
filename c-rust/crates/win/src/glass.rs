@@ -1,31 +1,38 @@
-//! "Kaca blur" (settings `appearance.glass`): KipShell's own Liquid Glass.
+//! "Kaca blur" (settings `appearance.glass`): macOS Sequoia's frosted material.
 //!
-//! Windows' acrylic blurs with a large fixed radius, so it always looks frosted. Instead, just
-//! before a popover, Settings or the dock shows, the screen is captured once at a quarter size
-//! and lightly blurred; each panel draws its part of that picture as its background (the glass
-//! stays still while the panel moves over it, like real glass), dims it a little for the text
-//! and adds the specular edge. Windows already on screen are left out of the capture for that
-//! one frame only (WDA_EXCLUDEFROMCAPTURE), so they stay in the user's screenshots.
-//! Spike: examples/glass_spike.rs (acrylic) and the capture spike in this commit's history.
+//! Live (the default): each panel window gets an acrylic `Backdrop` window right under it,
+//! clipped to the panel's rounded rect, so what is behind blurs live; the panel draws a dark
+//! tint, its content and a hairline rim on top (`Canvas::present` moves and fades the backdrop
+//! with the panel). Acrylic is SetWindowCompositionAttribute, undocumented but stable since
+//! Windows 10, looked up at run time; the bar uses it directly.
 //!
-//! The bar is always visible and can't be captured without itself, so it keeps acrylic
-//! (SetWindowCompositionAttribute, undocumented but stable since Windows 10, looked up at run
-//! time).
+//! Captured (Windows "Transparency effects" off, or no accent API): just before a panel shows,
+//! the screen is captured once at a quarter size and lightly blurred; each panel draws its part
+//! of that picture as its background, dimmed for the text. Windows already on screen are left
+//! out of the capture for that one frame only (WDA_EXCLUDEFROMCAPTURE).
+//!
+//! Solid (glass off): a plain dark panel with the same rim.
 
 use crate::canvas::Canvas;
 use island_core::bar::Rgb;
+use island_core::glass::GlassMaterial;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
-use windows::core::{s, w};
-use windows::Win32::Foundation::{BOOL, HWND, RECT};
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::core::{s, w, PCWSTR};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode,
-    StretchBlt, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
+    CreateCompatibleDC, CreateDIBSection, CreateRoundRectRgn, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, SetBrushOrgEx,
+    SetStretchBltMode, SetWindowRgn, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindowVisible, RegisterClassW, SendMessageW, SetWindowDisplayAffinity, SetWindowPos,
+    ShowWindow, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_NCACTIVATE, WNDCLASSW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
 
 /// Acrylic tint on the bar (AABBGGRR).
 const TINT: u32 = 0x22141010;
@@ -109,9 +116,42 @@ pub fn enabled() -> bool {
 
 pub fn set_enabled(on: bool) {
     ON.with(|c| c.set(on));
+    // shortcut: "Transparency effects" is read when glass is set, not on WM_SETTINGCHANGE;
+    // toggling it takes effect at the next settings change or restart.
+    TRANSPARENCY.with(|t| t.set(transparency_effects()));
     if !on {
         SHOT.with(|s| s.borrow_mut().take());
     }
+}
+
+thread_local! {
+    static TRANSPARENCY: Cell<bool> = const { Cell::new(true) };
+}
+
+/// What panels are drawn on now.
+pub fn material() -> GlassMaterial {
+    island_core::glass::material(enabled(), TRANSPARENCY.with(Cell::get), composition().is_some())
+}
+
+/// Windows' Settings > Personalisation > Colours > "Transparency effects" (on when unreadable).
+fn transparency_effects() -> bool {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let mut value = 1u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: reads one DWORD into a local of that size.
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as *mut c_void),
+            Some(&mut size),
+        )
+    }
+    .is_ok();
+    !ok || value != 0
 }
 
 /// The bar's fill alpha: solid, or see-through over its acrylic.
@@ -120,9 +160,9 @@ pub fn fill_alpha() -> f32 {
 }
 
 /// Captures `screen` (px) for the glass, leaving out `ours` that are on screen for that frame.
-/// Does nothing while glass is off.
+/// Does nothing unless the material is the captured one.
 pub fn capture(screen: RECT, ours: &[HWND]) {
-    if !enabled() {
+    if material() != GlassMaterial::Captured {
         return;
     }
     // SAFETY: display affinity on our own windows, set back right after the capture.
@@ -221,15 +261,23 @@ fn saturate(px: &mut [u8], amount: f32) {
     }
 }
 
-/// A panel's background at window position `at` (screen px): solid with a faint border, or
-/// glass (the capture behind it, dimmed, with the specular edge). `bg` also names the panel
-/// (popover, Settings, dock) for the per-capture luminance.
+/// A panel's background at window position `at` (screen px), in the current material, with the
+/// Sequoia rim. `bg` names the panel (popover, Settings, dock) for the per-capture luminance.
 pub fn panel(canvas: &mut Canvas, shape: (f32, f32, f32, f32), radius: f32, bg: Rgb, at: (i32, i32)) {
+    use island_core::sequoia::{PANEL_TINT, PANEL_TINT_ALPHA, SOLID_PANEL};
     TEXT_LUM.with(|c| c.set(0.0));
-    if !enabled() {
-        canvas.rounded(shape, radius, bg, 1.0, Some((Rgb(255, 255, 255), 0.12)));
-        return;
+    match material() {
+        GlassMaterial::Solid => canvas.rounded(shape, radius, SOLID_PANEL, 1.0, None),
+        GlassMaterial::Live => {
+            canvas.live_backdrop(shape, radius);
+            canvas.rounded(shape, radius, PANEL_TINT, PANEL_TINT_ALPHA, None);
+        }
+        GlassMaterial::Captured => captured(canvas, shape, radius, bg, at),
     }
+    canvas.sequoia_rim(shape, radius);
+}
+
+fn captured(canvas: &mut Canvas, shape: (f32, f32, f32, f32), radius: f32, bg: Rgb, at: (i32, i32)) {
     match SHOT.with(|s| s.borrow().clone()) {
         Some(shot) => {
             canvas.backdrop(&shot, DOWN as f32, (shot.origin.0 - at.0) as f32, (shot.origin.1 - at.1) as f32, shape, radius);
@@ -255,9 +303,8 @@ pub fn panel(canvas: &mut Canvas, shape: (f32, f32, f32, f32), radius: f32, bg: 
             TEXT_LUM.with(|c| c.set(lum));
             canvas.rounded(shape, radius, DIM, island_core::glass::glass_dim(lum), None);
         }
-        None => canvas.rounded(shape, radius, bg, NO_SHOT_ALPHA, None),
+        None => canvas.rounded(shape, radius, island_core::sequoia::SOLID_PANEL, NO_SHOT_ALPHA, None),
     }
-    canvas.glass_edge(shape, radius, white(), edge());
 }
 
 #[repr(C)]
@@ -296,6 +343,108 @@ pub fn apply(hwnd: HWND, on: bool) {
         let mut policy = AccentPolicy { state, flags: 2, gradient: TINT, animation: 0 };
         let mut data = CompositionData { attribute: WCA_ACCENT_POLICY, data: &mut policy as *mut _ as *mut c_void, size: std::mem::size_of::<AccentPolicy>() };
         let _ = f(hwnd, &mut data);
+    }
+}
+
+const DWMWA_USE_IMMERSIVE_DARK_MODE: i32 = 20;
+const DWMWA_WINDOW_CORNER_PREFERENCE: i32 = 33;
+const DWMWA_SYSTEMBACKDROP_TYPE: i32 = 38;
+const DWMWCP_DONOTROUND: u32 = 1;
+/// Acrylic (DWMSBT_TRANSIENTWINDOW).
+const DWMSBT_TRANSIENTWINDOW: u32 = 3;
+
+extern "system" fn backdrop_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // DWM draws a system backdrop only on windows it thinks are active (else a flat fallback);
+    // this one is never activated, so it always says it is.
+    let wparam = if msg == WM_NCACTIVATE { WPARAM(1) } else { wparam };
+    // SAFETY: default handling with the arguments we were given.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Windows 11's documented acrylic system backdrop on a plain window (examples/glass_spike.rs B):
+/// the accent policy on a window under another no longer blurs on current builds.
+fn acrylic(hwnd: HWND) -> bool {
+    // SAFETY: DWM attributes on our own window with locals of the documented sizes.
+    unsafe {
+        let set = |attr: i32, v: u32| DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(attr), &v as *const u32 as *const c_void, 4);
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
+        let _ = set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+        let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
+        set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW).is_ok()
+    }
+}
+
+/// A live-blurred, rounded patch of screen right under a panel window. Click-through, never
+/// activated; destroyed with its owner (the panel's Canvas).
+pub struct Backdrop {
+    hwnd: HWND,
+    last: Option<((i32, i32, i32, i32), i32)>,
+}
+
+impl Backdrop {
+    pub fn new() -> Option<Backdrop> {
+        // SAFETY: class registration and window creation on this thread with static strings.
+        let hwnd = unsafe {
+            let instance = GetModuleHandleW(PCWSTR::null()).ok()?;
+            let class = WNDCLASSW { lpfnWndProc: Some(backdrop_proc), hInstance: instance.into(), lpszClassName: w!("KipShellBackdrop"), ..Default::default() };
+            RegisterClassW(&class);
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                w!("KipShellBackdrop"),
+                w!("KipShell"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                HWND::default(),
+                None,
+                instance,
+                None,
+            )
+            .ok()?
+        };
+        if !acrylic(hwnd) {
+            // SAFETY: our own window, created above.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            return None;
+        }
+        Some(Backdrop { hwnd, last: None })
+    }
+
+    /// Covers `rect` (screen px) with rounded corners right under `above`.
+    pub fn place(&mut self, rect: (i32, i32, i32, i32), radius: i32, above: HWND) {
+        let (w, h) = (rect.2 - rect.0, rect.3 - rect.1);
+        if w <= 0 || h <= 0 {
+            return self.hide();
+        }
+        // SAFETY: region and position of our own window; the region is owned by it after.
+        unsafe {
+            if self.last.map(|(r, rad)| (r.2 - r.0, r.3 - r.1, rad)) != Some((w, h, radius)) {
+                SetWindowRgn(self.hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * radius, 2 * radius), true);
+            }
+            // Re-stacked every time: the panel may have been raised above it since.
+            let _ = SetWindowPos(self.hwnd, above, rect.0, rect.1, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        if self.last.is_none() {
+            // SAFETY: a message to our own window (see backdrop_proc).
+            unsafe { SendMessageW(self.hwnd, WM_NCACTIVATE, WPARAM(1), LPARAM(0)) };
+        }
+        self.last = Some((rect, radius));
+    }
+
+    pub fn hide(&mut self) {
+        if self.last.take().is_some() {
+            // SAFETY: hides our own window.
+            let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+        }
+    }
+}
+
+impl Drop for Backdrop {
+    fn drop(&mut self) {
+        // SAFETY: destroys our own window on its thread.
+        let _ = unsafe { DestroyWindow(self.hwnd) };
     }
 }
 

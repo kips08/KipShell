@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn appearance_halves_pick_solid_or_glass() {
-        let mut s = Settings::default();
+        let mut s = Settings { glass: false, ..Settings::default() };
         let opts = choice_rects(rect_of(Section::General, &s, |r| *r == Row::Choice(Choice::Appearance)), 2);
         assert_eq!(hit(Section::General, &s, center(opts[1])), Some(Hit::Choice(Choice::Appearance, 1)));
         assert!(apply(&mut s, Hit::Choice(Choice::Appearance, 1)));
