@@ -1,20 +1,29 @@
 //! Bar status glyphs and texts (Segoe Fluent Icons), as the mod picks them.
 
+use crate::symbols::Symbol;
+
 /// Wi-Fi: signal bars by quality 0..100; a crossed icon when not connected.
-pub fn wifi_glyph(connected: bool, signal: u32) -> char {
+pub fn wifi_symbol(connected: bool, signal: u32) -> Symbol {
     if !connected {
-        return '\u{EB5E}';
+        return Symbol::WifiOff;
     }
-    ['\u{E872}', '\u{E873}', '\u{E874}', '\u{E701}'][(signal / 25).min(3) as usize]
+    Symbol::Wifi((signal / 25).min(3) as u8)
 }
 
 /// Speaker: muted, or 0..3 waves by level 0..1.
-pub fn volume_glyph(level: f32, muted: bool) -> char {
+pub fn volume_symbol(level: f32, muted: bool) -> Symbol {
     if muted {
-        return '\u{E74F}';
+        return Symbol::SpeakerMuted;
     }
-    let i = if level <= 0.001 { 0 } else { ((level * 3.0 + 1.0) as u32).clamp(1, 3) };
-    char::from_u32(0xE992 + i).unwrap_or('\u{E995}')
+    Symbol::Speaker(if level <= 0.001 { 0 } else { ((level * 3.0 + 1.0) as u8).clamp(1, 3) })
+}
+
+pub fn wifi_glyph(connected: bool, signal: u32) -> char {
+    wifi_symbol(connected, signal).segoe()
+}
+
+pub fn volume_glyph(level: f32, muted: bool) -> char {
+    volume_symbol(level, muted).segoe()
 }
 
 /// An output's name without the driver in brackets: "Speakers (Realtek(R) Audio)" -> "Speakers".
@@ -65,6 +74,24 @@ mod tests {
         assert_eq!(battery_health(50_000, 0, 5), None, "no full-charge capacity");
         // Relative-capacity batteries report BATTERY_UNKNOWN_CAPACITY (u32::MAX).
         assert_eq!(battery_health(u32::MAX, 46_000, 5), None);
+    }
+
+    #[test]
+    fn wifi_symbol_maps_signal() {
+        use crate::symbols::Symbol;
+        assert_eq!(wifi_symbol(true, 0), Symbol::Wifi(0));
+        assert_eq!(wifi_symbol(true, 60), Symbol::Wifi(2));
+        assert_eq!(wifi_symbol(true, 100), Symbol::Wifi(3));
+        assert_eq!(wifi_symbol(false, 90), Symbol::WifiOff);
+    }
+
+    #[test]
+    fn volume_symbol_maps_level() {
+        use crate::symbols::Symbol;
+        assert_eq!(volume_symbol(0.9, true), Symbol::SpeakerMuted);
+        assert_eq!(volume_symbol(0.0, false), Symbol::Speaker(0));
+        assert_eq!(volume_symbol(0.1, false), Symbol::Speaker(1));
+        assert_eq!(volume_symbol(1.0, false), Symbol::Speaker(3));
     }
 
     #[test]
