@@ -3,7 +3,7 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
-/// The mod's "Black" theme, used when a maximized window's color can't be read.
+/// The "Black" theme, used when a maximized window's color can't be read.
 pub const FALLBACK_FILL: Rgb = Rgb(0, 0, 0);
 const WHITE: Rgb = Rgb(255, 255, 255);
 const DARK_TEXT: Rgb = Rgb(5, 5, 8);
@@ -105,7 +105,7 @@ pub fn shell_app(exe_file_name: &str, class: &str) -> Option<ShellApp> {
     }
 }
 
-/// 0..1, the mod's weights (L2768).
+/// 0..1, Rec. 601 luma weights.
 pub fn luminance(c: Rgb) -> f32 {
     (0.299 * c.0 as f32 + 0.587 * c.1 as f32 + 0.114 * c.2 as f32) / 255.0
 }

@@ -112,7 +112,7 @@ fn rgb(colorref: u32) -> Rgb {
     Rgb(colorref as u8, (colorref >> 8) as u8, (colorref >> 16) as u8)
 }
 
-/// The window's caption color, else the screen pixel just under the bar (mod L109821-70).
+/// The window's caption color, else the screen pixel just under the bar.
 fn window_color(hwnd: HWND, monitor: RECT, bar_height: i32) -> Option<Rgb> {
     let mut caption = 0u32;
     // SAFETY: reads a COLORREF attribute into a local u32.

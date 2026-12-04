@@ -61,7 +61,7 @@ const TRASH_UNKNOWN: u8 = 0;
 const TRASH_EMPTY: u8 = 1;
 const TRASH_FULL: u8 = 2;
 
-// The mod's dock values for a 32 DIP icon; gap and magnification range grow with the
+// Dock values for a 32 DIP icon; gap and magnification range grow with the
 // icon size. Durations already at animation speed 125%.
 const BASE_ICON: f32 = 32.0;
 const GAP: f32 = 8.0;
@@ -84,7 +84,7 @@ const LABEL_PAD: f32 = 10.0;
 /// A side dock's labels sit beside the icons: room for them inside the window, and their widest.
 const SIDE_LABEL_ROOM: f32 = 250.0;
 const SIDE_LABEL_MAX: f32 = 220.0;
-const LAUNCH_GROUPS: u32 = 4;
+const LAUNCH_CYCLES: u32 = 4;
 const LAUNCH_WAIT: Duration = Duration::from_secs(6);
 const KEEP_OPEN_ON_LAUNCH: Duration = Duration::from_millis(1500);
 
@@ -113,7 +113,7 @@ const RECYCLE_BIN: &str = "shell:RecycleBinFolder";
 
 struct Bounce {
     start: Instant,
-    groups: u32,
+    cycles: u32,
 }
 
 struct Dock {
@@ -377,7 +377,7 @@ fn render(hwnd: HWND, d: &mut Dock) {
     let icon_px = (icon_dip * d.max_scale * s).round() as u32;
     for (i, item) in d.items.iter().enumerate() {
         let size = icon_dip * d.scales[i];
-        let lift = d.bounces.get(&item.app_id).and_then(|b| bounce((now - b.start).as_secs_f32(), b.groups)).map_or(0.0, |l| moving(l, 0.0));
+        let lift = d.bounces.get(&item.app_id).and_then(|b| bounce((now - b.start).as_secs_f32(), b.cycles)).map_or(0.0, |l| moving(l, 0.0));
         let bottom = f.icon_bottom - lift * icon_dip * BOUNCE_ROOM;
         let rect = (f.centers[i] - size / 2.0, bottom - size, f.centers[i] + size / 2.0, bottom);
         // Start and the Recycle Bin: monochrome tiles, like the macOS Apps icon.
@@ -510,8 +510,8 @@ fn tick(hwnd: HWND) {
             let has_window = d.items.iter().any(|i| i.app_id == id && !i.windows.is_empty());
             if has_window || now - since > LAUNCH_WAIT {
                 if let Some(b) = d.bounces.get_mut(&id) {
-                    let done = ((now - b.start).as_secs_f32() / dock::BOUNCE_GROUP_SECONDS).ceil() as u32;
-                    b.groups = done.clamp(1, b.groups);
+                    let done = ((now - b.start).as_secs_f32() / dock::BOUNCE_CYCLE_SECONDS).ceil() as u32;
+                    b.cycles = done.clamp(1, b.cycles);
                 }
                 d.launching = None;
                 d.keep_until = Some(now + KEEP_OPEN_ON_LAUNCH);
@@ -561,7 +561,7 @@ fn tick(hwnd: HWND) {
         if d.label_item != before || !d.label.done(now) {
             d.dirty = true;
         }
-        d.bounces.retain(|_, b| bounce((now - b.start).as_secs_f32(), b.groups).is_some());
+        d.bounces.retain(|_, b| bounce((now - b.start).as_secs_f32(), b.cycles).is_some());
         if !d.bounces.is_empty() {
             d.dirty = true;
         }
@@ -697,10 +697,10 @@ fn start_launch(item: &Item) {
     apps::launch(item);
     with_dock(|d| {
         if item.windows.is_empty() {
-            d.bounces.insert(item.app_id.clone(), Bounce { start: Instant::now(), groups: LAUNCH_GROUPS });
+            d.bounces.insert(item.app_id.clone(), Bounce { start: Instant::now(), cycles: LAUNCH_CYCLES });
             d.launching = Some((item.app_id.clone(), Instant::now()));
         } else {
-            d.bounces.insert(item.app_id.clone(), Bounce { start: Instant::now(), groups: 1 });
+            d.bounces.insert(item.app_id.clone(), Bounce { start: Instant::now(), cycles: 1 });
         }
     });
 }

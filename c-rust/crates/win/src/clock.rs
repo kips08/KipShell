@@ -6,7 +6,7 @@ use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, ENUM_DATE_
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-/// Whether the user turned on seconds in the taskbar clock (the mod follows the same setting).
+/// Whether the user turned on seconds in the taskbar clock.
 fn show_seconds() -> bool {
     let mut value = 0u32;
     let mut size = 4u32;

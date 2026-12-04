@@ -1,4 +1,4 @@
-//! Bar status glyphs and texts (Segoe Fluent Icons), as the mod picks them.
+//! Bar status glyphs and texts (Segoe Fluent Icons).
 
 use crate::symbols::Symbol;
 

@@ -1,8 +1,7 @@
 //! LRCLIB lyrics: which songs to look up, the request URLs, picking a result, LRC parsing and
-//! the line being sung. Values from the mod's LyricsThreadProc.
+//! the line being sung.
 
-use crate::weather::encode;
-use serde::Deserialize;
+pub use crate::lyrics_match::{clean_artist, fold, get_url, loose_url, matches, parse_get, parse_search, search_url, skip};
 
 /// One lyric line; `at` is seconds into the song, -1 for unsynced (plain) lyrics.
 #[derive(Clone, Debug, PartialEq)]
@@ -20,9 +19,8 @@ pub struct Found {
 
 const MAX_LINES: usize = 2000;
 const MAX_CHARS: usize = 500;
-/// Lines show slightly early, as the mod does (lead + rounding slack).
+/// Lines show slightly early (lead + rounding slack).
 const LEAD: f64 = 0.25 + 0.05;
-const DURATION_SLACK: f64 = 10.0;
 
 /// `[mm:ss.xx]text` lines; several stamps per line, empty lines kept (instrumental gaps).
 pub fn parse_lrc(lrc: &str) -> Vec<Line> {
@@ -67,17 +65,6 @@ pub fn current(lines: &[Line], now: f64) -> Option<usize> {
     lines.iter().rposition(|l| l.at >= 0.0 && l.at <= now + LEAD)
 }
 
-/// The artist as LRCLIB knows it: YouTube's " - Topic" and channel extras removed.
-pub fn clean_artist(artist: &str) -> String {
-    let a = artist.split(" — ").next().unwrap_or("").split(" • ").next().unwrap_or("");
-    a.trim().strip_suffix(" - Topic").unwrap_or(a.trim()).trim().to_owned()
-}
-
-/// Letters and digits only, lowercased.
-pub fn fold(s: &str) -> String {
-    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
-}
-
 /// Whether a window titled `window` is a private browser window (Edge InPrivate, Chrome
 /// incognito, Firefox private browsing, in English or Indonesian) showing the song `title`:
 /// its lyrics are then never looked up online.
@@ -85,124 +72,6 @@ pub fn private_window(window: &str, title: &str) -> bool {
     const MARKS: [&str; 5] = ["inprivate", "incognito", "private browsing", "penjelajahan pribadi", "penyamaran"];
     let (low, song) = (window.to_lowercase(), fold(title));
     !song.is_empty() && MARKS.iter().any(|m| low.contains(m)) && fold(window).contains(&song)
-}
-
-/// The title without " - Remastered", " (Live)", " [Edit]" or " feat. …".
-fn bare_title(title: &str) -> &str {
-    let low = title.to_ascii_lowercase();
-    let cut = [" - ", " (", " [", " feat."].iter().filter_map(|m| low.find(m)).min().unwrap_or(title.len());
-    title[..cut].trim()
-}
-
-/// "A feat. B & C" → ["A", "B", "C"]. Separators are ASCII, so byte offsets of the
-/// ASCII-lowercased copy are valid in the original.
-fn artists(artist: &str) -> Vec<&str> {
-    const SEPARATORS: [&str; 9] = [" feat. ", " feat ", " ft. ", " ft ", " & ", " x ", " and ", ",", ";"];
-    let low = artist.to_ascii_lowercase();
-    let (mut parts, mut start, mut i) = (Vec::new(), 0, 0);
-    while i < low.len() {
-        match SEPARATORS.iter().find(|s| low.as_bytes()[i..].starts_with(s.as_bytes())) {
-            Some(sep) => {
-                parts.push(artist[start..i].trim());
-                i += sep.len();
-                start = i;
-            }
-            None => i += 1,
-        }
-    }
-    parts.push(artist[start..].trim());
-    parts.retain(|p| !p.is_empty());
-    parts
-}
-
-/// Whether a search result is this song.
-pub fn matches(result_title: &str, result_artist: &str, result_duration: f64, title: &str, artist: &str, duration: f64) -> bool {
-    let title_ok = fold(result_title) == fold(title) || fold(bare_title(result_title)) == fold(bare_title(title));
-    let theirs = fold(result_artist);
-    let artist_ok = artists(artist).iter().map(|p| fold(p)).any(|p| {
-        p == theirs || (p.chars().count() >= 3 && theirs.chars().count() >= 3 && (p.contains(&theirs) || theirs.contains(&p)))
-    });
-    let duration_ok = result_duration <= 0.0 || duration <= 0.0 || (result_duration - duration).abs() <= DURATION_SLACK;
-    title_ok && artist_ok && duration_ok
-}
-
-/// Songs not worth a lookup: videos, missing or odd tags, too short or long.
-pub fn skip(title: &str, artist: &str, app: &str, duration: f64, video: bool) -> bool {
-    let (t, a) = (title.trim(), artist.trim());
-    video
-        || t.is_empty()
-        || a.is_empty()
-        || fold(t) == fold(a)
-        || t.eq_ignore_ascii_case(app.trim())
-        || a.eq_ignore_ascii_case(app.trim())
-        || (duration > 0.0 && !(45.0..=1200.0).contains(&duration))
-}
-
-pub fn get_url(title: &str, artist: &str, duration: f64) -> String {
-    format!(
-        "https://lrclib.net/api/get?artist_name={}&track_name={}&duration={}",
-        encode(&clean_artist(artist)),
-        encode(title.trim()),
-        duration.round() as i64
-    )
-}
-
-pub fn search_url(title: &str, artist: &str) -> String {
-    format!("https://lrclib.net/api/search?artist_name={}&track_name={}", encode(&clean_artist(artist)), encode(title.trim()))
-}
-
-/// Last resort: the bare title and the first artist as one query.
-pub fn loose_url(title: &str, artist: &str) -> String {
-    let cleaned = clean_artist(artist);
-    let first = artists(&cleaned).first().copied().unwrap_or("").to_owned();
-    format!("https://lrclib.net/api/search?q={}", encode(&format!("{} {}", bare_title(title), first).trim().to_owned()))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Record {
-    #[serde(default)]
-    track_name: String,
-    #[serde(default)]
-    artist_name: String,
-    #[serde(default)]
-    duration: Option<f64>,
-    #[serde(default)]
-    synced_lyrics: Option<String>,
-    #[serde(default)]
-    plain_lyrics: Option<String>,
-    #[serde(default)]
-    instrumental: Option<bool>,
-}
-
-fn has_synced(r: &Record) -> bool {
-    r.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty())
-}
-
-fn found(r: &Record) -> Option<Found> {
-    if let Some(s) = r.synced_lyrics.as_deref() {
-        let lines = parse_lrc(s);
-        if !lines.is_empty() {
-            return Some(Found { lines, synced: true, instrumental: false });
-        }
-    }
-    if let Some(p) = r.plain_lyrics.as_deref().filter(|p| !p.trim().is_empty()) {
-        return Some(Found { lines: plain_lines(p), synced: false, instrumental: false });
-    }
-    r.instrumental.unwrap_or(false).then(|| Found { lines: Vec::new(), synced: false, instrumental: true })
-}
-
-/// `/api/get`'s answer.
-pub fn parse_get(json: &str) -> Option<Found> {
-    found(&serde_json::from_str::<Record>(json).ok()?)
-}
-
-/// The best `/api/search` result for this song: synced lyrics first, then any.
-pub fn parse_search(json: &str, title: &str, artist: &str, duration: f64) -> Option<Found> {
-    let records: Vec<Record> = serde_json::from_str(json).ok()?;
-    let fits = |r: &&Record| matches(&r.track_name, &r.artist_name, r.duration.unwrap_or(0.0), title, artist, duration);
-    let synced = records.iter().filter(fits).find(|r| has_synced(r)).and_then(found);
-    synced.or_else(|| records.iter().filter(fits).find_map(found))
 }
 
 #[cfg(test)]

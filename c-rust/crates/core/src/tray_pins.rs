@@ -1,5 +1,5 @@
 //! Which tray icons sit on the bar (pinned); the rest open from the arrow.
-//! Keys match the Windhawk mod's (lowercase exe path, then "|uid" or "|{GUID}"), so its pins carry over.
+//! Keys: lowercase exe path, then "|uid" or "|{GUID}"; the same form older pin lists use, so they import as is.
 
 use serde::{Deserialize, Serialize};
 use std::io;
@@ -25,7 +25,7 @@ pub fn tray_key(exe: &str, uid: u32, guid: Option<[u8; 16]>) -> String {
 
 /// Pinned by its key; a GUID icon whose program is unknown matches a pin with the same GUID.
 pub fn is_pinned(pinned: &[String], key: &str) -> bool {
-    // Case-blind: the mod's list may come back lowercased (GUIDs included).
+    // Case-blind: an imported list may come back lowercased (GUIDs included).
     if pinned.iter().any(|p| p.eq_ignore_ascii_case(key)) {
         return true;
     }
@@ -33,7 +33,7 @@ pub fn is_pinned(pinned: &[String], key: &str) -> bool {
     key.starts_with("|{") && pinned.iter().any(|p| p.to_lowercase().ends_with(&key.to_lowercase()))
 }
 
-/// The mod's stored list: keys separated by line breaks (stored as U+001E).
+/// An imported pin list: keys separated by line breaks (stored as U+001E).
 pub fn decode_mod_list(text: &str) -> Vec<String> {
     text.split(['\n', '\u{1E}']).filter(|k| !k.is_empty()).map(str::to_lowercase).collect()
 }
@@ -48,7 +48,7 @@ impl TrayPins {
         dir.join("tray.json")
     }
 
-    /// None when missing or unreadable: the caller imports the mod's pins then.
+    /// None when missing or unreadable: the caller imports older pins then.
     pub fn load(path: &Path) -> Option<TrayPins> {
         serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
     }

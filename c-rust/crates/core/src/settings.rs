@@ -1,4 +1,4 @@
-//! `%APPDATA%\KipShell\settings.json`. Keys follow the mod's dotted names.
+//! `%APPDATA%\KipShell\settings.json`. Keys are dotted names.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

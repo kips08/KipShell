@@ -462,7 +462,7 @@ mod tests {
     }
 }
 
-/// The Windhawk mod's pinned tray icons, to start from the same bar.
+/// Tray pins a previously installed Windhawk bar mod saved, imported once so the bar starts the same.
 pub fn mod_pins() -> String {
     let key = HSTRING::from(r"SOFTWARE\Windhawk\Engine\ModsWritable\local@mac-island-dock-fork\LocalStorage");
     let mut buf = vec![0u16; 8192];

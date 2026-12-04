@@ -1,4 +1,4 @@
-//! Built-in panel brightness through WMI (`root\wmi`), as the mod and Windows' own slider do.
+//! Built-in panel brightness through WMI (`root\wmi`), as Windows' own slider does.
 
 use windows::core::{w, BSTR, VARIANT};
 use windows::Win32::System::Com::{

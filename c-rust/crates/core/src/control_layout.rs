@@ -1,5 +1,5 @@
 //! Where everything sits in the control panel (DIP, panel-relative), so drawing and hit
-//! testing agree. Sizes from the mod's ControlPanel::Layout.
+//! testing agree.
 
 pub type Rect = (f32, f32, f32, f32);
 
@@ -125,7 +125,7 @@ pub fn slider_value(r: Rect, x: f32) -> f32 {
 }
 
 /// The panel's shape while it grows out of the bar item `from`: left/right edges follow
-/// progress `px`, top/bottom follow `py` (the mod springs them apart, y a little slower).
+/// progress `px`, top/bottom follow `py` (they spring apart, y a little slower).
 pub fn morph(from: Rect, to: Rect, px: f32, py: f32) -> Rect {
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
     (lerp(from.0, to.0, px), lerp(from.1, to.1, py), lerp(from.2, to.2, px), lerp(from.3, to.3, py))

@@ -1,4 +1,4 @@
-//! Media timing and text for the bar and the media panel (values from the mod's media group).
+//! Media timing and text for the bar and the media panel.
 
 use crate::bar::Rgb;
 

@@ -65,7 +65,7 @@ fn daily(v: &Value, key: &str) -> Option<f32> {
     v.get("daily")?.get(key)?.get(0)?.as_f64().map(|x| x as f32)
 }
 
-/// The mod's emoji per code (drawn with the colour emoji font).
+/// An emoji per code (drawn with the colour emoji font).
 pub fn emoji(code: u8, is_day: bool) -> &'static str {
     match code {
         0 | 1 if !is_day => "🌙",

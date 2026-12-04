@@ -1,5 +1,5 @@
 //! The media session (GSMTC) on its own thread: the only code that touches GSMTC objects
-//! (spec section 7, the lesson from the mod's crashes). Event handlers only wake the loop; the
+//! (spec section 7). Event handlers only wake the loop; the
 //! loop debounces 150 ms, reads plain values, and publishes them in the snapshot. A heartbeat
 //! lets `System` replace the thread if a WinRT call ever hangs.
 
@@ -118,7 +118,7 @@ fn read(session: &Session, app: &str, aumid: &str) -> Option<(Media, windows::Me
     let start = t.StartTime().map(|s| s.Duration).unwrap_or(0);
     let reported = (t.Position().map(|p| p.Duration).unwrap_or(0) - start) as f64 / 1e7;
     let duration = ((t.EndTime().map(|e| e.Duration).unwrap_or(0) - start) as f64 / 1e7).max(0.0);
-    // The position was true at LastUpdatedTime; bring it to now while playing (as the mod does).
+    // The position was true at LastUpdatedTime; bring it to now while playing.
     let ago = (now_ticks() - t.LastUpdatedTime().map(|d| d.UniversalTime).unwrap_or(0)) as f64 / 1e7;
     let media = Media {
         key: format!("{aumid}|{title}|{artist}"),

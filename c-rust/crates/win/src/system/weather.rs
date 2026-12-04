@@ -10,7 +10,7 @@ use super::wait_async;
 const TIMEOUT_MS: i32 = 10_000;
 const MAX_BYTES: usize = 256 * 1024;
 
-/// Windows' location, rounded to about a kilometre before it goes anywhere (as the mod did).
+/// Windows' location, rounded to about a kilometre before it goes anywhere.
 fn windows_location() -> Option<(f64, f64)> {
     if wait_async(Geolocator::RequestAccessAsync().ok()?, 10)? != GeolocationAccessStatus::Allowed {
         return None;

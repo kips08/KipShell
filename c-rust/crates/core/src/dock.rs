@@ -1,4 +1,4 @@
-//! Dock geometry and motion, matching the Windhawk mod's values (see the Stage 1B plan).
+//! Dock geometry and motion.
 //! Laid out in a local frame: x runs along the screen edge, y grows toward the edge, which is at
 //! y = `depth` (a bottom dock's window coordinates); `to_window` turns it for a left or right dock.
 
@@ -127,23 +127,7 @@ pub fn layout(rest_centers: &[f32], icon: f32, scales: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-pub const BOUNCE_HOP_SECONDS: f32 = 0.336;
-pub const BOUNCE_PAUSE_SECONDS: f32 = 0.2;
-pub const BOUNCE_GROUP_SECONDS: f32 = 3.0 * BOUNCE_HOP_SECONDS + BOUNCE_PAUSE_SECONDS;
-
-/// Bounce lift 0..1 at `t` seconds since it started; None once `groups` groups are over.
-pub fn bounce(t: f32, groups: u32) -> Option<f32> {
-    if t < 0.0 || t >= groups as f32 * BOUNCE_GROUP_SECONDS {
-        return None;
-    }
-    let in_group = t % BOUNCE_GROUP_SECONDS;
-    let hop = (in_group / BOUNCE_HOP_SECONDS).floor();
-    if hop >= 3.0 {
-        return Some(0.0); // the pause between groups
-    }
-    let p = in_group / BOUNCE_HOP_SECONDS - hop;
-    Some((1.0 - 0.18 * hop) * 4.0 * p * (1.0 - p))
-}
+pub use crate::dock_bounce::{bounce, BOUNCE_CYCLE_SECONDS};
 
 /// The icon under `x`, given the centres and scales from `layout`/`magnify` (gaps count as no icon).
 pub fn hit(centers: &[f32], scales: &[f32], icon: f32, x: f32) -> Option<usize> {
@@ -308,16 +292,5 @@ mod tests {
         assert_eq!(ease_in_out_cubic(1.0), 1.0);
         assert_eq!(ease_in_out_cubic(2.0), 1.0);
         assert!(near(ease_in_out_cubic(0.5), 0.5, 1e-6));
-    }
-
-    #[test]
-    fn bounce_runs_three_shrinking_hops_per_group_then_stops() {
-        let h = BOUNCE_HOP_SECONDS;
-        assert!(near(bounce(0.5 * h, 1).unwrap(), 1.0, 1e-4));
-        assert!(near(bounce(1.5 * h, 1).unwrap(), 0.82, 1e-4));
-        assert!(near(bounce(2.5 * h, 1).unwrap(), 0.64, 1e-4));
-        assert_eq!(bounce(3.0 * h + 0.1, 1), Some(0.0));
-        assert!(near(bounce(BOUNCE_GROUP_SECONDS + 0.5 * h, 2).unwrap(), 1.0, 1e-4));
-        assert_eq!(bounce(2.0 * BOUNCE_GROUP_SECONDS + 0.01, 2), None);
     }
 }

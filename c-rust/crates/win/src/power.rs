@@ -26,7 +26,7 @@ pub enum Power {
     SignOut,
 }
 
-/// The question asked before an action that closes the user's apps (the mod's islandPowerConfirm).
+/// The question asked before an action that closes the user's apps.
 fn confirmation(action: Power) -> Option<&'static str> {
     match action {
         Power::Restart => Some("Yakin ingin memulai ulang komputer?"),

@@ -52,7 +52,6 @@ pub const CLASS_NAME: &str = "KipShellBar";
 /// `run` returns this when a callback panicked (the taskbar must still be restored).
 pub const PANIC_EXIT_CODE: i32 = 101;
 
-// Values from the mod (L14743, L104587, L27403, L27316-17).
 const BAR_HEIGHT: f32 = 28.0;
 const PADDING: f32 = 12.0;
 const SPACING: f32 = 6.0;
@@ -105,7 +104,7 @@ const STATUS_GAP: f32 = 5.0;
 pub(crate) const FOCUS_GLYPH: &str = "\u{E916}";
 /// The bar's symbols, DIP (macOS menu bar extras are about this size).
 const SYMBOL: f32 = 15.0;
-// The media item, from the mod's media group: 15 px cover with radius 4, title 60..150 px
+// The media item: 15 px cover with radius 4, title 60..150 px
 // ("title · artist" when the title is under 90); no play/pause (it is in the player).
 const COVER: f32 = 15.0;
 const COVER_RADIUS: f32 = 4.0;
@@ -1018,7 +1017,7 @@ fn animate(hwnd: HWND) {
 fn tick_clock(hwnd: HWND) {
     let (text, next_ms) = clock::now();
     let clock_changed = with_bar(|bar| std::mem::replace(&mut bar.clock, text.clone()) != text).unwrap_or(false);
-    // The mod also rechecks the app title once a second (titles change without a focus change).
+    // The app title is rechecked once a second (titles change without a focus change).
     let label_changed = refresh_label();
     // Redrawing recomputes the next deadline; only do it when its text or colour moved on.
     let next_changed = with_bar(|bar| bar.order.contains(&ItemId::Next) && next_up(&bar.snap, text_color(bar.fill)) != bar.next).unwrap_or(false);
@@ -1481,7 +1480,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     let _ = std::fs::create_dir_all(&state_dir);
     let tray_pins_path = TrayPins::file(&state_dir);
     let tray_pins = TrayPins::load(&tray_pins_path).unwrap_or_else(|| {
-        // First start: the same icons on the bar as the mod had.
+        // First start: carry over icons pinned before.
         let pins = TrayPins { pinned: if cfg!(test) { Vec::new() } else { decode_mod_list(&tray_overflow::mod_pins()) } };
         let _ = pins.save(&tray_pins_path);
         pins

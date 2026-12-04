@@ -1,4 +1,4 @@
-//! Where things sit in the media panel (DIPs from its top-left), from the mod's media panel:
+//! Where things sit in the media panel (DIPs from its top-left):
 //! 400 wide, padding 16, a 96 px cover, the progress bar 18 under it, buttons 28 under that.
 
 use crate::control_layout::Rect;
