@@ -1,20 +1,30 @@
-//! Where things sit in the media panel (DIPs from its top-left):
-//! 400 wide, padding 16, a 96 px cover, the progress bar 18 under it, buttons 28 under that.
+//! Where things sit in the media panel (DIPs from its top-left): 400 wide, its content in
+//! Control Center style cards 10 in from the panel edge. The player has an info card (96 px
+//! cover, title) and a controls card (progress bar, buttons); the lyrics a header over a list card.
 
 use crate::control_layout::Rect;
 
 pub const WIDTH: f32 = 400.0;
-pub const PAD: f32 = 16.0;
+/// The cards' distance from the panel edge.
+pub const EDGE: f32 = 10.0;
+/// Content inset inside a card.
+pub const INNER: f32 = 14.0;
+/// Content's distance from the panel edge.
+pub const PAD: f32 = EDGE + INNER;
+pub const CARD_GAP: f32 = 10.0;
 const COVER: f32 = 96.0;
-const BAR_GAP: f32 = 18.0;
-const BUTTONS_GAP: f32 = 28.0;
+const BAR_TOP: f32 = 20.0;
+const BUTTONS_GAP: f32 = 24.0;
 const SMALL: f32 = 44.0;
 const BIG: f32 = 52.0;
 const BUTTON_GAP: f32 = 18.0;
-const LIST_GAP: f32 = 12.0;
 pub const LIST: f32 = 330.0;
 
 pub struct Player {
+    /// Cover, title, artist, app and the lyrics button.
+    pub info_card: Rect,
+    /// Progress bar, times and the buttons.
+    pub controls_card: Rect,
     pub cover: Rect,
     pub title: Rect,
     pub artist: Rect,
@@ -33,15 +43,20 @@ pub struct Player {
 impl Player {
     pub fn new() -> Player {
         let cover = (PAD, PAD, PAD + COVER, PAD + COVER);
+        let info_card = (EDGE, EDGE, WIDTH - EDGE, cover.3 + INNER);
         let (tx, ty) = (cover.2 + 14.0, cover.1 + 14.0);
         let right = WIDTH - PAD - 30.0;
-        let bar_y = cover.3 + BAR_GAP;
+        let top = info_card.3 + CARD_GAP;
+        let bar_y = top + BAR_TOP;
         let bar = (PAD, bar_y, WIDTH - PAD, bar_y + 4.0);
         let cy = bar.3 + BUTTONS_GAP + BIG / 2.0;
         let mid = WIDTH / 2.0;
         let circle = |cx: f32, d: f32| (cx - d / 2.0, cy - d / 2.0, cx + d / 2.0, cy + d / 2.0);
         let side = BIG / 2.0 + BUTTON_GAP + SMALL / 2.0;
+        let controls_card = (EDGE, top, WIDTH - EDGE, cy + BIG / 2.0 + 12.0);
         Player {
+            info_card,
+            controls_card,
             cover,
             title: (tx, ty, right, ty + 20.0),
             artist: (tx, ty + 20.0, right, ty + 40.0),
@@ -52,7 +67,7 @@ impl Player {
             play: circle(mid, BIG),
             next: circle(mid + side, SMALL),
             lyrics: (WIDTH - PAD - 28.0, PAD, WIDTH - PAD, PAD + 28.0),
-            height: cy + BIG / 2.0 + PAD,
+            height: controls_card.3 + EDGE,
         }
     }
 }
@@ -66,6 +81,8 @@ impl Default for Player {
 pub struct Lyrics {
     /// Title and artist; a click goes back to the player.
     pub header: Rect,
+    /// The card around the list.
+    pub card: Rect,
     pub list: Rect,
     pub footer: Rect,
     pub height: f32,
@@ -73,10 +90,12 @@ pub struct Lyrics {
 
 impl Lyrics {
     pub fn new() -> Lyrics {
-        let header = (PAD, PAD, WIDTH - PAD, PAD + 38.0);
-        let list = (PAD, header.3 + LIST_GAP, WIDTH - PAD, header.3 + LIST_GAP + LIST);
-        let footer = (PAD, list.3 + 8.0, WIDTH - PAD, list.3 + 26.0);
-        Lyrics { header, list, footer, height: footer.3 + PAD - 4.0 }
+        let header = (PAD, EDGE + 8.0, WIDTH - PAD, EDGE + 46.0);
+        let card = (EDGE, header.3 + CARD_GAP, WIDTH - EDGE, header.3 + CARD_GAP + LIST + 16.0);
+        // Lines inset 8 more inside the list, so their text lines up with the header.
+        let list = (EDGE + 6.0, card.1 + 8.0, WIDTH - EDGE - 6.0, card.1 + 8.0 + LIST);
+        let footer = (PAD, card.3 + 8.0, WIDTH - PAD, card.3 + 26.0);
+        Lyrics { header, card, list, footer, height: footer.3 + EDGE }
     }
 }
 
@@ -125,17 +144,29 @@ mod tests {
         assert_eq!((p.play.0 + p.play.2) / 2.0, WIDTH / 2.0);
         assert_eq!(p.prev.2 + BUTTON_GAP, p.play.0);
         assert_eq!(p.play.2 + BUTTON_GAP, p.next.0);
-        assert_eq!(p.bar.1, p.cover.3 + 18.0);
-        assert_eq!(p.play.1, p.bar.3 + 28.0);
-        assert_eq!(p.height, p.play.3 + PAD);
+        assert_eq!(p.play.1, p.bar.3 + BUTTONS_GAP);
+        assert_eq!(p.height, p.controls_card.3 + EDGE);
     }
 
     #[test]
-    fn lyrics_list_is_330_under_the_header() {
+    fn player_content_sits_inside_its_two_cards() {
+        let p = Player::new();
+        let inside = |r: Rect, c: Rect| r.0 >= c.0 + INNER && r.2 <= c.2 - INNER && r.1 >= c.1 + 8.0 && r.3 <= c.3 - 8.0;
+        assert_eq!((p.info_card.0, p.info_card.1, p.info_card.2), (EDGE, EDGE, WIDTH - EDGE));
+        assert!(inside(p.cover, p.info_card) && inside(p.title, p.info_card) && inside(p.lyrics, p.info_card));
+        assert_eq!(p.controls_card.1, p.info_card.3 + CARD_GAP);
+        for r in [p.bar, p.times, p.prev, p.play, p.next] {
+            assert!(inside(r, p.controls_card), "{r:?} outside {:?}", p.controls_card);
+        }
+    }
+
+    #[test]
+    fn lyrics_list_is_330_inside_its_card_under_the_header() {
         let l = Lyrics::new();
         assert_eq!(l.list.3 - l.list.1, LIST);
-        assert_eq!(l.list.1, l.header.3 + 12.0);
-        assert!(l.footer.1 > l.list.3 && l.height > l.footer.3);
+        assert!(l.card.1 > l.header.3 && l.list.1 > l.card.1 && l.list.3 < l.card.3);
+        assert!(l.list.0 > l.card.0 && l.list.2 < l.card.2);
+        assert!(l.footer.1 > l.card.3 && l.height > l.footer.3);
     }
 
     #[test]

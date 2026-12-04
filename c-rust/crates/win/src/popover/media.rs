@@ -3,7 +3,7 @@
 //! line). Switching between the two crossfades inside the page while the window resizes.
 
 use super::ui::{Hovers, Ui, WHITE};
-use super::{Action, Page, PageId, RADIUS};
+use super::{Action, Page, PageId};
 use crate::canvas::{Canvas, Face, Font};
 use crate::cover;
 use crate::system::{Command, LyricsState, Media, Snapshot};
@@ -17,7 +17,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 
-const TINT_ALPHA: f32 = 0.20;
+/// Like Control Center's modules.
+const MODULE_RADIUS: f32 = 20.0;
 const WHEEL_STEP: f32 = 60.0;
 /// Auto-follow pauses this long after a manual scroll.
 const MANUAL: Duration = Duration::from_secs(3);
@@ -142,6 +143,8 @@ impl MediaPage {
 
     fn draw_player(&mut self, ui: &mut Ui, m: &Media) {
         let (l, s) = (Player::new(), ui.scale);
+        ui.module(l.info_card, MODULE_RADIUS, self.hovers.lit(Spot::Cover, ui.now).min(1.0));
+        ui.module(l.controls_card, MODULE_RADIUS, 0.0);
         let cr = ui.at(l.cover);
         match self.cover_of(ui, m) {
             Some((b, _)) => ui.canvas.image_rounded(&b, cr, 10.0 * s, ui.alpha),
@@ -211,9 +214,10 @@ impl MediaPage {
         ui.label(&m.title, Font::Text, (l.header.0, l.header.1, l.header.2, l.header.1 + 20.0), false, 0.95);
         ui.label(&m.artist, CAPTION_FONT, (l.header.0, l.header.1 + 20.0, l.header.2, l.header.1 + 38.0), false, 0.6);
         ui.label("Lirik dari lrclib.net", CAPTION_FONT, l.footer, false, 0.4);
+        ui.module(l.card, MODULE_RADIUS, 0.0);
         let Some(f) = found(v) else {
             let msg = self.message(v, m);
-            let r = ui.at(l.list);
+            let r = ui.at((l.list.0 + LINE_INSET, l.list.1, l.list.2 - LINE_INSET, l.list.3));
             ui.canvas.text_wrapped(msg, Font::Title, r, true, WHITE, 0.5 * ui.alpha);
             return;
         };
@@ -380,11 +384,6 @@ impl Page for MediaPage {
 
     fn draw(&mut self, ui: &mut Ui, v: &Snapshot) {
         let Some(m) = v.media.clone() else { return };
-        let tint = self.cover_of(ui, &m).map(|c| c.1);
-        if let Some(tint) = tint {
-            let r = ui.at((0.0, 0.0, WIDTH, height_of(self.view).max(self.old_view.map_or(0.0, |(o, _)| height_of(o)))));
-            ui.canvas.rounded(r, RADIUS * ui.scale, tint, TINT_ALPHA * ui.alpha, None);
-        }
         let base = ui.alpha;
         if let Some((old, at)) = self.old_view {
             let u = linear((ui.now - at).as_secs_f32() / CROSSFADE);

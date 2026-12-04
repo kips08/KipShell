@@ -1,5 +1,5 @@
 //! Opens one popover page under a fake bar item with sample values, for screenshots.
-//! Usage: popover_preview [control|battery|usage|weather|calendar|notifications|todo|todo-error|notes|notes-error|menu|search] [seconds] [glass]
+//! Usage: popover_preview [control|battery|usage|weather|calendar|notifications|todo|todo-error|notes|notes-error|media|lyrics|menu|search] [seconds] [glass]
 //! PREVIEW_OFFSCREEN=1: the popover opens off-screen and never takes the focus (capture it with PrintWindow).
 //! search: the Alt+Space panel; PREVIEW_QUERY types into it (and into the to-do page's quick add).
 //! PREVIEW_EMPTY=1: no notifications and no to-dos (the empty states). PREVIEW_MEDIA=1|<image>: a song plays.
@@ -116,6 +116,8 @@ fn main() {
         Some("todo" | "todo-error") => PageId::Todo,
         Some("notes" | "notes-error") => PageId::Notes,
         Some("menu") => PageId::Menu,
+        Some("media") => PageId::Media(popover::MediaView::Player),
+        Some("lyrics") => PageId::Media(popover::MediaView::Lyrics),
         _ => PageId::Control,
     };
     let seconds: u64 = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(4);
@@ -182,7 +184,8 @@ fn main() {
     }
     let mut snap = sample();
     // PREVIEW_MEDIA: a song playing, for Now Playing; a path to an image file is its cover.
-    if let Ok(cover) = std::env::var("PREVIEW_MEDIA") {
+    let media_page = matches!(std::env::args().nth(1).as_deref(), Some("media" | "lyrics"));
+    if let Some(cover) = std::env::var("PREVIEW_MEDIA").ok().or(media_page.then(String::new)) {
         // SAFETY: COM on this thread for the WIC cover decode, as the bar thread has it.
         let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
         snap.media = Some(island_win::system::Media {
@@ -190,6 +193,13 @@ fn main() {
             playing: true, position: 30.0, duration: 240.0, updated: std::time::Instant::now(), can_prev: true, can_toggle: true, can_next: true,
             can_seek: true, video: false, cover: std::fs::read(cover).ok().map(std::sync::Arc::new),
         });
+        let lines = ["Kopi hangat dan kabar dari kota", "Kita berjalan tanpa peta", "Langkah kecil di jalan yang panjang", "Mengikuti lampu yang menyala", "", "Pulang saat senja tiba", "Membawa cerita yang sama", "Esok kita mulai lagi"]
+            .iter()
+            .enumerate()
+            .map(|(i, t)| island_core::lyrics::Line { at: 24.0 + i as f64 * 3.0, text: (*t).into() })
+            .collect();
+        let found = island_core::lyrics::Found { lines, synced: true, instrumental: false };
+        snap.lyrics = ("a|b|c".into(), island_win::system::LyricsState::Found(std::sync::Arc::new(found)));
     }
     // PREVIEW_EMPTY: no notifications and no to-dos, for the empty states.
     if std::env::var("PREVIEW_EMPTY").is_ok() {
