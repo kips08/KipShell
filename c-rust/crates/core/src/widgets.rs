@@ -6,13 +6,18 @@ use crate::control_layout::Rect;
 use crate::sequoia;
 use serde::{Deserialize, Serialize};
 
-pub const SMALL: f32 = 170.0;
-pub const MEDIUM_W: f32 = 364.0;
-pub const RADIUS: f32 = 22.0;
+/// The grid step: widgets are whole cells (`n * UNIT - GAP`) and snap to it when dragged.
+pub const UNIT: f32 = 93.0;
 pub const GAP: f32 = 16.0;
+pub const SMALL: f32 = 2.0 * UNIT - GAP;
+pub const MEDIUM_W: f32 = 4.0 * UNIT - GAP;
+pub const MUSIC_H: f32 = 3.0 * UNIT - GAP;
+pub const RADIUS: f32 = 22.0;
 pub const PAD: f32 = 16.0;
-pub const LYRIC_ROW: f32 = 26.0;
 pub const LYRIC_TOP: f32 = 96.0;
+pub const LYRIC_BOTTOM: f32 = 14.0;
+/// Lyric lines away from the one being sung (points).
+pub const LINE_POINTS: f32 = 13.5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
@@ -47,18 +52,29 @@ impl Kind {
         }
     }
 
-    /// Width and height; only Musik & Lirik depends on the lyric line count.
-    pub fn size(self, lines: usize) -> (f32, f32) {
+    /// Width and height, whole grid cells.
+    pub fn size(self) -> (f32, f32) {
         match self {
-            Kind::Music => (MEDIUM_W, music_height(lines)),
+            Kind::Music => (MEDIUM_W, MUSIC_H),
             _ => (SMALL, SMALL),
         }
     }
 }
 
-/// The player row and progress bar, then `lines` lyric rows and a bottom margin.
-pub fn music_height(lines: usize) -> f32 {
-    LYRIC_TOP + lines as f32 * LYRIC_ROW + 14.0
+/// One lyric row when `n` lines share the block under the player.
+pub fn lyric_row(n: usize) -> f32 {
+    (MUSIC_H - LYRIC_TOP - LYRIC_BOTTOM) / n.max(1) as f32
+}
+
+/// The size of a lyric line `distance` rows from the one being sung: zoomed on it, growing
+/// smoothly as a line scrolls into the middle. Fewer rows leave room for a bigger line.
+pub fn line_points(distance: f32, n: usize) -> f32 {
+    let big = match n {
+        0..=3 => 24.0,
+        4 => 21.0,
+        _ => 18.0,
+    };
+    LINE_POINTS + (big - LINE_POINTS) * (1.0 - distance.abs()).max(0.0)
 }
 
 /// Right-aligned columns from the work area's top-right (Windows lays desktop icons out from the
@@ -90,6 +106,69 @@ pub fn clamp_position(pos: (f32, f32), size: (f32, f32), work: Rect, scale: f32)
     (pos.0.min(max_x).max(0.0), pos.1.min(max_y).max(0.0))
 }
 
+/// The size a line of `points` gets when it measured `width` at that size and `room` is
+/// available: shrunk to fit, but never below the other lines (cut with an ellipsis then).
+pub fn fit_points(points: f32, width: f32, room: f32) -> f32 {
+    if width <= room {
+        return points;
+    }
+    (points * room / width).max(LINE_POINTS)
+}
+
+/// Font tenths of `points` in half-point steps down, so a zoom reuses a few text formats and a
+/// size fitted to a width never rounds past it.
+pub fn tenths(points: f32) -> u16 {
+    // The small nudge keeps an exact step (18.0) from flooring to the one below on float error.
+    ((points * 2.0 + 1e-3).floor() * 5.0) as u16
+}
+
+/// The grid cell nearest `pos` (DIP from the work-area origin) that keeps the widget GAP inside
+/// the area. Columns are counted from the right edge, rows from the top, like `default_positions`;
+/// a widget too big for the area is only clamped.
+pub fn snap_position(pos: (f32, f32), size: (f32, f32), work: Rect, scale: f32) -> (f32, f32) {
+    let (aw, ah) = ((work.2 - work.0) / scale, (work.3 - work.1) / scale);
+    let (last_col, last_row) = (((aw - size.0 - 2.0 * GAP) / UNIT).floor(), ((ah - size.1 - 2.0 * GAP) / UNIT).floor());
+    if last_col < 0.0 || last_row < 0.0 {
+        return clamp_position(pos, size, work, scale);
+    }
+    let right = aw - GAP - size.0;
+    let col = ((right - pos.0) / UNIT).round().clamp(0.0, last_col);
+    let row = ((pos.1 - GAP) / UNIT).round().clamp(0.0, last_row);
+    (right - col * UNIT, GAP + row * UNIT)
+}
+
+/// Whether two rects share some area (touching edges do not).
+pub fn overlaps(a: Rect, b: Rect) -> bool {
+    a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
+}
+
+/// Like `snap_position`, but the nearest cell that covers none of `others` (DIP rects from the
+/// work-area origin); the plain snap when every cell is taken.
+pub fn snap_free(pos: (f32, f32), size: (f32, f32), work: Rect, scale: f32, others: &[Rect]) -> (f32, f32) {
+    let first = snap_position(pos, size, work, scale);
+    let free = |p: (f32, f32)| !others.iter().any(|&o| overlaps((p.0, p.1, p.0 + size.0, p.1 + size.1), o));
+    if free(first) {
+        return first;
+    }
+    let (aw, ah) = ((work.2 - work.0) / scale, (work.3 - work.1) / scale);
+    let (cols, rows) = (((aw - size.0 - 2.0 * GAP) / UNIT).floor(), ((ah - size.1 - 2.0 * GAP) / UNIT).floor());
+    if cols < 0.0 || rows < 0.0 {
+        return first;
+    }
+    let right = aw - GAP - size.0;
+    let mut best: Option<((f32, f32), f32)> = None;
+    for c in 0..=cols as u32 {
+        for r in 0..=rows as u32 {
+            let p = (right - c as f32 * UNIT, GAP + r as f32 * UNIT);
+            let d = (p.0 - pos.0).powi(2) + (p.1 - pos.1).powi(2);
+            if free(p) && best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((p, d));
+            }
+        }
+    }
+    best.map_or(first, |(p, _)| p)
+}
+
 /// The lines to draw while scrolling: the `n` rows around `centre` plus one each side for the
 /// lines sliding in and out, inside `0..len`.
 pub fn lyric_window(len: usize, centre: f32, n: usize) -> std::ops::Range<usize> {
@@ -108,7 +187,7 @@ fn middle_row(n: usize) -> f32 {
 
 /// The line's top in the lyric block; the line at `centre` sits in the middle row.
 pub fn row_y(i: usize, centre: f32, n: usize) -> f32 {
-    ((i as f32 - centre) + middle_row(n)) * LYRIC_ROW
+    ((i as f32 - centre) + middle_row(n)) * lyric_row(n)
 }
 
 /// 1 on the current line, fading linearly to 0 at `(n + 1) / 2` rows away.
@@ -171,21 +250,21 @@ mod tests {
 
     #[test]
     fn default_positions_stacks_in_a_column_with_gaps() {
-        let on = [(Kind::Music, Kind::Music.size(5)), (Kind::Clock, Kind::Clock.size(5))];
+        let on = [(Kind::Music, Kind::Music.size()), (Kind::Clock, Kind::Clock.size())];
         let p = default_positions(WORK, 1.0, &on);
         let right = 1920.0 - GAP;
-        assert_eq!(p, vec![(Kind::Music, (right - MEDIUM_W, GAP)), (Kind::Clock, (right - SMALL, GAP + 240.0 + GAP))]);
+        assert_eq!(p, vec![(Kind::Music, (right - MEDIUM_W, GAP)), (Kind::Clock, (right - SMALL, GAP + MUSIC_H + GAP))]);
         // At 200% the area is half as tall in DIP; the column is the same.
         assert_eq!(default_positions((0.0, 0.0, 3840.0, 2000.0), 2.0, &on), p);
     }
 
     #[test]
     fn default_positions_wraps_to_a_new_column() {
-        let on: Vec<_> = ALL.iter().map(|&k| (k, k.size(5))).collect();
-        // 500 DIP tall: music (240) and clock (170) fit, the calendar starts a column past the music width.
+        let on: Vec<_> = ALL.iter().map(|&k| (k, k.size())).collect();
+        // 500 DIP tall: music (263) and clock (170) fit, the calendar starts a column past the music width.
         let p = default_positions((0.0, 0.0, 1920.0, 500.0), 1.0, &on);
         let right = 1920.0 - GAP;
-        assert_eq!(p[1].1, (right - SMALL, GAP + 240.0 + GAP));
+        assert_eq!(p[1].1, (right - SMALL, GAP + MUSIC_H + GAP));
         let right = right - MEDIUM_W - GAP;
         assert_eq!(p[2].1, (right - SMALL, GAP));
         assert_eq!(p[3].1, (right - SMALL, GAP + SMALL + GAP));
@@ -216,14 +295,107 @@ mod tests {
 
     #[test]
     fn row_y_puts_centre_in_middle_row() {
-        assert_eq!(row_y(4, 4.0, 3), LYRIC_ROW);
+        let (r3, r4, r5) = (lyric_row(3), lyric_row(4), lyric_row(5));
+        assert_eq!(row_y(4, 4.0, 3), r3);
         assert_eq!(row_y(3, 4.0, 3), 0.0);
-        assert_eq!(row_y(4, 4.0, 5), 2.0 * LYRIC_ROW);
+        assert_eq!(row_y(4, 4.0, 5), 2.0 * r5);
         assert_eq!(row_y(2, 4.0, 5), 0.0);
-        assert_eq!(row_y(0, 0.0, 5), 2.0 * LYRIC_ROW, "the first line is not pinned to the top");
-        assert_eq!(row_y(5, 4.5, 3), 1.5 * LYRIC_ROW);
-        assert_eq!(row_y(4, 4.0, 4), LYRIC_ROW, "4 rows: whole lines, the current one second");
-        assert_eq!(row_y(6, 4.0, 4), 3.0 * LYRIC_ROW);
+        assert_eq!(row_y(0, 0.0, 5), 2.0 * r5, "the first line is not pinned to the top");
+        assert_eq!(row_y(5, 4.5, 3), 1.5 * r3);
+        assert_eq!(row_y(4, 4.0, 4), r4, "4 rows: whole lines, the current one second");
+        assert_eq!(row_y(6, 4.0, 4), 3.0 * r4);
+    }
+
+    #[test]
+    fn lyric_rows_fill_the_block_for_every_count() {
+        for n in 3..=5 {
+            assert!((lyric_row(n) * n as f32 - (MUSIC_H - LYRIC_TOP - LYRIC_BOTTOM)).abs() < 1e-3);
+        }
+        assert!(lyric_row(3) > lyric_row(5));
+    }
+
+    #[test]
+    fn the_sung_line_zooms_in_as_it_reaches_the_middle() {
+        for n in 3..=5 {
+            let (big, normal) = (line_points(0.0, n), line_points(2.0, n));
+            assert_eq!(normal, LINE_POINTS);
+            assert!(big >= 1.3 * normal, "{n} lines: {big} is not much bigger than {normal}");
+            assert!(line_points(0.5, n) < big && line_points(0.5, n) > normal, "grows smoothly while scrolling in");
+            assert_eq!(line_points(-0.5, n), line_points(0.5, n));
+            assert_eq!(line_points(1.0, n), normal);
+            // The zoomed line still fits its row (line height about 1.35 em; pt * 4/3 is DIP).
+            assert!(big * 4.0 / 3.0 * 1.35 <= lyric_row(n) + 2.0, "{n} lines: {big} pt overflows a {} row", lyric_row(n));
+        }
+        assert!(line_points(0.0, 3) > line_points(0.0, 5), "fewer lines, bigger current line");
+    }
+
+    #[test]
+    fn a_long_zoomed_line_shrinks_to_fit_but_not_below_the_others() {
+        assert_eq!(fit_points(24.0, 200.0, 300.0), 24.0, "fits: unchanged");
+        assert_eq!(fit_points(24.0, 400.0, 300.0), 18.0, "scaled by the width over");
+        assert_eq!(fit_points(24.0, 2000.0, 300.0), LINE_POINTS, "never below the other lines; cut with an ellipsis then");
+        assert_eq!(fit_points(24.0, 0.0, 300.0), 24.0);
+    }
+
+    #[test]
+    fn point_tenths_step_down_by_half_points() {
+        assert_eq!(tenths(13.5), 135);
+        assert_eq!(tenths(17.62), 175);
+        assert_eq!(tenths(17.8), 175, "down, so a size fitted to the width never grows past it");
+        assert_eq!(tenths(18.0), 180);
+    }
+
+    #[test]
+    fn sizes_are_whole_grid_cells() {
+        let cells = |v: f32| (v + GAP) / UNIT;
+        for k in ALL {
+            let (w, h) = k.size();
+            assert_eq!(cells(w).fract(), 0.0, "{k:?} width");
+            assert_eq!(cells(h).fract(), 0.0, "{k:?} height");
+        }
+        assert_eq!(MEDIUM_W, 2.0 * SMALL + GAP);
+    }
+
+    #[test]
+    fn snap_position_moves_to_the_nearest_cell_inside_the_area() {
+        let small = (SMALL, SMALL);
+        // The grid starts GAP from the top and ends GAP from the right edge.
+        let right = 1920.0 - GAP - SMALL;
+        assert_eq!(snap_position((right - 20.0, GAP + 30.0), small, WORK, 1.0), (right, GAP));
+        assert_eq!(snap_position((right - 60.0, GAP + 60.0), small, WORK, 1.0), (right - UNIT, GAP + UNIT));
+        // Off the area: the last cell inside, never past an edge.
+        let (x, y) = snap_position((-500.0, 5000.0), small, WORK, 1.0);
+        assert!(x >= 0.0 && x < UNIT && y + SMALL <= 1000.0 && y + SMALL > 1000.0 - UNIT, "({x}, {y})");
+        assert_eq!(snap_position((9000.0, -50.0), small, WORK, 1.0), (right, GAP));
+        // At 200% the area is half as wide in DIP.
+        assert_eq!(snap_position((1700.0, 0.0), small, (0.0, 0.0, 3840.0, 2000.0), 2.0), (1920.0 - GAP - SMALL, GAP));
+        // Larger than the area: pinned like clamp_position.
+        assert_eq!(snap_position((30.0, 30.0), (3000.0, 3000.0), WORK, 1.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_drop_on_another_widget_takes_the_nearest_free_cell() {
+        let right = 1920.0 - GAP - SMALL;
+        let music = (1920.0 - GAP - MEDIUM_W, GAP, 1920.0 - GAP, GAP + MUSIC_H);
+        // A clock saved under a 3-line music widget (y 220) no longer covers the taller one.
+        let p = snap_free((right, 220.0), (SMALL, SMALL), WORK, 1.0, &[music]);
+        assert!(!overlaps((p.0, p.1, p.0 + SMALL, p.1 + SMALL), music), "{p:?}");
+        assert_eq!(p, (right, GAP + 3.0 * UNIT), "the cell right under it");
+        // Free spots are kept as they are.
+        assert_eq!(snap_free((right - 400.0, 500.0), (SMALL, SMALL), WORK, 1.0, &[music]), snap_position((right - 400.0, 500.0), (SMALL, SMALL), WORK, 1.0));
+        // Touching edges (the GAP between cells) is not an overlap.
+        assert!(!overlaps((0.0, 0.0, 10.0, 10.0), (10.0, 0.0, 20.0, 10.0)));
+        // No free cell at all: the plain snap.
+        let all = (0.0, 0.0, 1920.0, 1000.0);
+        assert_eq!(snap_free((100.0, 100.0), (SMALL, SMALL), WORK, 1.0, &[all]), snap_position((100.0, 100.0), (SMALL, SMALL), WORK, 1.0));
+    }
+
+    #[test]
+    fn default_positions_are_already_on_the_grid() {
+        let on: Vec<_> = ALL.iter().map(|&k| (k, k.size())).collect();
+        for (k, p) in default_positions(WORK, 1.0, &on) {
+            assert_eq!(snap_position(p, k.size(), WORK, 1.0), p, "{k:?}");
+        }
     }
 
     #[test]
@@ -261,9 +433,8 @@ mod tests {
     }
 
     #[test]
-    fn music_height_grows_per_line() {
-        assert_eq!((music_height(3), music_height(5)), (188.0, 240.0));
-        assert_eq!(music_height(4) - music_height(3), LYRIC_ROW);
-        assert_eq!(Kind::Clock.size(5), (SMALL, SMALL));
+    fn music_is_two_cells_wide_and_three_rows_tall() {
+        assert_eq!(Kind::Music.size(), (4.0 * UNIT - GAP, 3.0 * UNIT - GAP));
+        assert_eq!(Kind::Clock.size(), (SMALL, SMALL));
     }
 }

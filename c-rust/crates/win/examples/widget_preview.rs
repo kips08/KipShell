@@ -147,6 +147,10 @@ fn main() {
     let snap = Snapshot { weather: weather(&env("PREVIEW_WEATHER")), board: board(&todo), store_error: todo == "error", ..sample(&env("PREVIEW_STATE")) };
     widgets::start(&dir, &settings, &snap);
     widgets::update(&snap);
+    // PREVIEW_TOP: over every window for a screenshot, without minimizing anything.
+    if std::env::var("PREVIEW_TOP").is_ok() {
+        widgets::raise_for_preview();
+    }
     let end = Instant::now() + Duration::from_secs(seconds);
     let mut msg = MSG::default();
     while Instant::now() < end {

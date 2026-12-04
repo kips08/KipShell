@@ -14,7 +14,7 @@ use island_core::media_layout::seek_at;
 use island_core::motion::{ease_out_cubic, Tween};
 use island_core::sequoia::{LABEL, SECONDARY};
 use island_core::settings::Settings;
-use island_core::widgets::{lyric_window, row_alpha, row_y, Kind, LyricColor, LYRIC_ROW, LYRIC_TOP, MEDIUM_W, PAD, RADIUS};
+use island_core::widgets::{fit_points, line_points, lyric_row, lyric_window, row_alpha, row_y, tenths, Kind, LyricColor, LINE_POINTS, LYRIC_TOP, MEDIUM_W, PAD, RADIUS};
 use std::sync::Arc;
 use std::time::Instant;
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
@@ -41,7 +41,6 @@ const NEXT: &str = "\u{E893}";
 const NOTE: &str = "\u{E8D6}";
 const TITLE_FONT: Font = Font::Sized(Face::Text, true, 140);
 const LINE_FONT: Font = Font::Sized(Face::Text, false, 135);
-const CURRENT_FONT: Font = Font::Sized(Face::Display, true, 160);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Spot {
@@ -89,7 +88,7 @@ impl Music {
     }
 
     fn block(&self) -> Rect {
-        (PAD, LYRIC_TOP, MEDIUM_W - PAD, LYRIC_TOP + self.lines as f32 * LYRIC_ROW)
+        (PAD, LYRIC_TOP, MEDIUM_W - PAD, LYRIC_TOP + self.lines as f32 * lyric_row(self.lines))
     }
 
     fn spot_at(&self, snap: &Snapshot, (x, y): (f32, f32)) -> Option<Spot> {
@@ -138,11 +137,25 @@ impl Music {
         }
     }
 
-    /// One lyric line in the block, cut to one line with an ellipsis.
-    fn line(ui: &mut Ui, text: &str, top: f32, font: Font, rgb: Rgb, alpha: f32) {
+    /// One lyric line in a `row` tall row at `top`, cut to one line with an ellipsis.
+    fn line(ui: &mut Ui, text: &str, top: f32, row: f32, font: Font, rgb: Rgb, alpha: f32) {
         let text = if text.trim().is_empty() { "♪" } else { text };
-        let r = ui.at((PAD, top, MEDIUM_W - PAD, top + LYRIC_ROW));
+        let r = ui.at((PAD, top, MEDIUM_W - PAD, top + row));
         ui.canvas.text_in(text, font, r, false, rgb, alpha * ui.alpha);
+    }
+
+    /// A synced line `distance` rows from the middle, zoomed as it nears it; the one being sung
+    /// is bold. A zoomed line too long for the row shrinks back towards the others' size.
+    fn zoomed_font(ui: &mut Ui, text: &str, distance: f32, n: usize, sung: bool) -> Font {
+        let points = line_points(distance, n);
+        if points <= LINE_POINTS {
+            return if sung { Font::Sized(Face::Display, true, tenths(LINE_POINTS)) } else { LINE_FONT };
+        }
+        let face = if sung { Face::Display } else { Face::Text };
+        // Fitted from the size actually measured, and rounded down, so it never passes the row.
+        let measured = tenths(points);
+        let width = ui.canvas.measure(text, Font::Sized(face, sung, measured));
+        Font::Sized(face, sung, tenths(fit_points(measured as f32 / 10.0, width, (MEDIUM_W - 2.0 * PAD) * ui.scale)))
     }
 
     fn draw_lyrics(&mut self, ui: &mut Ui, snap: &Snapshot, m: &Media, pos: f64) {
@@ -162,7 +175,7 @@ impl Music {
             };
             return say(ui, msg);
         };
-        let (n, now) = (self.lines, ui.now);
+        let (n, now, row) = (self.lines, ui.now, lyric_row(self.lines));
         let br = ui.at(block);
         ui.canvas.clip(br);
         if f.synced {
@@ -180,23 +193,25 @@ impl Music {
             let highlight = self.color.rgb();
             for i in lyric_window(f.lines.len(), centre, n) {
                 let top = LYRIC_TOP + row_y(i, centre, n);
-                match cur {
-                    Some(c) if c == i => Self::line(ui, &f.lines[i].text, top, CURRENT_FONT, highlight, 1.0),
-                    _ => {
-                        let past = if cur.is_some_and(|c| i < c) { PAST } else { 1.0 };
-                        // Lines inside the block keep a floor so the far ones stay readable.
-                        let y = top - LYRIC_TOP;
-                        let floor = if y > -LYRIC_ROW / 2.0 && y < (n as f32 - 0.5) * LYRIC_ROW { FAR_ALPHA } else { 0.0 };
-                        let alpha = row_alpha(i as f32 - centre, n).max(floor).min(NEAR_ALPHA) * past;
-                        Self::line(ui, &f.lines[i].text, top, LINE_FONT, WHITE, alpha);
-                    }
+                let text = &f.lines[i].text;
+                let sung = cur == Some(i);
+                let font = Self::zoomed_font(ui, text, i as f32 - centre, n, sung);
+                if sung {
+                    Self::line(ui, text, top, row, font, highlight, 1.0);
+                } else {
+                    let past = if cur.is_some_and(|c| i < c) { PAST } else { 1.0 };
+                    // Lines inside the block keep a floor so the far ones stay readable.
+                    let y = top - LYRIC_TOP;
+                    let floor = if y > -row / 2.0 && y < (n as f32 - 0.5) * row { FAR_ALPHA } else { 0.0 };
+                    let alpha = row_alpha(i as f32 - centre, n).max(floor).min(NEAR_ALPHA) * past;
+                    Self::line(ui, text, top, row, font, WHITE, alpha);
                 }
             }
         } else {
             let first = self.shown.value(now);
             let end = (first.ceil() as usize + n).min(f.lines.len());
             for i in first.floor() as usize..end {
-                Self::line(ui, &f.lines[i].text, LYRIC_TOP + (i as f32 - first) * LYRIC_ROW, LINE_FONT, WHITE, PLAIN_ALPHA);
+                Self::line(ui, &f.lines[i].text, LYRIC_TOP + (i as f32 - first) * row, row, LINE_FONT, WHITE, PLAIN_ALPHA);
             }
         }
         ui.canvas.unclip();
@@ -214,7 +229,7 @@ impl Widget for Music {
     }
 
     fn size(&self) -> (f32, f32) {
-        Kind::Music.size(self.lines)
+        Kind::Music.size()
     }
 
     fn settings(&mut self, s: &Settings) {

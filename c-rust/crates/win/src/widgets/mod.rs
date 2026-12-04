@@ -1,6 +1,6 @@
 //! Desktop widgets: one layered window per enabled widget, kept at the bottom of the z-order on
-//! the primary monitor's work area (above the wallpaper, under every app). Drag one anywhere;
-//! it comes back there. Runs on the bar thread and reads the bar's snapshot.
+//! the primary monitor's work area (above the wallpaper, under every app). Drag one anywhere:
+//! on release it glides to the nearest grid cell and comes back there. Runs on the bar thread and reads the bar's snapshot.
 
 mod calendar;
 mod clock;
@@ -13,7 +13,8 @@ use crate::popover::ui::Ui;
 use crate::system::{Command, Snapshot};
 use island_core::sequoia::PANEL_TINT;
 use island_core::settings::{read_key, write_key, Settings};
-use island_core::widgets::{clamp_position, default_positions, Kind, ALL, RADIUS};
+use island_core::motion::{ease_out_cubic, linear};
+use island_core::widgets::{clamp_position, default_positions, snap_free, Kind, ALL, RADIUS};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -23,7 +24,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
-    SetWindowPos, SystemParametersInfoW, GWL_EXSTYLE, GW_HWNDPREV, HWND_BOTTOM, HWND_TOP, MA_NOACTIVATE, SPI_GETWORKAREA, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
+    SetWindowPos, SystemParametersInfoW, GWL_EXSTYLE, GW_HWNDPREV, HWND_BOTTOM, HWND_TOP, HWND_TOPMOST, MA_NOACTIVATE, SPI_GETWORKAREA, SPI_SETWORKAREA, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WINDOWPOS, WM_APP, WM_CAPTURECHANGED, WM_DISPLAYCHANGE,
     WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
     WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
@@ -39,6 +40,8 @@ const ANIM: usize = 2;
 const FRAME_MS: u32 = 16;
 /// Px the cursor travels before a press becomes a drag.
 const DRAG_SLOP: i32 = 4;
+/// Seconds a dropped widget takes to glide into its grid cell.
+const SETTLE: f32 = 0.22;
 /// Darker than the popovers' glass: the desktop under it may be a bright wallpaper.
 const TINT_ALPHA: f32 = 0.62;
 const SHADOW_ALPHA: f32 = 0.6;
@@ -100,6 +103,8 @@ struct Win {
     /// DIP from the work area's top-left.
     pos: (f32, f32),
     drag: Option<Drag>,
+    /// Gliding from a drop point to its grid cell: from, to, since.
+    settle: Option<((f32, f32), (f32, f32), Instant)>,
     tracking: bool,
     anim: bool,
     body: Box<dyn Widget>,
@@ -159,6 +164,13 @@ fn render(w: &mut Win, snap: &Snapshot, work: RECT, s: f32) {
     let mut ui = Ui { canvas: &mut w.canvas, scale: s, origin: (side, top), alpha: 1.0, now };
     w.body.draw(&mut ui, snap, now);
     w.canvas.unclip();
+    if let Some((from, to, at)) = w.settle {
+        let u = ease_out_cubic(linear(at.elapsed().as_secs_f32() / SETTLE));
+        w.pos = (from.0 + (to.0 - from.0) * u, from.1 + (to.1 - from.1) * u);
+        if u >= 1.0 {
+            w.settle = None;
+        }
+    }
     let x = work.left + (w.pos.0 * s).round() as i32 - side as i32;
     let y = work.top + (w.pos.1 * s).round() as i32 - top as i32;
     let _ = w.canvas.present(w.hwnd, x, y, 1.0);
@@ -166,7 +178,7 @@ fn render(w: &mut Win, snap: &Snapshot, work: RECT, s: f32) {
 
 /// Re-arms the one-shot redraw and runs frames while the body animates.
 fn arm(w: &mut Win, snap: &Snapshot) {
-    let busy = w.body.busy(Instant::now());
+    let busy = w.settle.is_some() || w.body.busy(Instant::now());
     // SAFETY: timers on our own window.
     unsafe {
         match w.body.live_ms(snap) {
@@ -226,7 +238,7 @@ fn create(body: Box<dyn Widget>, pos: (f32, f32)) -> Option<Win> {
     };
     let mut canvas = canvas;
     canvas.text_shadow = true;
-    Some(Win { hwnd, canvas, pos, drag: None, tracking: false, anim: false, body })
+    Some(Win { hwnd, canvas, pos, drag: None, settle: None, tracking: false, anim: false, body })
 }
 
 fn destroy(mut w: Win) {
@@ -276,8 +288,7 @@ pub fn apply_settings(s: &Settings) {
         return;
     };
     gone.into_iter().for_each(destroy);
-    let lines = s.lyric_lines();
-    let slots = default_positions(work_rect(work), scale, &ALL.into_iter().filter(|&k| s.widget_on(k)).map(|k| (k, k.size(lines))).collect::<Vec<_>>());
+    let slots = default_positions(work_rect(work), scale, &ALL.into_iter().filter(|&k| s.widget_on(k)).map(|k| (k, k.size())).collect::<Vec<_>>());
     let mut fresh = Vec::new();
     for kind in wanted {
         let body = make(kind, s);
@@ -290,9 +301,10 @@ pub fn apply_settings(s: &Settings) {
     with(|h| {
         h.wins.extend(fresh);
         let Host { wins, snap, work, scale, settings, .. } = h;
+        wins.iter_mut().for_each(|w| w.body.settings(settings));
+        // Saved spots from before the grid line up too.
+        place_all(wins, *work, *scale);
         for w in wins.iter_mut() {
-            w.body.settings(settings);
-            w.pos = clamp_position(w.pos, w.body.size(), work_rect(*work), *scale);
             redraw(w, snap, *work, *scale);
         }
     });
@@ -316,8 +328,8 @@ pub fn rescale() {
     with(|h| {
         (h.work, h.scale) = (work_area(), crate::bar_window::metrics().0);
         let Host { wins, snap, work, scale, .. } = h;
+        place_all(wins, *work, *scale);
         for w in wins.iter_mut() {
-            w.pos = clamp_position(w.pos, w.body.size(), work_rect(*work), *scale);
             redraw(w, snap, *work, *scale);
         }
     });
@@ -352,6 +364,16 @@ pub fn foreground() {
     }
 }
 
+/// For screenshots (widget_preview): the widgets over every window, without taking the focus.
+pub fn raise_for_preview() {
+    ON_DESKTOP.with(|c| c.set(true));
+    let hwnds: Vec<HWND> = with(|h| h.wins.iter().map(|w| w.hwnd).collect()).unwrap_or_default();
+    for hwnd in hwnds {
+        // SAFETY: z-order move of our own window.
+        let _ = unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    }
+}
+
 /// Closes every widget window now, before exit.
 pub fn destroy_all() {
     let wins = with(|h| std::mem::take(&mut h.wins)).unwrap_or_default();
@@ -362,7 +384,7 @@ pub fn destroy_all() {
 /// Dragging or animating (a borrowed host counts as busy).
 pub fn is_busy() -> bool {
     WIDGETS.with(|h| {
-        h.try_borrow_mut().map_or(true, |mut h| h.as_mut().is_some_and(|h| h.wins.iter_mut().any(|w| w.drag.is_some() || w.body.busy(Instant::now()))))
+        h.try_borrow_mut().map_or(true, |mut h| h.as_mut().is_some_and(|h| h.wins.iter_mut().any(|w| w.drag.is_some() || w.settle.is_some() || w.body.busy(Instant::now()))))
     })
 }
 
@@ -380,13 +402,49 @@ fn panel_at(w: &Win, s: f32, lparam: LPARAM) -> ((f32, f32), bool) {
     panel_point((x, y), s, ((pw * s).round(), (ph * s).round()))
 }
 
-/// Ends a drag: a moved widget keeps its place in the settings file.
-fn end_drag(w: &mut Win, path: &Path) -> Option<Drag> {
-    let drag = w.drag.take()?;
-    if drag.moved {
-        let _ = write_key(path, &pos_key(w.body.kind()), &[w.pos.0, w.pos.1]);
+/// Where a widget is (or is gliding to), DIP from the work-area origin.
+fn rect_of(w: &Win) -> island_core::control_layout::Rect {
+    let p = w.settle.map_or(w.pos, |(_, to, _)| to);
+    let (sw, sh) = w.body.size();
+    (p.0, p.1, p.0 + sw, p.1 + sh)
+}
+
+/// Puts every widget on the grid, in order, each on a cell the ones before it leave free.
+fn place_all(wins: &mut [Win], work: RECT, s: f32) {
+    let mut taken = Vec::with_capacity(wins.len());
+    for w in wins.iter_mut() {
+        settle_now(w);
+        w.pos = snap_free(w.pos, w.body.size(), work_rect(work), s, &taken);
+        taken.push(rect_of(w));
     }
-    Some(drag)
+}
+
+/// Ends `hwnd`'s drag: a moved widget glides to the nearest free grid cell and keeps it in the
+/// settings file. The drag that ended, if any (unmoved: a click).
+fn end_drag(hwnd: HWND, redraw_now: bool) -> Option<Drag> {
+    with(|h| {
+        let others: Vec<_> = h.wins.iter().filter(|w| w.hwnd != hwnd).map(rect_of).collect();
+        let Host { wins, snap, work, scale, path, .. } = h;
+        let w = wins.iter_mut().find(|w| w.hwnd == hwnd)?;
+        let drag = w.drag.take()?;
+        if drag.moved {
+            let to = snap_free(w.pos, w.body.size(), work_rect(*work), *scale, &others);
+            w.settle = Some((w.pos, to, Instant::now()));
+            let _ = write_key(path, &pos_key(w.body.kind()), &[to.0, to.1]);
+        }
+        if redraw_now {
+            redraw(w, snap, *work, *scale);
+        }
+        Some(drag)
+    })
+    .flatten()
+}
+
+/// Ends a glide at once, at its grid cell.
+fn settle_now(w: &mut Win) {
+    if let Some((_, to, _)) = w.settle.take() {
+        w.pos = to;
+    }
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -425,6 +483,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let grab = with_win(hwnd, |w, _, _, s, _| {
                 let on = panel_at(w, s, lparam).1;
                 if on {
+                    settle_now(w);
                     w.drag = Some(Drag { start_cursor: cursor(), start_pos: w.pos, moved: false });
                 }
                 on
@@ -479,7 +538,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         WM_LBUTTONUP => {
             // The drag is taken first: releasing the capture sends WM_CAPTURECHANGED.
-            let ended = with_win(hwnd, |w, _, _, _, path| end_drag(w, path)).flatten();
+            let ended = end_drag(hwnd, false);
             // SAFETY: reads and ends the capture taken on button down.
             if unsafe { GetCapture() } == hwnd {
                 let _ = unsafe { ReleaseCapture() };
@@ -500,7 +559,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             }
         }
         WM_CAPTURECHANGED => {
-            with_win(hwnd, |w, _, _, _, path| end_drag(w, path));
+            end_drag(hwnd, true);
         }
         WM_DPICHANGED | WM_DISPLAYCHANGE => {
             // SAFETY: posts a plain message to our own window (rescaled from the loop, not nested).
