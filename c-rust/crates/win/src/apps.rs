@@ -242,9 +242,10 @@ pub fn minimize(hwnd: isize) {
     let _ = unsafe { ShowWindowAsync(HWND(hwnd as _), SW_MINIMIZE) };
 }
 
-pub fn close(hwnd: isize) {
+/// Asks the window to close; false when the request could not be posted (gone, or UIPI-blocked).
+pub fn close(hwnd: isize) -> bool {
     // SAFETY: posts (never sends) WM_CLOSE, so a hung app can't block us.
-    let _ = unsafe { PostMessageW(HWND(hwnd as _), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    unsafe { PostMessageW(HWND(hwnd as _), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
 }
 
 /// The app's recent documents as (name, path), newest first. Empty when the app keeps none.

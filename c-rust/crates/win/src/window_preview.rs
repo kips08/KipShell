@@ -1,22 +1,23 @@
 //! Live previews of an app's windows above its dock icon (like the Windows taskbar): one card
 //! per window with its title and a DWM thumbnail. Click a card to bring that window up; closes
-//! when it loses focus or on Esc.
+//! when it loses focus or on Esc. A hovered card shows an × that asks its window to close.
 
 use crate::canvas::{Canvas, Font};
 use island_core::bar::Rgb;
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
 };
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, SW_HIDE,
-    SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSW, WS_EX_LAYERED,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, PostQuitMessage, RegisterClassW, SetForegroundWindow, ShowWindow, SW_HIDE,
+    SW_SHOWNA, WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -29,6 +30,8 @@ const TITLE: f32 = 26.0;
 const THUMB_W: f32 = 200.0;
 const THUMB_H: f32 = 124.0;
 const RADIUS: f32 = 10.0;
+/// The close button's radius; it sits in the title band, clear of the DWM thumbnail.
+const CLOSE_R: f32 = 9.0;
 const PANEL: Rgb = Rgb(32, 32, 38);
 const ACCENT: Rgb = Rgb(76, 160, 255);
 
@@ -46,6 +49,16 @@ struct Preview {
     /// One DWM thumbnail per window (0 when DWM refused).
     thumbs: Vec<isize>,
     hover: Option<usize>,
+    /// The pointer is on the hovered card's close button.
+    close_hover: bool,
+    /// The card whose close button the left button went down on.
+    pressed: Option<usize>,
+    /// Close buttons ignore clicks until then: the next card slides under the pointer, and a
+    /// double-click must not close it too.
+    close_quiet_until: Option<Instant>,
+    /// The panel's left edge (screen px) once shown: kept while cards close, so the next card's
+    /// button lands under the pointer instead of the panel re-centring.
+    left: Option<i32>,
     shown: bool,
     on_close: fn(),
 }
@@ -74,6 +87,18 @@ fn size_dip(n: usize) -> (f32, f32) {
 fn card(i: usize) -> (f32, f32, f32, f32) {
     let x = PAD + i as f32 * (card_w() + GAP);
     (x, PAD, x + card_w(), PAD + card_h())
+}
+
+/// Card `i`'s close button centre in DIP (top-right of its title band).
+fn close_center(i: usize) -> (f32, f32) {
+    let c = card(i);
+    (c.2 - INSET - CLOSE_R, c.1 + TITLE / 2.0)
+}
+
+/// Whether DIP point (`x`, `y`) is on card `i`'s close button.
+fn on_close(i: usize, x: f32, y: f32) -> bool {
+    let (cx, cy) = close_center(i);
+    (x - cx).powi(2) + (y - cy).powi(2) <= CLOSE_R * CLOSE_R
 }
 
 /// Where window `i`'s thumbnail goes in window px: its box, fitted to the source's shape.
@@ -110,10 +135,21 @@ fn render(p: &mut Preview) {
         if p.windows[i].0 == p.front {
             p.canvas.rounded((r.0 + 24.0 * s, r.3 - 3.0 * s, r.2 - 24.0 * s, r.3 - 1.0 * s), 1.0 * s, ACCENT, 1.0, None);
         }
-        let title = (r.0 + INSET * s, r.1, r.2 - INSET * s, r.1 + TITLE * s);
+        // Inset both sides by the button so the title stays centred and never runs under it.
+        let side = (INSET + 2.0 * CLOSE_R + 4.0) * s;
+        let title = (r.0 + side, r.1, r.2 - side, r.1 + TITLE * s);
         p.canvas.centered(&p.windows[i].1, Font::Text, title, Rgb(255, 255, 255), 0.9);
+        if p.hover == Some(i) {
+            let (cx, cy) = close_center(i);
+            let (cx, cy) = (cx * s, cy * s);
+            let (fill, alpha) = if p.close_hover { (Rgb(255, 95, 87), 1.0) } else { (Rgb(90, 90, 98), 0.9) };
+            p.canvas.circle((cx, cy), CLOSE_R * s, fill, alpha);
+            let k = 3.5 * s;
+            p.canvas.line((cx - k, cy - k), (cx + k, cy + k), Rgb(255, 255, 255), 1.0, 1.5 * s);
+            p.canvas.line((cx - k, cy + k), (cx + k, cy - k), Rgb(255, 255, 255), 1.0, 1.5 * s);
+        }
     }
-    let x = (p.anchor.x - w / 2).clamp(p.edges.0, (p.edges.1 - w).max(p.edges.0));
+    let x = *p.left.get_or_insert((p.anchor.x - w / 2).clamp(p.edges.0, (p.edges.1 - w).max(p.edges.0)));
     let _ = p.canvas.present(p.hwnd, x, p.anchor.y - h, 1.0);
     for i in 0..p.thumbs.len() {
         let props = DWM_THUMBNAIL_PROPERTIES {
@@ -142,6 +178,7 @@ fn hide(p: &mut Preview) -> Option<fn()> {
     }
     p.shown = false;
     p.hover = None;
+    p.close_hover = false;
     unregister(p);
     // SAFETY: hides our own window.
     let _ = unsafe { ShowWindow(p.hwnd, SW_HIDE) };
@@ -152,6 +189,35 @@ fn close() {
     if let Some(Some(on_close)) = with(hide) {
         on_close();
     }
+}
+
+/// Asks card `i`'s window to close (WM_CLOSE, so it can still prompt to save) and drops the
+/// card; returns whether any card is left.
+fn close_card(p: &mut Preview, i: usize) -> bool {
+    // A request that can't be posted (window gone, or elevated) keeps its card: it isn't closing.
+    if !crate::apps::close(p.windows[i].0) {
+        return true;
+    }
+    p.windows.remove(i);
+    let thumb = p.thumbs.remove(i);
+    if thumb != 0 {
+        // SAFETY: releases a thumbnail we registered.
+        let _ = unsafe { DwmUnregisterThumbnail(thumb) };
+    }
+    // SAFETY: reads the double-click time.
+    p.close_quiet_until = Some(Instant::now() + Duration::from_millis(unsafe { GetDoubleClickTime() } as u64));
+    if p.windows.is_empty() {
+        return false;
+    }
+    // The card now under the pointer shows its button at once.
+    let mut pt = POINT::default();
+    // SAFETY: reads the cursor and maps it into our own window.
+    let mapped = unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(p.hwnd, &mut pt).as_bool() };
+    let (x, y) = (pt.x as f32, pt.y as f32);
+    p.hover = if mapped { hit(p, x, y) } else { None };
+    p.close_hover = p.hover.is_some_and(|i| on_close(i, x / p.scale, y / p.scale));
+    render(p);
+    true
 }
 
 fn hit(p: &Preview, x: f32, y: f32) -> Option<usize> {
@@ -182,8 +248,9 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             let (x, y) = point(lparam);
             with(|p| {
                 let hover = hit(p, x, y);
-                if hover != p.hover {
-                    p.hover = hover;
+                let close_hover = hover.is_some_and(|i| on_close(i, x / p.scale, y / p.scale));
+                if hover != p.hover || close_hover != p.close_hover {
+                    (p.hover, p.close_hover) = (hover, close_hover);
                     render(p);
                 }
             });
@@ -193,15 +260,34 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         WM_MOUSELEAVE => {
             with(|p| {
-                p.hover = None;
+                (p.hover, p.close_hover) = (None, false);
                 render(p);
             });
         }
+        WM_LBUTTONDOWN => {
+            let (x, y) = point(lparam);
+            with(|p| p.pressed = hit(p, x, y).filter(|&i| on_close(i, x / p.scale, y / p.scale)));
+        }
         WM_LBUTTONUP => {
             let (x, y) = point(lparam);
-            if let Some(Some(target)) = with(|p| hit(p, x, y).map(|i| p.windows[i].0)) {
-                close();
-                crate::apps::focus(target);
+            enum Click { Focus(isize), Closed { left: bool }, Nothing }
+            let click = with(|p| {
+                let pressed = p.pressed.take();
+                let i = hit(p, x, y)?;
+                if on_close(i, x / p.scale, y / p.scale) {
+                    // Only a press and release on the same button closes; never right after a close.
+                    let quiet = p.close_quiet_until.is_some_and(|t| Instant::now() < t);
+                    return Some(if pressed == Some(i) && !quiet { Click::Closed { left: close_card(p, i) } } else { Click::Nothing });
+                }
+                Some(Click::Focus(p.windows[i].0))
+            });
+            match click.flatten() {
+                Some(Click::Focus(target)) => {
+                    close();
+                    crate::apps::focus(target);
+                }
+                Some(Click::Closed { left: false }) => close(),
+                _ => {}
             }
         }
         // SAFETY: default handling with the arguments we were given.
@@ -243,6 +329,10 @@ fn create(on_close: fn()) -> windows::core::Result<()> {
             front: 0,
             thumbs: Vec::new(),
             hover: None,
+            close_hover: false,
+            pressed: None,
+            close_quiet_until: None,
+            left: None,
             shown: false,
             on_close,
         })
@@ -275,8 +365,9 @@ pub fn show(anchor: POINT, scale: f32, windows: Vec<(isize, String)>, front: isi
             // SAFETY: registers a thumbnail of a top-level window onto our own top-level window.
             .map(|(h, _)| unsafe { DwmRegisterThumbnail(p.hwnd, HWND(*h as _)) }.unwrap_or(0))
             .collect();
-        (p.anchor, p.edges, p.scale, p.windows, p.front, p.on_close, p.shown, p.hover) =
-            (anchor, edges, scale, windows, front, on_close, true, None);
+        (p.anchor, p.edges, p.scale, p.windows, p.front, p.on_close, p.shown, p.hover, p.close_hover) =
+            (anchor, edges, scale, windows, front, on_close, true, None, false);
+        (p.pressed, p.close_quiet_until, p.left) = (None, None, None);
         render(p);
         p.hwnd
     });
@@ -297,4 +388,22 @@ pub fn destroy() {
         let _ = unsafe { DestroyWindow(hwnd) };
     }
     PREVIEW.with(|o| o.borrow_mut().take());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_button_sits_in_the_title_band_top_right() {
+        let c = card(1);
+        let (cx, cy) = close_center(1);
+        assert!(on_close(1, cx, cy));
+        assert!(on_close(1, cx + CLOSE_R - 0.5, cy));
+        assert!(!on_close(1, cx + CLOSE_R + 0.5, cy));
+        assert!(!on_close(0, cx, cy));
+        // Clear of the card's left half and of the thumbnail below the title band.
+        assert!(!on_close(1, (c.0 + c.2) / 2.0, cy));
+        assert!(cy + CLOSE_R <= c.1 + TITLE);
+    }
 }

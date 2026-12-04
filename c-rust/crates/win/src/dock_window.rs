@@ -765,7 +765,9 @@ fn show_menu(hwnd: HWND, item: &Item) {
     match cmd {
         0 => {}
         CMD_NEW => start_launch(item),
-        CMD_CLOSE => item.windows.iter().for_each(|h| apps::close(*h)),
+        CMD_CLOSE => item.windows.iter().for_each(|h| {
+            apps::close(*h);
+        }),
         CMD_PIN => {
             with_dock(|d| {
                 if pinned {
