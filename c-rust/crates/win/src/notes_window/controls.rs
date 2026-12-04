@@ -88,13 +88,13 @@ pub fn init() {
     });
 }
 
-/// Segoe UI Variable at `px` pixels (Display for the big title).
+/// SF Pro (else Segoe UI Variable) at `px` pixels (Display for the big title).
 pub fn font(px: f32, semibold: bool, display: bool) -> HFONT {
-    let face = if display { w!("Segoe UI Variable Display") } else { w!("Segoe UI Variable Text") };
+    let face = HSTRING::from(if display { crate::fonts::display_family() } else { crate::fonts::text_family() });
     let weight = if semibold { FW_SEMIBOLD } else { FW_NORMAL };
     // SAFETY: creates a font from constants; the caller deletes it with the window.
     unsafe {
-        CreateFontW(-(px.round() as i32), 0, 0, 0, weight.0 as i32, 0, 0, 0, DEFAULT_CHARSET.0 as u32, OUT_DEFAULT_PRECIS.0 as u32, CLIP_DEFAULT_PRECIS.0 as u32, CLEARTYPE_QUALITY.0 as u32, 0, face)
+        CreateFontW(-(px.round() as i32), 0, 0, 0, weight.0 as i32, 0, 0, 0, DEFAULT_CHARSET.0 as u32, OUT_DEFAULT_PRECIS.0 as u32, CLIP_DEFAULT_PRECIS.0 as u32, CLEARTYPE_QUALITY.0 as u32, 0, &face)
     }
 }
 

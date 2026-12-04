@@ -101,17 +101,32 @@ impl Symbol {
             Moon => 0x1B9,
             Bluetooth => 0x45B,
             Sun => 0x1AD,
+            CloudSun => 0x1D4,
+            Cloud => 0x1C2,
+            Drizzle => 0x1C4,
+            Rain => 0x1C6,
+            Fog => 0x1CA,
+            Snow => 0x1CE,
+            Thunder => 0x1DE,
+            Wind => 0x1E4,
             Gear => 0x8CB,
             Play => 0x283,
             Pause => 0x285,
             Previous => 0x289,
             Next => 0x28B,
-            ChevronLeft => 0x188,
-            ChevronRight => 0x189,
-            ChevronUp => 0x18A,
-            ChevronDown => 0x18B,
+            ChevronUp => 0x187,
+            ChevronDown => 0x188,
+            ChevronLeft => 0x189,
+            ChevronRight => 0x18A,
             Check => 0x185,
             Close => 0x184,
+            Plus => 0x17C,
+            Search => 0x2AB,
+            List => 0x2F1,
+            Checklist => 0x2FA,
+            Note => 0x20E,
+            Apps => 0x1F7,
+            Keyboard => 0x1F3,
             Lock => 0x3A0,
             Eye => 0x2ED,
             EyeSlash => 0x2EF,
@@ -222,7 +237,7 @@ mod tests {
     #[test]
     fn a_missing_sf_glyph_falls_back() {
         assert_eq!(pick(Symbol::Bell, |_| false), Glyph::Segoe(Symbol::Bell.segoe()));
-        assert_eq!(pick(Symbol::Search, |_| true), Glyph::Segoe(Symbol::Search.segoe()), "unmapped");
+        assert_eq!(pick(Symbol::SignOut, |_| true), Glyph::Segoe(Symbol::SignOut.segoe()), "unmapped");
     }
 
     #[test]

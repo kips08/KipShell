@@ -2,6 +2,7 @@
 //! window with UpdateLayeredWindow, the way the mod's bar does (no DirectComposition).
 
 use island_core::bar::Rgb;
+use island_core::symbols::{pick, Glyph, Symbol};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::core::{w, Result, HSTRING};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
@@ -16,7 +17,7 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
@@ -27,21 +28,22 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 
+/// Text fonts are SF Pro Text (Display for `Face::Display`) when installed, else Segoe UI Variable.
 #[derive(Clone, Copy)]
 pub enum Font {
-    /// Segoe UI Variable Text SemiBold 13 px × scale (the mod's item and clock font).
+    /// Medium 13 px × scale (the bar's item and clock font).
     Text,
     /// Segoe Fluent Icons 15 px × scale.
     Icon,
-    /// Segoe UI Variable Text Normal 10 px: captions (the smallest text outside the bar's meters).
+    /// Normal 10 px: captions (the smallest text outside the bar's meters).
     Small,
-    /// Segoe UI Variable Text SemiBold 11 px: the CPU/RAM value.
+    /// SemiBold 11 px: the CPU/RAM value.
     Value,
-    /// Segoe UI Variable Text Normal 11.5 px: body text in popovers and Settings.
+    /// Normal 11.5 px: body text in popovers and Settings.
     Body,
     /// Segoe UI Emoji 13 px, drawn in colour (weather).
     Emoji,
-    /// Segoe UI Variable Text Normal 12.5 px: the media title.
+    /// Normal 12.5 px: the media title.
     Title,
     /// Any face, weight (true: SemiBold) and size in tenths of a px (the media panel's sizes).
     Sized(Face, bool, u16),
@@ -52,6 +54,8 @@ pub enum Face {
     Text,
     Display,
     Icons,
+    /// SF Pro's SF Symbols glyphs (only through `Canvas::symbol`, which checks they exist).
+    Symbols,
 }
 
 impl Font {
@@ -173,13 +177,14 @@ impl Canvas {
     /// Starts a frame of `width`×`height` pixels, cleared to transparent.
     pub fn begin(&mut self, width: i32, height: i32, scale: f32) -> Result<()> {
         if scale != self.scale {
-            self.text = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0 * scale)?);
+            let text = crate::fonts::text_family();
+            self.text = Some(self.format(text, DWRITE_FONT_WEIGHT_MEDIUM, 13.0 * scale)?);
             self.icon = Some(self.format("Segoe Fluent Icons", DWRITE_FONT_WEIGHT_NORMAL, 15.0 * scale)?);
-            self.small = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL, 10.0 * scale)?);
-            self.body = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL, 11.5 * scale)?);
-            self.value = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0 * scale)?);
+            self.small = Some(self.format(text, DWRITE_FONT_WEIGHT_NORMAL, 10.0 * scale)?);
+            self.body = Some(self.format(text, DWRITE_FONT_WEIGHT_NORMAL, 11.5 * scale)?);
+            self.value = Some(self.format(text, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.0 * scale)?);
             self.emoji = Some(self.format("Segoe UI Emoji", DWRITE_FONT_WEIGHT_NORMAL, 13.0 * scale)?);
-            self.title = Some(self.format("Segoe UI Variable Text", DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale)?);
+            self.title = Some(self.format(text, DWRITE_FONT_WEIGHT_NORMAL, 12.5 * scale)?);
             self.sized.clear();
             self.scale = scale;
         }
@@ -259,9 +264,10 @@ impl Canvas {
                     return Some(f.clone());
                 }
                 let family = match face {
-                    Face::Text => "Segoe UI Variable Text",
-                    Face::Display => "Segoe UI Variable Display",
+                    Face::Text => crate::fonts::text_family(),
+                    Face::Display => crate::fonts::display_family(),
                     Face::Icons => "Segoe Fluent Icons",
+                    Face::Symbols => crate::fonts::SYMBOL_FAMILY,
                 };
                 let weight = if semibold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL };
                 let f = self.format(family, weight, tenths as f32 / 10.0 * self.scale).ok()?;
@@ -597,6 +603,58 @@ impl Canvas {
             if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
                 self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0, y: rect.1 }, &layout, &brush, font.options());
             }
+        }
+    }
+
+    /// `sym` centred in `rect` (px) at `size` DIP: its SF Symbols glyph when the installed SF Pro
+    /// has it, else its Segoe Fluent Icons glyph; weaker Wi-Fi levels are SF's wifi, partly dimmed.
+    pub fn symbol(&mut self, sym: Symbol, rect: (f32, f32, f32, f32), size: f32, rgb: Rgb, alpha: f32) {
+        let tenths = (size * 10.0).round() as u16;
+        match pick(sym, crate::fonts::has_sf) {
+            Glyph::Segoe(c) => self.centered(&c.to_string(), Font::Sized(Face::Icons, false, tenths), rect, rgb, alpha),
+            Glyph::Sf(c) => self.centered(&c.to_string(), Font::Sized(Face::Symbols, false, tenths), rect, rgb, alpha),
+            Glyph::Drawn(Symbol::Wifi(level)) => self.wifi_level(level, rect, tenths, rgb, alpha),
+            Glyph::Drawn(_) => {}
+        }
+    }
+
+    /// SF's full wifi glyph dimmed, then lit inside a circle around its dot that takes in `level`
+    /// arcs (0: the dot alone), the way macOS shows a weak signal.
+    fn wifi_level(&mut self, level: u8, rect: (f32, f32, f32, f32), tenths: u16, rgb: Rgb, alpha: f32) {
+        use windows::Win32::Graphics::Direct2D::{D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS};
+        let Some(cp) = Symbol::Wifi(3).sf().and_then(char::from_u32) else { return };
+        let s = cp.to_string();
+        let font = Font::Sized(Face::Symbols, false, tenths);
+        self.centered(&s, font, rect, rgb, island_core::sequoia::TERTIARY * alpha);
+        let Some(format) = self.layout_format(font) else { return };
+        let text: Vec<u16> = s.encode_utf16().collect();
+        // SAFETY: lays out an owned buffer, then draws it through an ellipse layer inside an open
+        // BeginDraw; the mask geometry is released after the layer is popped.
+        unsafe {
+            let Ok(layout) = self.dwrite.CreateTextLayout(&text, &format, rect.2 - rect.0, rect.3 - rect.1) else { return };
+            let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let Ok(ink) = layout.GetOverhangMetrics() else { return };
+            let (top, bottom) = (rect.1 - ink.top, rect.3 + ink.bottom);
+            let h = (bottom - top).max(1.0);
+            let center = D2D_POINT_2F { x: (rect.0 - ink.left + rect.2 + ink.right) / 2.0, y: bottom - 0.08 * h };
+            let r = [0.30, 0.56, 0.70][usize::from(level.min(2))] * h;
+            let Ok(mask) = self.d2d.CreateEllipseGeometry(&D2D1_ELLIPSE { point: center, radiusX: r, radiusY: r }) else { return };
+            let Ok(layer) = self.target.CreateLayer(None) else { return };
+            let params = D2D1_LAYER_PARAMETERS {
+                contentBounds: D2D_RECT_F { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 },
+                geometricMask: std::mem::ManuallyDrop::new(windows::core::Interface::cast(&mask).ok()),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2 { M11: 1.0, M22: 1.0, ..Default::default() },
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+            };
+            self.target.PushLayer(&params, &layer);
+            if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
+                self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0, y: rect.1 }, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
+            self.target.PopLayer();
+            drop(std::mem::ManuallyDrop::into_inner(params.geometricMask));
         }
     }
 

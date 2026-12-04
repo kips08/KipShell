@@ -6,6 +6,7 @@ pub mod single_instance;
 pub mod taskbar;
 pub mod tray_host;
 pub mod canvas;
+pub mod fonts;
 pub mod scene;
 pub mod appbar;
 pub mod clock;
