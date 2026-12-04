@@ -9,6 +9,8 @@ use crate::canvas::{Canvas, Font};
 use crate::icons::Icons;
 use crate::scene;
 use island_core::bar::Rgb;
+use island_core::sequoia::{dock_radius, RADIUS_TOOLTIP, RIM_INNER, SOLID_PANEL};
+use island_core::symbols::Symbol;
 use island_core::dock::{self, bounce, follow, hit, label_box, layout, magnify, metrics, rect_to_window, side_label_box, to_local, to_window, DockMetrics, Edge};
 use island_core::settings::Settings;
 use island_core::motion::{moving, ease_out_cubic, linear, Tween, HOVER_FADE};
@@ -38,19 +40,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const CLASS_NAME: &str = "KipShellDock";
 /// The Start button: always the first icon, not an app.
 const START_ID: &str = "::start";
-const START_BLUE: Rgb = Rgb(0, 120, 212);
+const START_TILE: Rgb = Rgb(58, 58, 64);
 
-// The mod's dock values for a 32 DIP icon; gap, corner and magnification range grow with the
+// The mod's dock values for a 32 DIP icon; gap and magnification range grow with the
 // icon size. Durations already at animation speed 125%.
 const BASE_ICON: f32 = 32.0;
 const GAP: f32 = 8.0;
 const BOTTOM_GAP: f32 = 2.0;
-const CORNER: f32 = 22.0;
 const RANGE: f32 = 150.0;
 const BOUNCE_ROOM: f32 = 0.55;
+/// Names the shelf for the glass luminance cache.
 const SHELF: Rgb = Rgb(30, 30, 36);
-const SHELF_ALPHA: f32 = 0.5;
-const BORDER_ALPHA: f32 = 0x21 as f32 / 255.0;
 const DOT: f32 = 4.0;
 const DOT_GAP: f32 = 3.0;
 const TRIGGER: f32 = 2.0;
@@ -257,11 +257,9 @@ fn render(hwnd: HWND, d: &mut Dock) {
     // Reduced motion: the dock fades in place instead of sliding.
     let reduced = moving(0.0, 1.0) > 0.0;
     let (_, (x, y)) = placement(d, if reduced { 1.0 } else { d.shown });
-    if crate::glass::enabled() {
-        crate::glass::panel(&mut d.canvas, px(f.shelf), d.m.radius * s, SHELF, (x, y));
-    } else {
-        d.canvas.rounded(px(f.shelf), d.m.radius * s, SHELF, SHELF_ALPHA, Some((Rgb(255, 255, 255), BORDER_ALPHA)));
-    }
+    // The Sequoia shelf: soft shadow, then the frosted material (solid when glass is off).
+    d.canvas.shadow(px(f.shelf), d.m.radius * s, 0.6);
+    crate::glass::panel(&mut d.canvas, px(f.shelf), d.m.radius * s, SHELF, (x, y));
     // SAFETY: reads the foreground window handle.
     let front = unsafe { GetForegroundWindow() }.0 as isize;
     let now = Instant::now();
@@ -272,10 +270,10 @@ fn render(hwnd: HWND, d: &mut Dock) {
         let bottom = f.icon_bottom - lift * icon_dip * BOUNCE_ROOM;
         let rect = (f.centers[i] - size / 2.0, bottom - size, f.centers[i] + size / 2.0, bottom);
         if item.app_id == START_ID {
-            let logo = size * 0.62;
-            let c = (f.centers[i], bottom - size / 2.0);
-            let r = px((c.0 - logo / 2.0, c.1 - logo / 2.0, c.0 + logo / 2.0, c.1 + logo / 2.0));
-            d.canvas.windows_logo_at(r.0.round(), r.1.round(), (logo * s).round(), START_BLUE, 1.0);
+            // A monochrome app-grid tile, like the macOS Apps/Launchpad icon.
+            let tile = px((rect.0 + size * 0.06, rect.1 + size * 0.06, rect.2 - size * 0.06, rect.3 - size * 0.06));
+            d.canvas.rounded(tile, size * 0.88 * 0.225 * s, START_TILE, 1.0, Some((Rgb(255, 255, 255), 0.18)));
+            d.canvas.symbol(Symbol::Apps, tile, size * 0.48 * s, Rgb(255, 255, 255), 0.92);
             continue;
         }
         let exe = exe_of(item, &d.windows);
@@ -310,7 +308,7 @@ fn render(hwnd: HWND, d: &mut Dock) {
             label_box(f.centers[i], top, text_w, width as f32 / s, LABEL_PAD, LABEL_H, LABEL_GAP)
         };
         let r = (r.0 * s, r.1 * s, r.2 * s, r.3 * s);
-        d.canvas.rounded(r, 6.0 * s, SHELF, 0.85 * alpha, Some((Rgb(255, 255, 255), BORDER_ALPHA * alpha)));
+        d.canvas.rounded(r, RADIUS_TOOLTIP * s, SOLID_PANEL, 0.9 * alpha, Some((Rgb(255, 255, 255), RIM_INNER * alpha)));
         d.canvas.centered(&name, Font::Text, r, Rgb(255, 255, 255), 0.95 * alpha);
     }
     if d.canvas.present(hwnd, x, y, if reduced { d.shown } else { 1.0 }).is_err() {
@@ -748,7 +746,7 @@ pub fn create(state_dir: &std::path::Path, settings: &Settings) -> windows::core
             edge: settings.dock_edge,
             icon,
             max_scale,
-            m: metrics(icon, CORNER * icon / BASE_ICON),
+            m: metrics(icon, dock_radius(icon)),
             pins_path,
             pins,
             windows: Vec::new(),
@@ -813,7 +811,7 @@ pub fn apply_settings(s: &Settings) {
             return;
         }
         (d.edge, d.icon, d.max_scale) = (s.dock_edge, icon, max_scale);
-        d.m = metrics(icon, CORNER * icon / BASE_ICON);
+        d.m = metrics(icon, dock_radius(icon));
         d.icons.clear();
         d.scales.iter_mut().for_each(|v| *v = 1.0);
         (d.shown, d.slide, d.want_shown, d.left_at, d.label_item) = (0.0, None, false, None, None);
