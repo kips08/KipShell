@@ -47,6 +47,9 @@ pub enum Symbol {
     MenuBar,
     Dock,
     Keyboard,
+    /// The dock's Recycle Bin, empty and with items in it.
+    Trash,
+    TrashFull,
     // Weather (also Moon for Do Not Disturb / sleep).
     Sun,
     Moon,
@@ -81,7 +84,7 @@ impl Symbol {
         Symbol::Eye, Symbol::EyeSlash, Symbol::Gear, Symbol::Bluetooth, Symbol::MusicNote, Symbol::Play,
         Symbol::Pause, Symbol::Previous, Symbol::Next, Symbol::List, Symbol::Calendar, Symbol::Window,
         Symbol::WindowsSettings, Symbol::TaskManager, Symbol::Restart, Symbol::Power, Symbol::SignOut,
-        Symbol::MenuBar, Symbol::Dock, Symbol::Keyboard, Symbol::Sun, Symbol::Moon, Symbol::CloudSun,
+        Symbol::MenuBar, Symbol::Dock, Symbol::Keyboard, Symbol::Trash, Symbol::TrashFull, Symbol::Sun, Symbol::Moon, Symbol::CloudSun,
         Symbol::Cloud, Symbol::Rain, Symbol::Drizzle, Symbol::Snow, Symbol::Thunder, Symbol::Fog, Symbol::Wind,
     ];
 
@@ -128,6 +131,8 @@ impl Symbol {
             Note => 0x20E,
             Apps => 0x1F7,
             Keyboard => 0x1F3,
+            Trash => 0x211,
+            TrashFull => 0x212,
             Lock => 0x3A0,
             Eye => 0x2ED,
             EyeSlash => 0x2EF,
@@ -192,6 +197,8 @@ impl Symbol {
             MenuBar => '\u{E7F4}',
             Dock => '\u{E8A9}',
             Keyboard => '\u{E765}',
+            Trash => '\u{E74D}',
+            TrashFull => '\u{E107}',
             Sun => '\u{E706}',
             Moon => '\u{E708}',
             // Segoe Fluent Icons has no weather set; the bar keeps its emoji in that case.
@@ -259,6 +266,13 @@ mod tests {
         }
         assert_eq!(from_segoe('\u{E753}'), None, "weather shares one glyph");
         assert_eq!(from_segoe('A'), None);
+    }
+
+    #[test]
+    fn trash_is_sf_trash_and_trash_fill() {
+        assert_eq!(pick(Symbol::Trash, |_| true), Glyph::Sf(char::from_u32(0x100211).unwrap()));
+        assert_eq!(pick(Symbol::TrashFull, |_| true), Glyph::Sf(char::from_u32(0x100212).unwrap()));
+        assert_eq!(pick(Symbol::Trash, |_| false), Glyph::Segoe('\u{E74D}'));
     }
 
     #[test]

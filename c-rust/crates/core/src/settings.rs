@@ -39,6 +39,9 @@ pub struct Settings {
     /// The screen edge the dock sits on.
     #[serde(rename = "dock.position")]
     pub dock_edge: crate::dock::Edge,
+    /// When the dock hides: always (until the cursor touches its edge), or only while a window covers it.
+    #[serde(rename = "dock.hide")]
+    pub dock_hide: DockHide,
     /// Dock icon size at rest, DIP (clamped to `DOCK_ICON`).
     #[serde(rename = "dock.iconSize")]
     pub dock_icon: f32,
@@ -62,6 +65,15 @@ pub struct Settings {
     pub focus_dnd: bool,
 }
 
+/// `dock.hide`: hidden until the cursor touches the edge, or shown until a window covers it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DockHide {
+    Always,
+    #[default]
+    Windows,
+}
+
 /// 1: glass became the default with the Sequoia look; files from before get it switched on once.
 pub const GLASS_VERSION: u32 = 1;
 pub const DOCK_ICON: (f32, f32) = (24.0, 72.0);
@@ -69,7 +81,7 @@ pub const DOCK_MAGNIFY: (f32, f32) = (1.0, 2.5);
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, items_version: 0, glass: true, glass_version: 0, dock_edge: crate::dock::Edge::Bottom, dock_icon: 32.0, dock_magnify: 1.7,
+        Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, items_version: 0, glass: true, glass_version: 0, dock_edge: crate::dock::Edge::Bottom, dock_hide: DockHide::Windows, dock_icon: 32.0, dock_magnify: 1.7,
             todo_reminders: crate::todo::DEFAULT_OFFSETS.to_vec(), todo_due_time: crate::todo::DEFAULT_DUE_MIN, todo_show_done: false, todo_sound: true, focus_dnd: true }
     }
 }
@@ -306,7 +318,7 @@ mod tests {
     #[test]
     fn save_round_trips_every_key() {
         let p = tmp("roundtrip", None);
-        let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), items_version: 2, glass: true, glass_version: 1, dock_edge: crate::dock::Edge::Left, dock_icon: 40.0, dock_magnify: 1.0,
+        let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), items_version: 2, glass: true, glass_version: 1, dock_edge: crate::dock::Edge::Left, dock_hide: DockHide::Always, dock_icon: 40.0, dock_magnify: 1.0,
             todo_reminders: vec![60], todo_due_time: 480, todo_show_done: true, todo_sound: false, focus_dnd: false };
         s.save(&p).unwrap();
         let back = Settings::load(&p);
@@ -325,6 +337,17 @@ mod tests {
         let p = tmp("dock-odd", Some(r#"{"dock.position": "right", "dock.iconSize": 500, "dock.magnification": 0.2}"#));
         let s = Settings::load(&p);
         assert_eq!((s.dock_edge, s.dock_sizes()), (crate::dock::Edge::Right, (72.0, 1.0)));
+    }
+
+    #[test]
+    fn dock_hide_defaults_to_windows_and_reads_both_names() {
+        assert_eq!(Settings::default().dock_hide, DockHide::Windows);
+        let p = tmp("dock-hide", Some(r#"{"dock.hide": "always"}"#));
+        assert_eq!(Settings::load(&p).dock_hide, DockHide::Always);
+        let p = tmp("dock-hide-bad", Some(r#"{"dock.hide": "sometimes", "dock.iconSize": 40}"#));
+        let s = Settings::load(&p);
+        assert_eq!((s.dock_hide, s.dock_icon), (DockHide::Windows, 40.0), "an unknown value resets only itself");
+        assert_eq!(serde_json::to_value(DockHide::Windows).unwrap(), "windows");
     }
 
     #[test]

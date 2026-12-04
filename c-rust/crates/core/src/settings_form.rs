@@ -4,7 +4,7 @@
 use crate::bar_items::{ItemId, DEFAULT_ITEMS};
 use crate::dock::Edge;
 use crate::control_layout::Rect;
-use crate::settings::Settings;
+use crate::settings::{DockHide, Settings};
 
 pub const WIDTH: f32 = 680.0;
 pub const HEIGHT: f32 = 660.0;
@@ -61,6 +61,8 @@ pub enum Choice {
     /// Solid | Kaca blur.
     Appearance,
     DockEdge,
+    /// Selalu | Saat ada jendela.
+    DockHide,
     DockSize,
     DockMagnify,
     /// The reminders a new deadline gets.
@@ -70,6 +72,7 @@ pub enum Choice {
 }
 
 const EDGES: [Edge; 3] = [Edge::Bottom, Edge::Left, Edge::Right];
+const HIDES: [DockHide; 2] = [DockHide::Always, DockHide::Windows];
 const DOCK_SIZES: [f32; 3] = [32.0, 40.0, 48.0];
 const DOCK_MAGNIFY: [f32; 4] = [1.0, 1.35, 1.7, 2.1];
 /// Tanpa, Tepat (at the deadline), and at it plus 15 minutes or an hour before.
@@ -83,6 +86,7 @@ impl Choice {
         match self {
             Choice::Appearance => ("Tampilan", "Bar, popover dan dock"),
             Choice::DockEdge => ("Posisi di layar", "Tepi tempat dock muncul"),
+            Choice::DockHide => ("Sembunyikan dock", "Kapan dock menyingkir"),
             Choice::DockSize => ("Ukuran ikon", "Besar ikon saat diam"),
             Choice::DockMagnify => ("Perbesaran", "Ikon membesar di bawah kursor"),
             Choice::Reminders => ("Pengingat bawaan", "Untuk tenggat yang baru diisi"),
@@ -94,6 +98,7 @@ impl Choice {
         match self {
             Choice::Appearance => &["Solid", "Kaca blur"],
             Choice::DockEdge => &["Bawah", "Kiri", "Kanan"],
+            Choice::DockHide => &["Selalu", "Saat ada jendela"],
             Choice::DockSize => &["Kecil", "Sedang", "Besar"],
             Choice::DockMagnify => &["Mati", "Kecil", "Sedang", "Besar"],
             Choice::Reminders => &["Tanpa", "Tepat", "15 mnt", "1 jam"],
@@ -106,6 +111,7 @@ impl Choice {
         match self {
             Choice::Appearance => Some(s.glass as usize),
             Choice::DockEdge => EDGES.iter().position(|e| *e == s.dock_edge),
+            Choice::DockHide => HIDES.iter().position(|h| *h == s.dock_hide),
             Choice::DockSize => DOCK_SIZES.iter().position(|v| *v == s.dock_icon),
             Choice::DockMagnify => DOCK_MAGNIFY.iter().position(|v| *v == s.dock_magnify),
             Choice::Reminders => REMINDERS.iter().position(|v| *v == s.todo_offsets()),
@@ -121,6 +127,7 @@ impl Choice {
         match self {
             Choice::Appearance => s.glass = i == 1,
             Choice::DockEdge => s.dock_edge = EDGES[i],
+            Choice::DockHide => s.dock_hide = HIDES[i],
             Choice::DockSize => s.dock_icon = DOCK_SIZES[i],
             Choice::DockMagnify => s.dock_magnify = DOCK_MAGNIFY[i],
             Choice::Reminders => s.todo_reminders = REMINDERS[i].to_vec(),
@@ -227,7 +234,12 @@ pub fn rows(section: Section, s: &Settings) -> Vec<Row> {
             }
             v
         }
-        Section::Dock => vec![Row::Choice(Choice::DockEdge), Row::Choice(Choice::DockSize), Row::Choice(Choice::DockMagnify)],
+        Section::Dock => vec![
+            Row::Choice(Choice::DockEdge),
+            Row::Choice(Choice::DockHide),
+            Row::Choice(Choice::DockSize),
+            Row::Choice(Choice::DockMagnify),
+        ],
         Section::Weather => vec![
             Row::City,
             Row::Note("Kosongkan untuk memakai lokasi Windows. Tekan Enter untuk menyimpan."),
@@ -442,6 +454,19 @@ mod tests {
         assert!(!apply(&mut s, Hit::Choice(Choice::DockSize, 9)), "no such option");
         s.dock_icon = 37.0;
         assert_eq!(Choice::DockSize.selected(&s), None, "a hand-written size selects nothing");
+    }
+
+    #[test]
+    fn dock_hide_choice_sits_after_the_position_and_switches_the_mode() {
+        let mut s = Settings::default();
+        let dock = rows(Section::Dock, &s);
+        assert_eq!(dock[1], Row::Choice(Choice::DockHide));
+        assert_eq!(Choice::DockHide.selected(&s), Some(1), "the default hides only for windows");
+        let opts = choice_rects(rect_of(Section::Dock, &s, |r| *r == Row::Choice(Choice::DockHide)), 2);
+        let h = hit(Section::Dock, &s, center(opts[0])).unwrap();
+        assert!(apply(&mut s, h));
+        assert_eq!(s.dock_hide, DockHide::Always);
+        assert!(!apply(&mut s, Hit::Choice(Choice::DockHide, 0)), "already Selalu");
     }
 
     #[test]

@@ -87,6 +87,24 @@ pub fn magnify(rest_centers: &[f32], cursor_x: Option<f32>, max_scale: f32, rang
         .collect()
 }
 
+/// Resting icon centres along a `length`-long edge, the row centred: `n` icons `gap` apart, with
+/// `sep` more room before icon `sep_before` (the separator). Returns (centres, row left, row width).
+pub fn rest_centers(n: usize, icon: f32, gap: f32, length: f32, sep_before: Option<usize>, sep: f32) -> (Vec<f32>, f32, f32) {
+    let split = sep_before.filter(|&i| i > 0 && i < n);
+    let extra = if split.is_some() { sep } else { 0.0 };
+    let row = n as f32 * icon + (n as f32 - 1.0).max(0.0) * gap + extra;
+    let left = (length - row) / 2.0;
+    let centers = (0..n)
+        .map(|i| left + icon / 2.0 + i as f32 * (icon + gap) + if split.is_some_and(|s| i >= s) { extra } else { 0.0 })
+        .collect();
+    (centers, left, row)
+}
+
+/// Two (left, top, right, bottom) rects share some area (touching edges don't count).
+pub fn overlaps(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+    a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
+}
+
 /// Smooths one value toward its target, snapping when within 0.002.
 pub fn follow(current: f32, target: f32, dt: f32) -> f32 {
     let next = current + (target - current) * (1.0 - (-18.0 * dt).exp());
@@ -250,6 +268,32 @@ mod tests {
         let r = side_label_box(Edge::Right, (200.0, 10.0, 232.0, 42.0), 60.0, 1000.0, 10.0, 22.0, 6.0);
         assert_eq!(r.2, 194.0);
         assert_eq!(side_label_box(Edge::Left, (8.0, 990.0, 40.0, 1000.0), 60.0, 1000.0, 10.0, 22.0, 6.0).3, 1000.0);
+    }
+
+    #[test]
+    fn rest_centres_are_centred_and_a_separator_pushes_the_rest_out() {
+        // 3 icons of 32 with gap 8: row 112 on a 1000 line, starting at 444.
+        let (c, left, row) = rest_centers(3, 32.0, 8.0, 1000.0, None, 0.0);
+        assert_eq!((left, row), (444.0, 112.0));
+        assert_eq!(c, [460.0, 500.0, 540.0]);
+        // A separator before the last icon adds 16 to the row; that icon moves 16 further out.
+        let (c, left, row) = rest_centers(3, 32.0, 8.0, 1000.0, Some(2), 16.0);
+        assert_eq!((left, row), (436.0, 128.0));
+        assert_eq!(c, [452.0, 492.0, 548.0]);
+        // A separator before the first icon (or past the end) changes nothing.
+        assert_eq!(rest_centers(2, 32.0, 8.0, 1000.0, Some(0), 16.0), rest_centers(2, 32.0, 8.0, 1000.0, None, 0.0));
+        assert_eq!(rest_centers(2, 32.0, 8.0, 1000.0, Some(5), 16.0), rest_centers(2, 32.0, 8.0, 1000.0, None, 0.0));
+        assert_eq!(rest_centers(0, 32.0, 8.0, 1000.0, Some(0), 16.0).0, Vec::<f32>::new());
+    }
+
+    #[test]
+    fn overlap_needs_area_not_a_shared_edge() {
+        let shelf = (100.0, 900.0, 500.0, 960.0);
+        assert!(overlaps(shelf, (0.0, 0.0, 1920.0, 1080.0)), "a maximized window");
+        assert!(overlaps(shelf, (450.0, 500.0, 800.0, 901.0)), "one pixel into the shelf");
+        assert!(!overlaps(shelf, (450.0, 500.0, 800.0, 900.0)), "touching the top edge only");
+        assert!(!overlaps(shelf, (500.0, 0.0, 900.0, 1080.0)), "beside it");
+        assert!(!overlaps(shelf, (0.0, 0.0, 0.0, 0.0)), "an empty rect");
     }
 
     #[test]

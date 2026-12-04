@@ -1,6 +1,9 @@
 //! Runs the dock alone (no bar, no taskbar changes) for a few seconds with pins from a temp dir.
 //! Moves the cursor to the dock's edge to reveal it, then over an icon to magnify it.
-//! Usage: dock_preview [seconds] [bottom|left|right] [glass]
+//! Usage: dock_preview [seconds] [bottom|left|right] [glass] [still]
+//! `still`: never moves the cursor; the dock is held open instead (for screenshots while someone works).
+//! `watch`: never moves the cursor and holds nothing; prints the dock window's rect every second
+//! (shows whether "Saat ada jendela" hides and shows it as windows cover the shelf and leave it).
 
 use island_core::dock::Edge;
 use island_core::settings::Settings;
@@ -46,6 +49,28 @@ fn main() {
     island_win::glass::set_enabled(std::env::args().nth(3).as_deref() == Some("glass"));
     let settings = Settings { dock_edge: edge, ..Settings::default() };
     let dock = dock_window::create(&dir, &settings).expect("dock");
+    match std::env::args().nth(4).as_deref() {
+        Some("still") => {
+            dock_window::hold_open(seconds * 1000);
+            pump_for(seconds * 1000);
+            dock_window::destroy(dock);
+            return;
+        }
+        Some("watch") => {
+            for i in 0..seconds {
+                pump_for(1000);
+                let mut r = windows::Win32::Foundation::RECT::default();
+                // SAFETY: reads our own dock window's rect into a local.
+                let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(dock, &mut r) };
+                let (shelf, by) = dock_window::coverage().unwrap_or_default();
+                let by: Vec<String> = by.iter().map(|t| t.chars().take(24).collect()).collect();
+                println!("t={}s dock {} at ({}, {}); shelf {shelf:?} covered by {by:?}", i + 1, if r.left == -32000 { "hidden" } else { "shown" }, r.left, r.top);
+            }
+            dock_window::destroy(dock);
+            return;
+        }
+        _ => {}
+    }
     let (reveal, over) = match edge {
         Edge::Bottom => ((w / 2, h - 1), (w / 2 - 60, h - 40)),
         Edge::Left => ((0, h / 2), (40, h / 2 - 60)),

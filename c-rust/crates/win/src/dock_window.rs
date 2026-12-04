@@ -1,6 +1,7 @@
 //! The dock: pinned and running apps along the bottom (or left, or right) edge of the primary
-//! monitor, magnifying under the cursor, bouncing while an app starts, hidden until the cursor
-//! touches that edge. Laid out in `dock`'s local frame (x along the edge, y toward it) and turned
+//! monitor, magnifying under the cursor, bouncing while an app starts, the Recycle Bin last after a
+//! separator. Hidden until the cursor touches that edge, or (`dock.hide` = windows) shown until a
+//! window covers it. Laid out in `dock`'s local frame (x along the edge, y toward it) and turned
 //! into window coordinates only to draw and hit-test.
 //! Same rules as the bar: no borrow is held across anything that can pump messages.
 
@@ -11,24 +12,30 @@ use crate::scene;
 use island_core::bar::Rgb;
 use island_core::sequoia::{dock_radius, RADIUS_TOOLTIP, RIM_INNER, SOLID_PANEL};
 use island_core::symbols::Symbol;
-use island_core::dock::{self, bounce, follow, hit, label_box, layout, magnify, metrics, rect_to_window, side_label_box, to_local, to_window, DockMetrics, Edge};
-use island_core::settings::Settings;
+use island_core::dock::{
+    self, bounce, follow, hit, label_box, layout, magnify, metrics, overlaps, rect_to_window, rest_centers, side_label_box, to_local, to_window,
+    DockMetrics, Edge,
+};
+use island_core::settings::{DockHide, Settings};
 use island_core::motion::{moving, ease_out_cubic, linear, Tween, HOVER_FADE};
 use island_core::dock_model::{fallback_name, items, keep_order, on_click, ClickAction, Item, Pin, Pins, Window};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Shell::{SHEmptyRecycleBinW, SHQueryRecycleBinW, SHQUERYRBINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos,
-    GetForegroundWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
+    GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW,
+    SetForegroundWindow, SetTimer,
     SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     TrackPopupMenu, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, HMENU,
     MA_NOACTIVATE, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, OBJID_WINDOW, TPM_BOTTOMALIGN, TPM_NONOTIFY,
@@ -41,6 +48,18 @@ pub const CLASS_NAME: &str = "KipShellDock";
 /// The Start button: always the first icon, not an app.
 const START_ID: &str = "::start";
 const START_TILE: Rgb = Rgb(58, 58, 64);
+/// The Recycle Bin: always the last icon, after the separator.
+const TRASH_ID: &str = "::trash";
+const TRASH_NAME: &str = "Tong Sampah";
+/// The separator line between the apps and the Recycle Bin (DIP wide, white alpha).
+const SEP_LINE: f32 = 1.0;
+const SEP_ALPHA: f32 = 0.25;
+/// How often the watcher thread asks whether the Recycle Bin has items.
+const TRASH_POLL: Duration = Duration::from_secs(3);
+/// TRASH: not read yet, empty, has items.
+const TRASH_UNKNOWN: u8 = 0;
+const TRASH_EMPTY: u8 = 1;
+const TRASH_FULL: u8 = 2;
 
 // The mod's dock values for a 32 DIP icon; gap and magnification range grow with the
 // icon size. Durations already at animation speed 125%.
@@ -80,6 +99,7 @@ const DEBOUNCE_TIMER: usize = 3;
 const DEBOUNCE_MS: u32 = 200;
 const MSG_WINDOWS_CHANGED: u32 = WM_APP + 20;
 const MSG_RESCALE: u32 = WM_APP + 21;
+const MSG_TRASH: u32 = WM_APP + 22;
 const OFFSCREEN: i32 = -32000;
 
 const CMD_WINDOW: usize = 1000;
@@ -87,6 +107,9 @@ const CMD_RECENT: usize = 2000;
 const CMD_PIN: usize = 3000;
 const CMD_CLOSE: usize = 3001;
 const CMD_NEW: usize = 3002;
+const CMD_TRASH_OPEN: usize = 4000;
+const CMD_TRASH_EMPTY: usize = 4001;
+const RECYCLE_BIN: &str = "shell:RecycleBinFolder";
 
 struct Bounce {
     start: Instant,
@@ -101,6 +124,8 @@ struct Dock {
     scale: f32,
     monitor: RECT,
     edge: Edge,
+    /// Hidden until the cursor touches the edge, or shown until a window covers the shelf.
+    hide: DockHide,
     /// Icon size at rest (DIP) and the largest magnification.
     icon: f32,
     max_scale: f32,
@@ -137,6 +162,88 @@ thread_local! {
     static HOOKS: RefCell<Vec<HWINEVENTHOOK>> = const { RefCell::new(Vec::new()) };
 }
 static NOTIFY: AtomicIsize = AtomicIsize::new(0);
+/// Whether the Recycle Bin has items, kept by the watcher thread (the query can take 600 ms cold).
+static TRASH: AtomicU8 = AtomicU8::new(TRASH_UNKNOWN);
+
+/// None when Windows can't tell.
+fn trash_has_items() -> Option<bool> {
+    let mut q = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    // SAFETY: fills a local struct whose size we pass in; a null root means every drive.
+    unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut q) }.ok()?;
+    Some(q.i64NumItems > 0)
+}
+
+fn set_trash(full: Option<bool>) {
+    let state = match full {
+        Some(true) => TRASH_FULL,
+        Some(false) => TRASH_EMPTY,
+        None => TRASH_UNKNOWN,
+    };
+    if TRASH.swap(state, Ordering::Relaxed) != state {
+        let notify = HWND(NOTIFY.load(Ordering::Relaxed) as *mut _);
+        // SAFETY: posts a plain message to our own dock window (a stale handle just fails).
+        let _ = unsafe { PostMessageW(notify, MSG_TRASH, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// Polls the Recycle Bin off the UI thread for the life of the process.
+fn watch_trash() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new().name("trash".into()).spawn(|| {
+            // SAFETY: COM for this thread only; the shell query may need it.
+            let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+            loop {
+                set_trash(trash_has_items());
+                std::thread::sleep(TRASH_POLL);
+            }
+        });
+        if let Err(e) = spawned {
+            island_core::log::write(&format!("dock: Recycle Bin watcher failed to start: {e}"));
+        }
+    });
+}
+
+/// A window's visible frame on screen (px), or None when it is minimized or gone.
+fn window_frame(hwnd: isize) -> Option<(f32, f32, f32, f32)> {
+    let h = HWND(hwnd as _);
+    let mut r = RECT::default();
+    // SAFETY: read-only queries on a window handle; a stale one just fails. The rect is a local of the right size.
+    unsafe {
+        if IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool() || scene::is_cloaked(h) {
+            return None;
+        }
+        // The extended frame leaves out the invisible resize border (several px on each side).
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
+            GetWindowRect(h, &mut r).ok()?;
+        }
+    }
+    Some((r.left as f32, r.top as f32, r.right as f32, r.bottom as f32))
+}
+
+/// The shelf on screen (px), as it sits fully shown.
+fn shelf_on_screen(d: &Dock, f: &Frame) -> (f32, f32, f32, f32) {
+    let (_, origin) = placement(d, 1.0);
+    let w = rect_to_window(d.edge, depth(d), f.shelf);
+    let (ox, oy, s) = (origin.0 as f32, origin.1 as f32, d.scale);
+    (ox + w.0 * s, oy + w.1 * s, ox + w.2 * s, oy + w.3 * s)
+}
+
+/// A listed window covers the shelf.
+fn covered(d: &Dock, f: &Frame) -> bool {
+    let shelf = shelf_on_screen(d, f);
+    d.windows.iter().any(|w| window_frame(w.hwnd).is_some_and(|r| overlaps(shelf, r)))
+}
+
+/// The shelf on screen and the titles of the windows covering it (previews and probes).
+#[doc(hidden)]
+pub fn coverage() -> Option<((f32, f32, f32, f32), Vec<String>)> {
+    with_dock(|d| {
+        let shelf = shelf_on_screen(d, &frame(d));
+        let by = d.windows.iter().filter(|w| window_frame(w.hwnd).is_some_and(|r| overlaps(shelf, r))).map(|w| w.title.clone()).collect();
+        (shelf, by)
+    })
+}
 
 fn with_dock<T>(f: impl FnOnce(&mut Dock) -> T) -> Option<T> {
     DOCK.with(|d| d.try_borrow_mut().ok()?.as_mut().map(f))
@@ -203,25 +310,29 @@ struct Frame {
     centers: Vec<f32>,
     shelf: (f32, f32, f32, f32),
     icon_bottom: f32,
+    /// The Recycle Bin's index: the separator sits just before it.
+    sep: Option<usize>,
 }
 
 fn frame(d: &Dock) -> Frame {
     let (icon, gap) = (d.icon, gap(d));
-    let n = d.items.len() as f32;
-    let row = n * icon + (n - 1.0).max(0.0) * gap;
-    let left = (length(d) - row) / 2.0;
-    let rest: Vec<f32> = (0..d.items.len()).map(|i| left + icon / 2.0 + i as f32 * (icon + gap)).collect();
+    let sep = d.items.iter().position(|i| i.app_id == TRASH_ID).filter(|&i| i > 0);
+    // The separator takes one more gap: the line sits in the middle of a double gap.
+    let (rest, left, row) = rest_centers(d.items.len(), icon, gap, length(d), sep, gap);
     let centers = layout(&rest, icon, &d.scales);
     let extra: f32 = d.scales.iter().map(|s| icon * (s - 1.0)).sum();
     let bottom = depth(d) - BOTTOM_GAP;
     let top = bottom - d.m.height;
     let shelf = (left - d.m.pad_side - extra / 2.0, top, left + row + d.m.pad_side + extra / 2.0, bottom);
-    Frame { rest, centers, shelf, icon_bottom: top + d.m.pad_top + icon }
+    Frame { rest, centers, shelf, icon_bottom: top + d.m.pad_top + icon, sep }
 }
 
 fn item_name(d: &Dock, item: &Item) -> String {
     if item.app_id == START_ID {
         return "Start".into();
+    }
+    if item.app_id == TRASH_ID {
+        return TRASH_NAME.into();
     }
     if let Some(pin) = &item.pin {
         return pin.name.clone();
@@ -269,11 +380,17 @@ fn render(hwnd: HWND, d: &mut Dock) {
         let lift = d.bounces.get(&item.app_id).and_then(|b| bounce((now - b.start).as_secs_f32(), b.groups)).map_or(0.0, |l| moving(l, 0.0));
         let bottom = f.icon_bottom - lift * icon_dip * BOUNCE_ROOM;
         let rect = (f.centers[i] - size / 2.0, bottom - size, f.centers[i] + size / 2.0, bottom);
-        if item.app_id == START_ID {
-            // A monochrome app-grid tile, like the macOS Apps/Launchpad icon.
+        // Start and the Recycle Bin: monochrome tiles, like the macOS Apps icon.
+        let tile_symbol = match item.app_id.as_str() {
+            START_ID => Some(Symbol::Apps),
+            TRASH_ID if TRASH.load(Ordering::Relaxed) == TRASH_FULL => Some(Symbol::TrashFull),
+            TRASH_ID => Some(Symbol::Trash),
+            _ => None,
+        };
+        if let Some(sym) = tile_symbol {
             let tile = px((rect.0 + size * 0.06, rect.1 + size * 0.06, rect.2 - size * 0.06, rect.3 - size * 0.06));
             d.canvas.rounded(tile, size * 0.88 * 0.225 * s, START_TILE, 1.0, Some((Rgb(255, 255, 255), 0.18)));
-            d.canvas.symbol(Symbol::Apps, tile, size * 0.48, Rgb(255, 255, 255), 0.92);
+            d.canvas.symbol(sym, tile, size * 0.48, Rgb(255, 255, 255), 0.92);
             continue;
         }
         let exe = exe_of(item, &d.windows);
@@ -292,6 +409,14 @@ fn render(hwnd: HWND, d: &mut Dock) {
             let c = to_window(edge, dep, (f.centers[i], f.icon_bottom + DOT_GAP + DOT / 2.0));
             d.canvas.circle((c.0 * s, c.1 * s), DOT / 2.0 * s, Rgb(255, 255, 255), alpha);
         }
+    }
+    // The separator: a hairline halfway between the last app and the Recycle Bin, as tall as a resting icon.
+    if let Some(t) = f.sep {
+        let prev_right = f.centers[t - 1] + icon_dip * d.scales[t - 1] / 2.0;
+        let trash_left = f.centers[t] - icon_dip * d.scales[t] / 2.0;
+        let mid = (prev_right + trash_left) / 2.0;
+        let line = (mid - SEP_LINE / 2.0, f.icon_bottom - icon_dip, mid + SEP_LINE / 2.0, f.icon_bottom);
+        d.canvas.fill(px(line), Rgb(255, 255, 255), SEP_ALPHA);
     }
     // The hovered icon's name, above it (follows the magnified icon).
     let alpha = d.label.value(now);
@@ -348,11 +473,16 @@ fn tick(hwnd: HWND) {
         let f = frame(d);
         let (gap, x) = edge_point(d, p);
         let at_edge = (0..=(TRIGGER * d.scale).ceil() as i32).contains(&gap);
-        !d.want_shown && at_edge && x >= f.shelf.0 - TRIGGER_SIDE && x <= f.shelf.2 + TRIGGER_SIDE
+        let by_cursor = !d.want_shown && at_edge && x >= f.shelf.0 - TRIGGER_SIDE && x <= f.shelf.2 + TRIGGER_SIDE;
+        // "Saat ada jendela": shown for as long as no window covers the shelf.
+        let stay = d.hide == DockHide::Windows && !covered(d, &f);
+        (by_cursor || (stay && !d.want_shown), stay)
     });
-    let Some(wants_reveal) = fullscreen_check else { return };
+    let Some((wants_reveal, stay)) = fullscreen_check else { return };
     // Read outside the borrow: the fullscreen check walks other apps' windows.
-    let reveal = wants_reveal && !scene::fullscreen_now();
+    let fullscreen = (wants_reveal || stay) && scene::fullscreen_now();
+    // A fullscreen app hides a shown dock in "Saat ada jendela" too, even one not in the window list.
+    let (reveal, stay) = (wants_reveal && !fullscreen, stay && !fullscreen);
     if reveal {
         // The glass behind the shelf, while the dock is still parked off-screen.
         crate::glass::capture(crate::bar_window::metrics().2, &[hwnd]);
@@ -370,7 +500,7 @@ fn tick(hwnd: HWND) {
         if reveal {
             d.want_shown = true;
         }
-        if over.is_some() {
+        if over.is_some() || (stay && d.want_shown) {
             d.left_at = None;
         } else if d.want_shown && d.left_at.is_none() {
             d.left_at = Some(now);
@@ -439,7 +569,9 @@ fn tick(hwnd: HWND) {
             d.dirty = false;
             render(hwnd, d);
         }
-        let busy = d.slide.is_some() || !d.bounces.is_empty() || d.shown > 0.0;
+        // A dock that just sits shown (no motion, cursor away) ticks slowly: it may stay up for hours.
+        let animating = d.slide.is_some() || !d.bounces.is_empty() || d.scales.iter().any(|v| *v != 1.0) || !d.label.done(now);
+        let busy = animating || over.is_some() || d.left_at.is_some();
         let near = (0..=NEAR_EDGE_PX).contains(&edge_point(d, p).0);
         set_interval(hwnd, d, if busy || near { FAST_MS } else { SLOW_MS });
     });
@@ -450,6 +582,7 @@ fn refresh_items(hwnd: HWND) {
     let missing = with_dock(|d| {
         let mut list = keep_order(&mut d.order, items(&d.pins, &windows));
         list.insert(0, Item { app_id: START_ID.into(), pin: None, windows: Vec::new() });
+        list.push(Item { app_id: TRASH_ID.into(), pin: None, windows: Vec::new() });
         if list != d.items || windows != d.windows {
             let keep: Vec<String> = list.iter().map(|i| i.app_id.clone()).collect();
             d.icons.retain(|k| keep.iter().any(|id| id == k));
@@ -465,7 +598,7 @@ fn refresh_items(hwnd: HWND) {
         let missing: Vec<(String, String)> = d
             .items
             .iter()
-            .filter(|i| i.pin.is_none() && i.app_id != START_ID && !d.names.contains_key(&i.app_id))
+            .filter(|i| i.pin.is_none() && i.app_id != START_ID && i.app_id != TRASH_ID && !d.names.contains_key(&i.app_id))
             .map(|i| (i.app_id.clone(), exe_of(i, &d.windows).unwrap_or_default()))
             .collect();
         missing
@@ -508,6 +641,14 @@ fn click(hwnd: HWND, at_px: (i32, i32), button: u32) {
         match button {
             WM_LBUTTONUP => power::open_start(),
             WM_RBUTTONUP => power::open_quick_link(),
+            _ => {}
+        }
+        return;
+    }
+    if item.app_id == TRASH_ID {
+        match button {
+            WM_LBUTTONUP => apps::open_path(RECYCLE_BIN),
+            WM_RBUTTONUP => trash_menu(hwnd),
             _ => {}
         }
         return;
@@ -644,6 +785,54 @@ fn show_menu(hwnd: HWND, item: &Item) {
     }
 }
 
+/// The Recycle Bin's right-click menu: open, or empty it (Windows asks to confirm). Modal: no borrow held.
+fn trash_menu(hwnd: HWND) {
+    if with_dock(|d| d.menu_open = true).is_none() {
+        return;
+    }
+    let full = TRASH.load(Ordering::Relaxed) == TRASH_FULL;
+    let p = cursor();
+    // SAFETY: a menu we create, show modally on our own window, and destroy.
+    let cmd = unsafe {
+        match CreatePopupMenu() {
+            Ok(menu) => {
+                append(menu, 0, TRASH_NAME, false);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                append(menu, CMD_TRASH_OPEN, "Buka", true);
+                append(menu, CMD_TRASH_EMPTY, "Kosongkan Tong Sampah…", full);
+                // Without this the menu stays open when the user clicks elsewhere (TrackPopupMenu quirk).
+                let _ = SetForegroundWindow(hwnd);
+                let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN, p.x, p.y, 0, hwnd, None).0 as usize;
+                let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+                let _ = DestroyMenu(menu);
+                cmd
+            }
+            Err(_) => 0,
+        }
+    };
+    match cmd {
+        CMD_TRASH_OPEN => apps::open_path(RECYCLE_BIN),
+        CMD_TRASH_EMPTY => {
+            // Windows' own confirmation and progress, on a thread of its own: deleting a big bin
+            // must not freeze the bar and dock, which share this thread.
+            let spawned = std::thread::Builder::new().name("empty-trash".into()).spawn(|| {
+                // SAFETY: a null root empties every drive's bin; unowned dialogs, nothing borrowed.
+                if unsafe { SHEmptyRecycleBinW(HWND::default(), PCWSTR::null(), 0) }.is_ok() {
+                    set_trash(Some(false));
+                }
+            });
+            if let Err(e) = spawned {
+                island_core::log::write(&format!("dock: emptying the Recycle Bin failed to start: {e}"));
+            }
+        }
+        _ => {}
+    }
+    with_dock(|d| {
+        d.menu_open = false;
+        d.left_at = None;
+    });
+}
+
 fn rescale(hwnd: HWND) {
     let scale = primary_scale();
     let monitor = scene::primary_rect();
@@ -689,6 +878,14 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             unsafe { SetTimer(hwnd, DEBOUNCE_TIMER, DEBOUNCE_MS, None) };
         }
         MSG_RESCALE => rescale(hwnd),
+        MSG_TRASH => {
+            with_dock(|d| {
+                d.dirty = true;
+                if d.shown > 0.0 {
+                    render(hwnd, d);
+                }
+            });
+        }
         WM_DPICHANGED | WM_DISPLAYCHANGE => {
             // SAFETY: posts a plain message to our own window (handled from the loop, not nested).
             let _ = unsafe { PostMessageW(hwnd, MSG_RESCALE, WPARAM(0), LPARAM(0)) };
@@ -744,6 +941,7 @@ pub fn create(state_dir: &std::path::Path, settings: &Settings) -> windows::core
             scale,
             monitor: scene::primary_rect(),
             edge: settings.dock_edge,
+            hide: settings.dock_hide,
             icon,
             max_scale,
             m: metrics(icon, dock_radius(icon)),
@@ -795,6 +993,7 @@ pub fn create(state_dir: &std::path::Path, settings: &Settings) -> windows::core
         SetTimer(hwnd, ITEMS_TIMER, ITEMS_MS, None);
     }
     refresh_items(hwnd);
+    watch_trash();
     with_dock(|d| set_interval(hwnd, d, SLOW_MS));
     Ok(hwnd)
 }
@@ -804,6 +1003,8 @@ pub fn apply_settings(s: &Settings) {
     let (icon, max_scale) = s.dock_sizes();
     let hwnd = HWND(NOTIFY.load(Ordering::Relaxed) as *mut _);
     with_dock(|d| {
+        // A new hide mode takes effect on the next tick (it shows or hides the dock as needed).
+        d.hide = s.dock_hide;
         if (d.edge, d.icon, d.max_scale) == (s.dock_edge, icon, max_scale) {
             // Glass may have changed: the next frame draws the shelf the new way.
             d.dirty = true;
@@ -819,6 +1020,15 @@ pub fn apply_settings(s: &Settings) {
     });
 }
 
+/// Keeps the dock shown for `for_ms` whatever the cursor and windows do (previews, without moving the cursor).
+#[doc(hidden)]
+pub fn hold_open(for_ms: u64) {
+    with_dock(|d| {
+        d.want_shown = true;
+        d.keep_until = Some(Instant::now() + Duration::from_millis(for_ms));
+    });
+}
+
 /// Closes the dock (before the process exits).
 pub fn destroy(hwnd: HWND) {
     for hook in HOOKS.with(|h| std::mem::take(&mut *h.borrow_mut())) {
@@ -828,4 +1038,22 @@ pub fn destroy(hwnd: HWND) {
     // SAFETY: destroys our own window on its own thread.
     let _ = unsafe { DestroyWindow(hwnd) };
     DOCK.with(|d| d.borrow_mut().take());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads this machine's Recycle Bin the way the watcher thread does (prints, asserts nothing about its content).
+    #[test]
+    #[ignore = "reads the real Recycle Bin"]
+    fn trash_probe() {
+        // SAFETY: COM for this test thread, as the watcher sets it up.
+        let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        let t = Instant::now();
+        let mut q = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+        // SAFETY: as in trash_has_items.
+        let r = unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut q) };
+        println!("TRASHPROBE size_of={} result={r:?} items={} in {:?} -> {:?}", std::mem::size_of::<SHQUERYRBINFO>(), q.i64NumItems, t.elapsed(), trash_has_items());
+    }
 }
