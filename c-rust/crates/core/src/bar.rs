@@ -68,13 +68,14 @@ pub fn notification_state_is_fullscreen(state: i32) -> bool {
 /// Shell processes whose overlays (Task View, Alt+Tab, Start, search, snipping) cover the
 /// monitor briefly; they must not count as a fullscreen app, or maximized windows jump.
 pub fn is_shell_overlay(exe_file_name: &str) -> bool {
-    const SHELL: [&str; 6] = [
+    const SHELL: [&str; 7] = [
         "explorer.exe",
         "shellexperiencehost.exe",
         "searchhost.exe",
         "startmenuexperiencehost.exe",
         "screenclippinghost.exe",
         "snippingtool.exe",
+        "lockapp.exe",
     ];
     SHELL.contains(&exe_file_name.to_ascii_lowercase().as_str())
 }
@@ -205,6 +206,12 @@ mod tests {
             assert!(is_shell_overlay(exe), "{exe}");
         }
         assert!(!is_shell_overlay("chrome.exe"));
+    }
+
+    #[test]
+    fn the_lock_screen_left_in_front_is_not_a_fullscreen_app() {
+        // After unlock LockApp can stay the foreground window, cloaked and monitor-sized.
+        assert!(is_shell_overlay("LockApp.exe"));
     }
 
     #[test]

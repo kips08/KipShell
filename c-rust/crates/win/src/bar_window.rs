@@ -41,7 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, SMTO_ABORTIFHUNG, WM_COPYDATA, WM_POWERBROADCAST, WM_SETTINGCHANGE, PBT_APMRESUMEAUTOMATIC,
     MSGFLT_ALLOW, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_HOTKEY, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, MA_NOACTIVATE,
+    WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE, MA_NOACTIVATE, ENDSESSION_CLOSEAPP,
 };
 
 /// The bar meters' stacked CPU/RAM caption and badge count: 7.5 px is all two rows fit in the 28 px strip.
@@ -1325,6 +1325,14 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
             // These can arrive nested (inside present or an appbar call): rescale from the loop.
             // SAFETY: posts a plain message to our own window.
             let _ = unsafe { PostMessageW(hwnd, MSG_RESCALE, WPARAM(0), LPARAM(0)) };
+            LRESULT(0)
+        }
+        // Restart Manager (installers, updates holding a file we loaded) sends WM_ENDSESSION with
+        // ENDSESSION_CLOSEAPP while the session goes on: tearing down then gave the taskbar back
+        // under a live, still-answering bar that no watchdog restarts. A shell stays.
+        WM_ENDSESSION if wparam.0 != 0 && (lparam.0 as u32 & ENDSESSION_CLOSEAPP) != 0 && !crate::ping::session_ending() => {
+            // A forced Restart Manager may still end the process: typed note text is kept first.
+            notes_window::save_now();
             LRESULT(0)
         }
         WM_ENDSESSION if wparam.0 != 0 => {

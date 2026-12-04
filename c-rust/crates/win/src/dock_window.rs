@@ -27,6 +27,7 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, GetCursorPos,
     GetForegroundWindow, KillTimer, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer,
+    SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     TrackPopupMenu, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, HMENU,
     MA_NOACTIVATE, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, OBJID_WINDOW, TPM_BOTTOMALIGN, TPM_NONOTIFY,
     TPM_RETURNCMD, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED,
@@ -357,6 +358,10 @@ fn tick(hwnd: HWND) {
     if reveal {
         // The glass behind the shelf, while the dock is still parked off-screen.
         crate::glass::capture(crate::bar_window::metrics().2, &[hwnd]);
+        // Topmost was set once at creation; another topmost window (Explorer's taskbar while it
+        // flashes back, an overlay) can sit above it since. Back on top for each reveal.
+        // SAFETY: z-order change of our own window, no move, size or activation.
+        let _ = unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
     }
     with_dock(|d| {
         let now = Instant::now();

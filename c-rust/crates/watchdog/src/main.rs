@@ -95,9 +95,9 @@ fn island_exe() -> PathBuf {
 }
 
 /// Waits until the island exits, or kills it after `HANG_TIMEOUT` without an answer
-/// (time asleep does not count).
+/// (`STARTUP_GRACE` before its first one; time asleep does not count).
 fn watch(child: &mut Child, log: &Log) -> ExitKind {
-    let mut clock = HangClock::new(Instant::now());
+    let mut clock = HangClock::starting(Instant::now());
     loop {
         std::thread::sleep(PING_INTERVAL);
         if let Ok(Some(status)) = child.try_wait() {

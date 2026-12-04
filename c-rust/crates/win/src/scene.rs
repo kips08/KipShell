@@ -166,6 +166,11 @@ fn fullscreen(monitor: RECT) -> bool {
         if front.is_invalid() || is_shell(front) || window_pid(front) == GetCurrentProcessId() {
             return false;
         }
+        // A foreground window nobody sees (cloaked like LockApp after unlock, hidden, minimized)
+        // is no fullscreen app; counting it kept the dock and bar hidden until focus moved.
+        if !IsWindowVisible(front).as_bool() || IsIconic(front).as_bool() || is_cloaked(front) {
+            return false;
+        }
         let mut rect = RECT::default();
         let side = |r: RECT| [r.left, r.top, r.right, r.bottom];
         if !(GetWindowRect(front, &mut rect).is_ok() && is_fullscreen_window(side(rect), side(monitor), IsZoomed(front).as_bool())) {
