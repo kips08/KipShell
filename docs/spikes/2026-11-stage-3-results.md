@@ -1,6 +1,6 @@
 # Stage 3 results — media and lyrics
 
-Date: 2026-11-27. Plan: `docs/superpowers/plans/2026-11-27-stage-3-media-lyrics.md`.
+Date: 2026-11-27.
 Commits adf0a48..HEAD on `main`.
 
 ## What shipped

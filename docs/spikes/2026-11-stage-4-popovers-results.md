@@ -1,7 +1,6 @@
 # Stage 4 results — bar popovers, Wi-Fi, macOS hover, dock label
 
-Date: 2026-11-28. Plan: `docs/superpowers/plans/2026-11-28-bar-popovers.md`.
-Spec: `docs/superpowers/specs/2026-11-28-bar-popovers-design.md`. Commits 2b9edf3..HEAD on `main`.
+Date: 2026-11-28.
 
 ## What shipped
 

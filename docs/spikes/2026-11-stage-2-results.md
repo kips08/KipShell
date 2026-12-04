@@ -1,6 +1,6 @@
 # Stage 2 results — quick controls, control center, bar motion
 
-Date: 2026-11-27. Plan: `docs/superpowers/plans/2026-11-27-stage-2-quick-controls.md`.
+Date: 2026-11-27.
 Commits 1fcd6b3..HEAD on `main`.
 
 ## What shipped
