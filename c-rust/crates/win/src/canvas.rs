@@ -114,6 +114,18 @@ pub fn panel_point(pt: (f32, f32), scale: f32, panel: (f32, f32)) -> ((f32, f32)
     ((x / scale, y / scale), x >= 0.0 && y >= 0.0 && x < panel.0 && y < panel.1)
 }
 
+/// The character and font `sym` is drawn with (a drawn Wi-Fi level measures as SF's wifi).
+fn symbol_glyph(sym: Symbol, tenths: u16) -> (String, Font) {
+    match pick(sym, crate::fonts::has_sf) {
+        Glyph::Sf(c) => (c.to_string(), Font::Sized(Face::Symbols, false, tenths)),
+        Glyph::Segoe(c) => (c.to_string(), Font::Sized(Face::Icons, false, tenths)),
+        Glyph::Drawn(_) => (Symbol::Wifi(3).sf().and_then(char::from_u32).unwrap_or(' ').to_string(), Font::Sized(Face::Symbols, false, tenths)),
+    }
+}
+
+/// A soft drop shadow under text on a see-through bar: two faint passes, 1 and 2 px down.
+const TEXT_SHADOW: [(f32, f32); 2] = [(1.0, 0.18), (2.0, 0.10)];
+
 fn color(rgb: Rgb, alpha: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r: rgb.0 as f32 / 255.0, g: rgb.1 as f32 / 255.0, b: rgb.2 as f32 / 255.0, a: alpha }
 }
@@ -352,8 +364,10 @@ impl Canvas {
                 return 0.0;
             };
             if self.text_shadow {
-                if let Ok(shadow) = self.target.CreateSolidColorBrush(&color(Rgb(0, 0, 0), 0.35 * alpha), None) {
-                    self.target.DrawTextLayout(D2D_POINT_2F { x: x + 1.0, y: dy + 1.0 }, &layout, &shadow, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                for (down, a) in TEXT_SHADOW {
+                    if let Ok(shadow) = self.target.CreateSolidColorBrush(&color(Rgb(0, 0, 0), a * alpha), None) {
+                        self.target.DrawTextLayout(D2D_POINT_2F { x, y: dy + down * self.scale }, &layout, &shadow, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
                 }
             }
             if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
@@ -640,8 +654,10 @@ impl Canvas {
             let Ok(layout) = self.dwrite.CreateTextLayout(&text, &format, rect.2 - rect.0, rect.3 - rect.1) else { return };
             let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             if self.text_shadow {
-                if let Ok(shadow) = self.target.CreateSolidColorBrush(&color(Rgb(0, 0, 0), 0.35 * alpha), None) {
-                    self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0 + 1.0, y: rect.1 + 1.0 }, &layout, &shadow, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                for (down, a) in TEXT_SHADOW {
+                    if let Ok(shadow) = self.target.CreateSolidColorBrush(&color(Rgb(0, 0, 0), a * alpha), None) {
+                        self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0, y: rect.1 + down * self.scale }, &layout, &shadow, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
                 }
             }
             if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
@@ -660,6 +676,12 @@ impl Canvas {
             Glyph::Drawn(Symbol::Wifi(level)) => self.wifi_level(level, rect, tenths, rgb, alpha),
             Glyph::Drawn(_) => {}
         }
+    }
+
+    /// How wide `sym` draws at `size` DIP.
+    pub fn symbol_width(&mut self, sym: Symbol, size: f32) -> f32 {
+        let (s, font) = symbol_glyph(sym, (size * 10.0).round() as u16);
+        self.measure(&s, font)
     }
 
     /// SF's full wifi glyph dimmed, then lit inside a circle around its dot that takes in `level`

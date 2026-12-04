@@ -81,6 +81,23 @@ pub fn emoji(code: u8, is_day: bool) -> &'static str {
     }
 }
 
+/// The SF weather symbol per code, drawn monochrome like the macOS menu bar (`emoji` is the
+/// fallback without SF Pro).
+pub fn symbol(code: u8, is_day: bool) -> crate::symbols::Symbol {
+    use crate::symbols::Symbol;
+    match code {
+        0 | 1 if !is_day => Symbol::Moon,
+        0 => Symbol::Sun,
+        1 | 2 => Symbol::CloudSun,
+        3 => Symbol::Cloud,
+        45 | 48 => Symbol::Fog,
+        51..=57 => Symbol::Drizzle,
+        71..=77 | 85 | 86 => Symbol::Snow,
+        95..=99 => Symbol::Thunder,
+        _ => Symbol::Rain,
+    }
+}
+
 pub fn label(code: u8) -> &'static str {
     match code {
         0 => "Cerah",
@@ -159,6 +176,20 @@ mod tests {
         assert_eq!(label(2), "Berawan sebagian");
         assert_eq!(emoji(0, false), "🌙");
         assert_eq!(emoji(0, true), "☀️");
+    }
+
+    #[test]
+    fn weather_codes_map_to_symbols() {
+        use crate::symbols::Symbol;
+        assert_eq!(symbol(0, true), Symbol::Sun);
+        assert_eq!(symbol(0, false), Symbol::Moon);
+        assert_eq!(symbol(2, true), Symbol::CloudSun);
+        assert_eq!(symbol(3, true), Symbol::Cloud);
+        assert_eq!(symbol(45, true), Symbol::Fog);
+        assert_eq!(symbol(53, true), Symbol::Drizzle);
+        assert_eq!(symbol(63, true), Symbol::Rain);
+        assert_eq!(symbol(73, true), Symbol::Snow);
+        assert_eq!(symbol(95, true), Symbol::Thunder);
         assert_eq!(emoji(96, true), "⛈️");
     }
 }

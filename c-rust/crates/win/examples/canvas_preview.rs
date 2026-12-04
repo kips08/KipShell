@@ -70,11 +70,13 @@ fn draw(hwnd: HWND) {
         // PREVIEW_BELL=1: the notifications item at the right end, as the bar draws it: 3 unread,
         // then 12 unread in Jangan Ganggu, then none.
         if std::env::var("PREVIEW_BELL").is_ok() {
-            use island_win::bar_window::{draw_badge, BADGE_RED, BELL_GLYPH, BELL_OFF_GLYPH};
+            use island_core::symbols::Symbol;
+            use island_win::bar_window::{draw_badge, BADGE_RED};
             let mut right = w as f32 - 12.0 * s;
-            for (glyph, n) in [(BELL_GLYPH, 0), (BELL_OFF_GLYPH, 12), (BELL_GLYPH, 3)] {
-                let gw = c.measure(glyph, Font::Icon);
-                c.text(glyph, Font::Icon, right - 6.0 * s - gw, gw + 1.0, fg, 0.95);
+            for (sym, n) in [(Symbol::Bell, 0), (Symbol::BellOff, 12), (Symbol::Bell, 3)] {
+                let gw = c.symbol_width(sym, 15.0 * s);
+                let x = right - 6.0 * s - gw;
+                c.symbol(sym, (x, 0.0, x + gw, h as f32), 15.0 * s, fg, 0.95);
                 draw_badge(c, n, right, h as f32, s, BADGE_RED);
                 right -= gw + 16.0 * s + 16.0 * s;
             }

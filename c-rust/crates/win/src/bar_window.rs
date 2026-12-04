@@ -11,7 +11,8 @@ use crate::system::{self, LyricsState, Media, Snapshot, System, WeatherState};
 use crate::{appbar, clock, cover, dock_window, notes_window, popover, scene, search_window, taskbar, toast, tray_host, tray_overflow};
 use island_core::bar_items::{items as bar_items, ItemId, PageKind};
 use island_core::motion::{ease_out_cubic, linear, Tween, APPEAR, DISAPPEAR, HOVER_ALPHA, HOVER_FADE, PRESS_ALPHA, TEXT_CHANGE};
-use island_core::status::{percent_text, volume_glyph, wifi_glyph};
+use island_core::status::{percent_text, volume_symbol, wifi_symbol};
+use island_core::symbols::Symbol;
 use island_core::tray_pins::{decode_mod_list, is_pinned, tray_key, TrayPins};
 use island_core::lyrics::{current, until_next, Found};
 use island_core::media::{bar_title, lyric_timer_ms, position_now};
@@ -100,14 +101,10 @@ const ITEM_GAP: f32 = 2.0;
 const USAGE_SLOT: f32 = 34.0;
 /// Between the battery glyph and its percent.
 const STATUS_GAP: f32 = 5.0;
-/// Segoe Fluent Icons: the Control Center button.
-const CONTROL_GLYPH: &str = "\u{E9E9}";
-/// CheckboxComposite.
-const TODO_GLYPH: &str = "\u{E73A}";
-/// Fokus running (Segoe Fluent Icons stopwatch).
+/// Fokus running (Segoe Fluent Icons stopwatch), for the Control Center page.
 pub(crate) const FOCUS_GLYPH: &str = "\u{E916}";
-/// Segoe Fluent Icons chevron-down: opens the grid of every tray icon.
-const CHEVRON_GLYPH: &str = "\u{E70D}";
+/// The bar's symbols, DIP (macOS menu bar extras are about this size).
+const SYMBOL: f32 = 15.0;
 // The media item, from the mod's media group: 15 px cover with radius 4, title 60..150 px
 // ("title · artist" when the title is under 90); no play/pause (it is in the player).
 const COVER: f32 = 15.0;
@@ -123,8 +120,8 @@ const RISE: f32 = 10.0;
 const NEXT_MAX: f32 = 220.0;
 /// Within 15 minutes of the deadline the item turns orange; past it, red.
 const NEXT_SOON_SECS: i64 = 15 * 60;
-const NEXT_SOON: Rgb = Rgb(255, 159, 10);
-const NEXT_LATE: Rgb = Rgb(255, 105, 97);
+const NEXT_SOON: Rgb = island_core::sequoia::ORANGE;
+const NEXT_LATE: Rgb = island_core::sequoia::RED;
 /// The lyric line on the bar: at most 360 px.
 const LYRIC_MAX: f32 = 360.0;
 const LYRIC_TIMER: usize = 5;
@@ -133,12 +130,8 @@ const BANNER_TIMER: usize = 6;
 /// The banner's title is cut with an ellipsis past this many DIP.
 const BANNER_TEXT_MAX: f32 = 300.0;
 const BANNER_ICON: f32 = 16.0;
-/// Segoe Fluent Icons' bell: the notifications item, and the banner of an app whose icon can't be read.
-pub const BELL_GLYPH: &str = "\u{EA8F}";
-/// The bell crossed out (RingerSilent): the notifications item in Jangan Ganggu.
-pub const BELL_OFF_GLYPH: &str = "\u{E7ED}";
 /// macOS's dark-mode system red, for the unread notifications badge.
-pub const BADGE_RED: Rgb = Rgb(255, 69, 58);
+pub const BADGE_RED: Rgb = island_core::sequoia::RED;
 
 type Callback = RefCell<Option<Box<dyn FnMut()>>>;
 
@@ -383,9 +376,7 @@ pub fn draw_banner(c: &mut Canvas, icon: Option<&ID2D1Bitmap>, title: &str, w: f
     let (ix, iy) = ((r.0 + pad).round(), (top + (ph - size) / 2.0).round());
     match icon {
         Some(b) => c.image(b, (ix, iy, ix + size, iy + size), alpha),
-        None => {
-            c.text(BELL_GLYPH, Font::Icon, ix, size + 2.0 * s, white, 0.9 * alpha);
-        }
+        None => c.symbol(Symbol::Bell, (ix, iy, ix + size, iy + size), SYMBOL, white, 0.9 * alpha),
     }
     c.text(title, Font::Text, ix + size + gap, tw, white, 0.95 * alpha);
     c.unclip();
@@ -397,29 +388,29 @@ fn draw_item(bar: &mut Bar, id: ItemId, right: f32, fg: Rgb) -> f32 {
     match id {
         ItemId::Clock => {
             let t = bar.clock.clone();
-            glyph_item(bar, Hit::Clock, &[(t, Font::Text)], right, fg)
+            glyph_item(bar, Hit::Clock, &[Part::Text(t)], right, fg)
         }
         ItemId::ControlCenter => {
             // A running Fokus shows its countdown in the Control Center item, where it is started.
             let mut parts = Vec::new();
             if let Some((_, left)) = crate::focus::state() {
-                parts.push((FOCUS_GLYPH.to_string(), Font::Icon));
-                parts.push((island_core::focus::countdown(left), Font::Text));
+                parts.push(Part::Sym(Symbol::Stopwatch));
+                parts.push(Part::Text(island_core::focus::countdown(left)));
             }
-            parts.push((CONTROL_GLYPH.to_string(), Font::Icon));
+            parts.push(Part::Sym(Symbol::ControlCenter));
             glyph_item(bar, Hit::ControlCenter, &parts, right, fg)
         }
         ItemId::Next => next_item(bar, right),
         ItemId::Todo => {
-            let next = glyph_item(bar, Hit::Todo, &[(TODO_GLYPH.to_string(), Font::Icon)], right, fg);
+            let next = glyph_item(bar, Hit::Todo, &[Part::Sym(Symbol::Checklist)], right, fg);
             todo_badge(bar, right);
             next
         }
         // Windows' list, the panel's list: shown in Jangan Ganggu too (crossed out), hidden when unreadable.
         ItemId::Notifications => match bar.snap.notices.as_ref().map(Vec::len) {
             Some(n) => {
-                let g = if bar.snap.dnd == Some(true) { BELL_OFF_GLYPH } else { BELL_GLYPH };
-                let next = glyph_item(bar, Hit::Notifications, &[(g.to_string(), Font::Icon)], right, fg);
+                let g = if bar.snap.dnd == Some(true) { Symbol::BellOff } else { Symbol::Bell };
+                let next = glyph_item(bar, Hit::Notifications, &[Part::Sym(g)], right, fg);
                 draw_badge(&mut bar.canvas, n, right, bar.height as f32, bar.scale, BADGE_RED);
                 next
             }
@@ -427,20 +418,20 @@ fn draw_item(bar: &mut Bar, id: ItemId, right: f32, fg: Rgb) -> f32 {
         },
         ItemId::Wifi => match &bar.snap.wifi {
             Some(w) => {
-                let g = wifi_glyph(w.connected, w.signal).to_string();
-                glyph_item(bar, Hit::Wifi, &[(g, Font::Icon)], right, fg)
+                let g = wifi_symbol(w.connected, w.signal);
+                glyph_item(bar, Hit::Wifi, &[Part::Sym(g)], right, fg)
             }
             None => right,
         },
         ItemId::Volume => match bar.snap.volume {
-            Some((level, muted)) => glyph_item(bar, Hit::Volume, &[(volume_glyph(level, muted).to_string(), Font::Icon)], right, fg),
+            Some((level, muted)) => glyph_item(bar, Hit::Volume, &[Part::Sym(volume_symbol(level, muted))], right, fg),
             None => right,
         },
         ItemId::Battery => match bar.snap.battery {
-            Some((percent, _)) => {
-                let mut parts = vec![(BATTERY_SLOT.to_string(), Font::Icon)];
+            Some((percent, charging)) => {
+                let mut parts = vec![Part::Battery(percent, charging)];
                 if bar.battery_percent {
-                    parts.push((format!("{percent}%"), Font::Text));
+                    parts.push(Part::Text(format!("{percent}%")));
                 }
                 glyph_item(bar, Hit::Battery, &parts, right, fg)
             }
@@ -457,21 +448,37 @@ fn draw_item(bar: &mut Bar, id: ItemId, right: f32, fg: Rgb) -> f32 {
     }
 }
 
-/// The battery item's first part: a glyph only measured for its width, the battery is drawn there.
-const BATTERY_SLOT: &str = "\u{E850}";
+/// One piece of a bar item.
+enum Part {
+    Text(String),
+    Sym(Symbol),
+    /// The drawn battery: percent, charging.
+    Battery(u8, bool),
+}
 
-/// Glyphs or text in one pill, left to right.
-fn glyph_item(bar: &mut Bar, hit: Hit, parts: &[(String, Font)], right: f32, fg: Rgb) -> f32 {
-    let (s, pad) = (bar.scale, PILL_PAD * bar.scale);
-    let widths: Vec<f32> = parts.iter().map(|(t, f)| bar.canvas.measure(t, *f)).collect();
+/// The drawn battery's width, DIP (as wide as Segoe's battery glyph was).
+const BATTERY_WIDTH: f32 = 24.0;
+
+/// Symbols or text in one pill, left to right.
+fn glyph_item(bar: &mut Bar, hit: Hit, parts: &[Part], right: f32, fg: Rgb) -> f32 {
+    let (s, pad, h) = (bar.scale, PILL_PAD * bar.scale, bar.height as f32);
+    let widths: Vec<f32> = parts
+        .iter()
+        .map(|p| match p {
+            Part::Text(t) => bar.canvas.measure(t, Font::Text),
+            Part::Sym(sym) => bar.canvas.symbol_width(*sym, SYMBOL * s),
+            Part::Battery(..) => BATTERY_WIDTH * s,
+        })
+        .collect();
     let content = widths.iter().sum::<f32>() + STATUS_GAP * s * parts.len().saturating_sub(1) as f32;
     let r = (right - content - 2.0 * pad, right);
     begin_item(bar, &hit, r, fg);
     let mut x = r.0 + pad;
-    for ((t, f), wd) in parts.iter().zip(&widths) {
-        match bar.snap.battery {
-            Some((percent, charging)) if t == BATTERY_SLOT => bar.canvas.battery((x, 0.0, x + wd, bar.height as f32), percent, charging, fg, 0.95),
-            _ => _ = bar.canvas.text(t, *f, x, wd + 1.0, fg, 0.95),
+    for (p, wd) in parts.iter().zip(&widths) {
+        match p {
+            Part::Text(t) => _ = bar.canvas.text(t, Font::Text, x, wd + 1.0, fg, 0.95),
+            Part::Sym(sym) => bar.canvas.symbol(*sym, (x, 0.0, x + wd, h), SYMBOL * s, fg, 0.95),
+            Part::Battery(percent, charging) => bar.canvas.battery((x, 0.0, x + wd, h), *percent, *charging, fg, 0.95),
         }
         x += wd + STATUS_GAP * s;
     }
@@ -550,11 +557,21 @@ fn usage_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
 fn weather_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
     let WeatherState::Ready(wx) = &bar.snap.weather else { return right };
     let (s, pad) = (bar.scale, PILL_PAD * bar.scale);
-    let (icon, temp) = (island_core::weather::emoji(wx.code, wx.is_day), island_core::weather::degrees(wx.temp_c));
-    let (iw, tw) = (bar.canvas.measure(icon, Font::Emoji), bar.canvas.measure(&temp, Font::Text));
+    let temp = island_core::weather::degrees(wx.temp_c);
+    // An SF weather symbol, monochrome like the macOS menu bar; the colour emoji without SF Pro.
+    let sym = island_core::weather::symbol(wx.code, wx.is_day);
+    let sf = matches!(island_core::symbols::pick(sym, crate::fonts::has_sf), island_core::symbols::Glyph::Sf(_));
+    let icon = island_core::weather::emoji(wx.code, wx.is_day);
+    let iw = if sf { bar.canvas.symbol_width(sym, SYMBOL * s) } else { bar.canvas.measure(icon, Font::Emoji) };
+    let tw = bar.canvas.measure(&temp, Font::Text);
     let r = (right - iw - 3.0 * s - tw - 2.0 * pad, right);
     begin_item(bar, &Hit::Weather, r, fg);
-    bar.canvas.text(icon, Font::Emoji, r.0 + pad, iw + 1.0, fg, 1.0);
+    if sf {
+        let x = r.0 + pad;
+        bar.canvas.symbol(sym, (x, 0.0, x + iw, bar.height as f32), SYMBOL * s, fg, 0.95);
+    } else {
+        bar.canvas.text(icon, Font::Emoji, r.0 + pad, iw + 1.0, fg, 1.0);
+    }
     bar.canvas.text(&temp, Font::Text, r.0 + pad + iw + 3.0 * s, tw + 1.0, fg, 0.95);
     end_item(bar, r, Hit::Weather);
     r.0 - ITEM_GAP * s
@@ -580,10 +597,10 @@ fn tray_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
         }
         end_item(bar, (x0, x0 + slot), hit);
     }
-    let cw = bar.canvas.measure(CHEVRON_GLYPH, Font::Icon);
+    let cw = bar.canvas.symbol_width(Symbol::ChevronDown, 12.0 * s);
     let r = (icons_x - ITEM_GAP * s - cw - 2.0 * pad, icons_x - ITEM_GAP * s);
     begin_item(bar, &Hit::Chevron, r, fg);
-    bar.canvas.text(CHEVRON_GLYPH, Font::Icon, r.0 + pad, cw + 1.0, fg, 0.85);
+    bar.canvas.symbol(Symbol::ChevronDown, (r.0 + pad, 0.0, r.0 + pad + cw, h), 12.0 * s, fg, 0.85);
     end_item(bar, r, Hit::Chevron);
     r.0 - ITEM_GAP * s
 }
