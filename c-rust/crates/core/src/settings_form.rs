@@ -5,6 +5,7 @@ use crate::bar_items::{ItemId, DEFAULT_ITEMS};
 use crate::dock::Edge;
 use crate::control_layout::Rect;
 use crate::settings::{DockHide, Settings};
+use crate::widgets::{Kind, PALETTE};
 
 pub const WIDTH: f32 = 680.0;
 pub const HEIGHT: f32 = 690.0;
@@ -28,17 +29,19 @@ pub enum Section {
     Dock,
     Weather,
     Lyrics,
+    Widgets,
     Todo,
     Shortcuts,
 }
 
 /// Each section's name and Segoe Fluent Icons glyph, top to bottom in the sidebar.
-pub const SECTIONS: [(Section, &str, &str); 7] = [
+pub const SECTIONS: [(Section, &str, &str); 8] = [
     (Section::General, "Umum", "\u{E713}"),
     (Section::Bar, "Bar", "\u{E7F4}"),
     (Section::Dock, "Dock", "\u{E8A9}"),
     (Section::Weather, "Cuaca", "\u{E753}"),
     (Section::Lyrics, "Lirik", "\u{E8D6}"),
+    (Section::Widgets, "Widget", "\u{F0E2}"),
     (Section::Todo, "To-do", "\u{E73A}"),
     (Section::Shortcuts, "Pintasan", "\u{E765}"),
 ];
@@ -53,6 +56,8 @@ pub enum Switch {
     ShowDone,
     ReminderSound,
     FocusDnd,
+    /// A desktop widget on or off.
+    Widget(Kind),
 }
 
 /// A row of segmented options.
@@ -69,6 +74,8 @@ pub enum Choice {
     Reminders,
     /// The time a deadline without one gets.
     DueTime,
+    /// Lines in the Musik & Lirik widget.
+    LyricLines,
 }
 
 const EDGES: [Edge; 3] = [Edge::Bottom, Edge::Left, Edge::Right];
@@ -78,6 +85,10 @@ const DOCK_MAGNIFY: [f32; 4] = [1.0, 1.35, 1.7, 2.1];
 /// Tanpa, Tepat (at the deadline), and at it plus 15 minutes or an hour before.
 const REMINDERS: [&[i64]; 4] = [&[], &[0], &[0, 15], &[0, 60]];
 const DUE_TIMES: [u32; 4] = [8 * 60, 9 * 60, 12 * 60, 17 * 60];
+const LYRIC_LINES: [u32; 3] = [3, 4, 5];
+/// A swatch's diameter and the space between swatches.
+const SWATCH: f32 = 20.0;
+const SWATCH_GAP: f32 = 8.0;
 /// A choice control's width, shared by its options.
 pub const CHOICE_WIDTH: f32 = 228.0;
 
@@ -91,6 +102,7 @@ impl Choice {
             Choice::DockMagnify => ("Perbesaran", "Ikon membesar di bawah kursor"),
             Choice::Reminders => ("Pengingat bawaan", "Untuk tenggat yang baru diisi"),
             Choice::DueTime => ("Jam tenggat bawaan", "Untuk tanggal tanpa jam"),
+            Choice::LyricLines => ("Baris lirik", "Jumlah baris di widget Musik & Lirik"),
         }
     }
 
@@ -103,6 +115,7 @@ impl Choice {
             Choice::DockMagnify => &["Mati", "Kecil", "Sedang", "Besar"],
             Choice::Reminders => &["Tanpa", "Tepat", "15 mnt", "1 jam"],
             Choice::DueTime => &["08.00", "09.00", "12.00", "17.00"],
+            Choice::LyricLines => &["3", "4", "5"],
         }
     }
 
@@ -116,6 +129,7 @@ impl Choice {
             Choice::DockMagnify => DOCK_MAGNIFY.iter().position(|v| *v == s.dock_magnify),
             Choice::Reminders => REMINDERS.iter().position(|v| *v == s.todo_offsets()),
             Choice::DueTime => DUE_TIMES.iter().position(|v| *v == s.todo_due_min()),
+            Choice::LyricLines => LYRIC_LINES.iter().position(|v| *v as usize == s.lyric_lines()),
         }
     }
 
@@ -132,6 +146,7 @@ impl Choice {
             Choice::DockMagnify => s.dock_magnify = DOCK_MAGNIFY[i],
             Choice::Reminders => s.todo_reminders = REMINDERS[i].to_vec(),
             Choice::DueTime => s.todo_due_time = DUE_TIMES[i],
+            Choice::LyricLines => s.widget_lyric_lines = LYRIC_LINES[i],
         }
         true
     }
@@ -148,6 +163,8 @@ pub enum Row {
     Note(&'static str),
     /// Read-only: the keys (None: the quick-search shortcut, whichever registered) and what they do.
     Shortcut(Option<&'static str>, &'static str),
+    /// The lyric highlight colours, one swatch per `PALETTE` entry: title and subtitle.
+    Swatches(&'static str, &'static str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -160,6 +177,8 @@ pub enum Hit {
     Up(usize),
     Down(usize),
     City,
+    /// A lyric highlight swatch, by `PALETTE` index.
+    Swatch(usize),
     /// The title strip: drags the window.
     Caption,
 }
@@ -183,6 +202,7 @@ pub fn get(s: &Settings, w: Switch) -> bool {
         Switch::ShowDone => s.todo_show_done,
         Switch::ReminderSound => s.todo_sound,
         Switch::FocusDnd => s.focus_dnd,
+        Switch::Widget(k) => s.widget_on(k),
     }
 }
 
@@ -196,6 +216,11 @@ fn slot(s: &mut Settings, w: Switch) -> &mut bool {
         Switch::ShowDone => &mut s.todo_show_done,
         Switch::ReminderSound => &mut s.todo_sound,
         Switch::FocusDnd => &mut s.focus_dnd,
+        Switch::Widget(Kind::Music) => &mut s.widget_music,
+        Switch::Widget(Kind::Clock) => &mut s.widget_clock,
+        Switch::Widget(Kind::Calendar) => &mut s.widget_calendar,
+        Switch::Widget(Kind::Weather) => &mut s.widget_weather,
+        Switch::Widget(Kind::Reminders) => &mut s.widget_reminders,
     }
 }
 
@@ -212,6 +237,16 @@ pub fn order(s: &Settings) -> Vec<ItemId> {
         }
     }
     out
+}
+
+fn widget_subtitle(k: Kind) -> &'static str {
+    match k {
+        Kind::Music => "Sampul, kontrol, dan lirik yang berjalan",
+        Kind::Clock => "Jam analog",
+        Kind::Calendar => "Bulan ini",
+        Kind::Weather => "Suhu dan perkiraan",
+        Kind::Reminders => "To-do berikutnya",
+    }
 }
 
 pub fn rows(section: Section, s: &Settings) -> Vec<Row> {
@@ -248,6 +283,17 @@ pub fn rows(section: Section, s: &Settings) -> Vec<Row> {
             Row::Switch(Switch::Lyrics, "Cari lirik online", "Lirik tersinkron di bar dan pemutar"),
             Row::Note("Judul dan artis lagu dikirim ke lrclib.net untuk mencari liriknya."),
         ],
+        Section::Widgets => {
+            let mut v = vec![Row::Heading("Widget desktop")];
+            v.extend(crate::widgets::ALL.map(|k| Row::Switch(Switch::Widget(k), k.name(), widget_subtitle(k))));
+            v.extend([
+                Row::Heading("Musik & Lirik"),
+                Row::Choice(Choice::LyricLines),
+                Row::Swatches("Warna sorotan lirik", "Baris yang sedang dinyanyikan"),
+                Row::Note("Seret widget untuk memindahkannya."),
+            ]);
+            v
+        }
         Section::Todo => vec![
             Row::Choice(Choice::Reminders),
             Row::Choice(Choice::DueTime),
@@ -270,7 +316,7 @@ pub fn rows(section: Section, s: &Settings) -> Vec<Row> {
 
 fn height(r: &Row) -> f32 {
     match r {
-        Row::Switch(..) | Row::Choice(_) | Row::City => ROW,
+        Row::Switch(..) | Row::Choice(_) | Row::City | Row::Swatches(..) => ROW,
         Row::Heading(_) => HEADING,
         Row::Item(..) => ITEM_ROW,
         Row::Shortcut(None, _) => ROW,
@@ -318,6 +364,18 @@ pub fn move_rects(row: Rect) -> (Rect, Rect) {
     ((r - 56.0, cy - 12.0, r - 30.0, cy + 12.0), (r - 26.0, cy - 12.0, r, cy + 12.0))
 }
 
+/// The colour swatches of a swatch row, left to right, ending at the row's right padding.
+pub fn swatch_rects(row: Rect, n: usize) -> Vec<Rect> {
+    let cy = (row.1 + row.3) / 2.0;
+    let left = row.2 - 14.0 - n as f32 * SWATCH - n.saturating_sub(1) as f32 * SWATCH_GAP;
+    (0..n)
+        .map(|i| {
+            let x = left + i as f32 * (SWATCH + SWATCH_GAP);
+            (x, cy - SWATCH / 2.0, x + SWATCH, cy + SWATCH / 2.0)
+        })
+        .collect()
+}
+
 pub fn field_rect(row: Rect) -> Rect {
     let cy = (row.1 + row.3) / 2.0;
     (row.2 - 14.0 - 240.0, cy - 14.0, row.2 - 14.0, cy + 14.0)
@@ -352,6 +410,7 @@ pub fn hit(section: Section, s: &Settings, p: (f32, f32)) -> Option<Hit> {
                 }
             }
             Row::City => inside(field_rect(r), p).then_some(Hit::City),
+            Row::Swatches(..) => swatch_rects(r, PALETTE.len()).into_iter().position(|o| inside(o, p)).map(Hit::Swatch),
             Row::Heading(_) | Row::Note(_) | Row::Shortcut(..) => None,
         };
     }
@@ -379,6 +438,13 @@ pub fn apply(s: &mut Settings, h: Hit) -> bool {
                 _ => false,
             }
         }
+        Hit::Swatch(i) => match PALETTE.get(i) {
+            Some(&(c, ..)) if c != s.widget_lyric_color => {
+                s.widget_lyric_color = c;
+                true
+            }
+            _ => false,
+        },
         Hit::Close | Hit::Section(_) | Hit::City | Hit::Caption => false,
     }
 }
@@ -542,6 +608,55 @@ mod tests {
         let r = rect_of(Section::General, &s, |r| matches!(r, Row::Switch(Switch::FocusDnd, ..)));
         assert_eq!(hit(Section::General, &s, center(r)), Some(Hit::Switch(Switch::FocusDnd)));
         assert!(apply(&mut s, Hit::Switch(Switch::FocusDnd)) && !s.focus_dnd);
+    }
+
+    #[test]
+    fn widget_page_toggles_each_widget() {
+        let mut s = Settings::default();
+        for k in crate::widgets::ALL {
+            let r = rect_of(Section::Widgets, &s, |r| matches!(r, Row::Switch(Switch::Widget(w), ..) if *w == k));
+            let h = hit(Section::Widgets, &s, center(r)).unwrap();
+            assert_eq!(h, Hit::Switch(Switch::Widget(k)));
+            let was = s.widget_on(k);
+            assert!(apply(&mut s, h));
+            assert_eq!(s.widget_on(k), !was, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn lyric_lines_choice_sets_3_4_5() {
+        let mut s = Settings::default();
+        assert_eq!(Choice::LyricLines.selected(&s), Some(2), "the default is 5");
+        let opts = choice_rects(rect_of(Section::Widgets, &s, |r| *r == Row::Choice(Choice::LyricLines)), 3);
+        for (i, n) in [(0, 3), (1, 4), (2, 5)] {
+            let h = hit(Section::Widgets, &s, center(opts[i])).unwrap();
+            assert_eq!(h, Hit::Choice(Choice::LyricLines, i));
+            apply(&mut s, h);
+            assert_eq!(s.lyric_lines(), n);
+        }
+    }
+
+    #[test]
+    fn swatch_click_sets_colour_and_repeat_is_no_change() {
+        let mut s = Settings::default();
+        let r = rect_of(Section::Widgets, &s, |r| matches!(r, Row::Swatches(..)));
+        let sw = swatch_rects(r, PALETTE.len());
+        let h = hit(Section::Widgets, &s, center(sw[6])).unwrap();
+        assert_eq!(h, Hit::Swatch(6));
+        assert!(apply(&mut s, h));
+        assert_eq!(s.widget_lyric_color, PALETTE[6].0);
+        assert!(!apply(&mut s, h), "already that colour");
+        assert!(!apply(&mut s, Hit::Swatch(99)), "no such swatch");
+        assert_eq!(hit(Section::Widgets, &s, (sw[0].0 - 4.0, center(sw[0]).1)), None, "left of the swatches");
+    }
+
+    #[test]
+    fn swatch_rects_share_the_right_edge() {
+        let row = (0.0, 0.0, 500.0, 46.0);
+        let sw = swatch_rects(row, 8);
+        assert_eq!(sw[7].2, choice_rects(row, 3)[2].2);
+        assert!(sw[7].2 - sw[0].0 <= CHOICE_WIDTH);
+        assert!(sw.windows(2).all(|p| p[1].0 - p[0].2 == SWATCH_GAP));
     }
 
     #[test]

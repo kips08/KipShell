@@ -63,6 +63,27 @@ pub struct Settings {
     /// Do Not Disturb during Fokus work phases (the owner's own setting comes back after).
     #[serde(rename = "focus.dnd")]
     pub focus_dnd: bool,
+    /// Musik & Lirik widget on the desktop.
+    #[serde(rename = "widget.music")]
+    pub widget_music: bool,
+    /// Analog clock widget on the desktop.
+    #[serde(rename = "widget.clock")]
+    pub widget_clock: bool,
+    /// Month calendar widget on the desktop.
+    #[serde(rename = "widget.calendar")]
+    pub widget_calendar: bool,
+    /// Weather widget on the desktop (runs the weather lookup even with `bar.weather` off).
+    #[serde(rename = "widget.weather")]
+    pub widget_weather: bool,
+    /// Next to-dos widget on the desktop.
+    #[serde(rename = "widget.reminders")]
+    pub widget_reminders: bool,
+    /// Lyric lines in the Musik & Lirik widget (read through `lyric_lines`).
+    #[serde(rename = "widget.lyricLines")]
+    pub widget_lyric_lines: u32,
+    /// Highlight colour of the line being sung.
+    #[serde(rename = "widget.lyricColor")]
+    pub widget_lyric_color: crate::widgets::LyricColor,
 }
 
 /// `dock.hide`: hidden until the cursor touches the edge, or shown until a window covers it.
@@ -82,7 +103,8 @@ pub const DOCK_MAGNIFY: (f32, f32) = (1.0, 2.5);
 impl Default for Settings {
     fn default() -> Settings {
         Settings { hide_when_maximized: false, weather: true, usage: true, battery_percent: true, city: None, lyrics: true, items: None, items_version: 0, glass: true, glass_version: 0, dock_edge: crate::dock::Edge::Bottom, dock_hide: DockHide::Windows, dock_icon: 32.0, dock_magnify: 1.7,
-            todo_reminders: crate::todo::DEFAULT_OFFSETS.to_vec(), todo_due_time: crate::todo::DEFAULT_DUE_MIN, todo_show_done: false, todo_sound: true, focus_dnd: true }
+            todo_reminders: crate::todo::DEFAULT_OFFSETS.to_vec(), todo_due_time: crate::todo::DEFAULT_DUE_MIN, todo_show_done: false, todo_sound: true, focus_dnd: true,
+            widget_music: true, widget_clock: true, widget_calendar: false, widget_weather: false, widget_reminders: false, widget_lyric_lines: 5, widget_lyric_color: crate::widgets::LyricColor::Pink }
     }
 }
 
@@ -126,6 +148,33 @@ impl Settings {
     /// The default deadline time, or 09.00 for a value past midnight.
     pub fn todo_due_min(&self) -> u32 {
         if self.todo_due_time < 1440 { self.todo_due_time } else { crate::todo::DEFAULT_DUE_MIN }
+    }
+
+    pub fn widget_on(&self, k: crate::widgets::Kind) -> bool {
+        use crate::widgets::Kind;
+        match k {
+            Kind::Music => self.widget_music,
+            Kind::Clock => self.widget_clock,
+            Kind::Calendar => self.widget_calendar,
+            Kind::Weather => self.widget_weather,
+            Kind::Reminders => self.widget_reminders,
+        }
+    }
+
+    pub fn set_widget(&mut self, k: crate::widgets::Kind, on: bool) {
+        use crate::widgets::Kind;
+        *match k {
+            Kind::Music => &mut self.widget_music,
+            Kind::Clock => &mut self.widget_clock,
+            Kind::Calendar => &mut self.widget_calendar,
+            Kind::Weather => &mut self.widget_weather,
+            Kind::Reminders => &mut self.widget_reminders,
+        } = on;
+    }
+
+    /// The lyric line count, 3 to 5 (hand-edited files can hold anything).
+    pub fn lyric_lines(&self) -> usize {
+        self.widget_lyric_lines.clamp(3, 5) as usize
     }
 
     /// Adds items newer than the saved `bar.items` once; true when something changed (save it).
@@ -319,7 +368,8 @@ mod tests {
     fn save_round_trips_every_key() {
         let p = tmp("roundtrip", None);
         let s = Settings { hide_when_maximized: true, weather: false, usage: false, battery_percent: false, city: Some("Bandung".into()), lyrics: false, items: Some(vec!["clock".into()]), items_version: 2, glass: true, glass_version: 1, dock_edge: crate::dock::Edge::Left, dock_hide: DockHide::Always, dock_icon: 40.0, dock_magnify: 1.0,
-            todo_reminders: vec![60], todo_due_time: 480, todo_show_done: true, todo_sound: false, focus_dnd: false };
+            todo_reminders: vec![60], todo_due_time: 480, todo_show_done: true, todo_sound: false, focus_dnd: false,
+            widget_music: false, widget_clock: false, widget_calendar: true, widget_weather: true, widget_reminders: true, widget_lyric_lines: 3, widget_lyric_color: crate::widgets::LyricColor::Teal };
         s.save(&p).unwrap();
         let back = Settings::load(&p);
         assert!(back.hide_when_maximized && !back.weather && !back.usage && !back.battery_percent && !back.lyrics && back.glass);
@@ -328,6 +378,32 @@ mod tests {
         assert_eq!((back.dock_edge, back.dock_icon, back.dock_magnify), (crate::dock::Edge::Left, 40.0, 1.0));
         assert_eq!((back.todo_offsets(), back.todo_due_min(), back.todo_show_done, back.todo_sound), (vec![60], 480, true, false));
         assert!(!back.focus_dnd);
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn widget_defaults() {
+        use crate::widgets::{Kind, LyricColor, ALL};
+        let s = Settings::load(&tmp("widget-default", None));
+        let on: Vec<bool> = ALL.iter().map(|&k| s.widget_on(k)).collect();
+        assert_eq!(on, [true, true, false, false, false]);
+        assert_eq!((s.lyric_lines(), s.widget_lyric_color), (5, LyricColor::Pink));
+        let mut s = s;
+        s.set_widget(Kind::Weather, true);
+        s.set_widget(Kind::Music, false);
+        assert!(s.widget_weather && !s.widget_music);
+    }
+
+    #[test]
+    fn odd_widget_values_fall_back() {
+        use crate::widgets::LyricColor;
+        let s = Settings::load(&tmp("widget-many", Some(r#"{"widget.lyricLines": 9}"#)));
+        assert_eq!(s.lyric_lines(), 5);
+        let s = Settings::load(&tmp("widget-few", Some(r#"{"widget.lyricLines": 1}"#)));
+        assert_eq!(s.lyric_lines(), 3);
+        let p = tmp("widget-color", Some(r#"{"widget.lyricColor": "magenta", "widget.lyricLines": 4, "widget.calendar": true}"#));
+        let s = Settings::load(&p);
+        assert_eq!((s.widget_lyric_color, s.lyric_lines(), s.widget_calendar), (LyricColor::Pink, 4, true), "an unknown colour resets only itself");
     }
 
     #[test]

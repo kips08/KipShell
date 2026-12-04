@@ -26,6 +26,7 @@ pub mod store;
 pub mod notes_window;
 pub mod search_window;
 pub mod focus;
+pub mod widgets;
 
 #[cfg(test)]
 mod sqlite_check {

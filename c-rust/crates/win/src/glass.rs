@@ -106,6 +106,11 @@ pub fn text_alpha(alpha: f32) -> f32 {
     island_core::glass::text_alpha(alpha, TEXT_LUM.with(Cell::get))
 }
 
+/// Text drawn next is not on glass (the desktop widgets): no lift from the last panel's backdrop.
+pub fn no_glass() {
+    TEXT_LUM.with(|c| c.set(0.0));
+}
+
 /// Strength of the white cards on the panel drawn last: softer on bright captured glass.
 pub fn white() -> f32 {
     island_core::glass::glass_white(TEXT_LUM.with(Cell::get))

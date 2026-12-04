@@ -4,7 +4,7 @@
 
 use super::ui::{Hovers, Ui, WHITE};
 use super::{Action, Page, PageId, RADIUS};
-use crate::canvas::{Face, Font};
+use crate::canvas::{Canvas, Face, Font};
 use crate::cover;
 use crate::system::{Command, LyricsState, Media, Snapshot};
 use island_core::bar::Rgb;
@@ -115,25 +115,11 @@ impl MediaPage {
         if !self.lyrics_enabled {
             return "Lirik dimatikan (lyrics.enabled)";
         }
-        match &v.lyrics {
-            (k, state) if *k == m.key => match state {
-                LyricsState::Off | LyricsState::Searching => "Mencari lirik…",
-                LyricsState::Skipped => "Lirik hanya dicari untuk lagu (dengan artis, 45 detik–20 menit)",
-                LyricsState::Offline => "Tidak bisa terhubung ke lrclib.net",
-                LyricsState::Instrumental => "Instrumental",
-                LyricsState::NotFound | LyricsState::Found(_) => "Lirik tidak ditemukan",
-            },
-            _ => "Mencari lirik…",
-        }
+        message(v, m)
     }
 
     fn cover_of(&mut self, ui: &mut Ui, m: &Media) -> Option<(ID2D1Bitmap, Rgb)> {
-        let bytes = m.cover.as_ref()?;
-        if !matches!(&self.cover, Some((b, _)) if Arc::ptr_eq(b, bytes)) {
-            let decoded = cover::decode(bytes).and_then(|c| ui.canvas.bitmap(c.width, c.height, &c.bgra).map(|b| (b, c.tint)));
-            self.cover = Some((bytes.clone(), decoded));
-        }
-        self.cover.as_ref()?.1.clone()
+        cover_of(&mut self.cover, ui.canvas, m)
     }
 
     fn set_view(&mut self, view: View, now: Instant) {
@@ -307,8 +293,32 @@ impl MediaPage {
     }
 }
 
+/// What the lyrics area says for the playing song when no lines show.
+pub(crate) fn message(v: &Snapshot, m: &Media) -> &'static str {
+    match &v.lyrics {
+        (k, state) if *k == m.key => match state {
+            LyricsState::Off | LyricsState::Searching => "Mencari lirik…",
+            LyricsState::Skipped => "Lirik hanya dicari untuk lagu (dengan artis, 45 detik–20 menit)",
+            LyricsState::Offline => "Tidak bisa terhubung ke lrclib.net",
+            LyricsState::Instrumental => "Instrumental",
+            LyricsState::NotFound | LyricsState::Found(_) => "Lirik tidak ditemukan",
+        },
+        _ => "Mencari lirik…",
+    }
+}
+
+/// The cover for the snapshot's bytes, decoded once per cover into `cache` (bitmap of `canvas`, tint).
+pub(crate) fn cover_of(cache: &mut Option<(Arc<Vec<u8>>, Option<(ID2D1Bitmap, Rgb)>)>, canvas: &Canvas, m: &Media) -> Option<(ID2D1Bitmap, Rgb)> {
+    let bytes = m.cover.as_ref()?;
+    if !matches!(cache, Some((b, _)) if Arc::ptr_eq(b, bytes)) {
+        let decoded = cover::decode(bytes).and_then(|c| canvas.bitmap(c.width, c.height, &c.bgra).map(|b| (b, c.tint)));
+        *cache = Some((bytes.clone(), decoded));
+    }
+    cache.as_ref()?.1.clone()
+}
+
 /// The lyrics for the playing song, when found.
-fn found(snap: &Snapshot) -> Option<Arc<Found>> {
+pub(crate) fn found(snap: &Snapshot) -> Option<Arc<Found>> {
     let m = snap.media.as_ref()?;
     match &snap.lyrics {
         (k, LyricsState::Found(f)) if *k == m.key && !f.instrumental && !f.lines.is_empty() => Some(f.clone()),

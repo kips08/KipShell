@@ -36,6 +36,13 @@ pub fn today() -> (i32, u32, u32) {
     (t.wYear as i32, t.wMonth as u32, t.wDay as u32)
 }
 
+/// The local time: (hour 0..23, minute, second, millisecond).
+pub fn time() -> (u32, u32, u32, u32) {
+    // SAFETY: returns a plain struct by value.
+    let t: SYSTEMTIME = unsafe { GetLocalTime() };
+    (t.wHour as u32, t.wMinute as u32, t.wSecond as u32, t.wMilliseconds as u32)
+}
+
 /// The clock text and the milliseconds until the next whole second.
 pub fn now() -> (String, u32) {
     // SAFETY: fills a local SYSTEMTIME, then formats it into local buffers (a null locale name = user default).

@@ -873,7 +873,8 @@ pub(crate) fn apply_settings(s: &Settings) {
     crate::glass::set_enabled(s.glass);
     popover::set_lyrics_enabled(s.lyrics);
     crate::store::set_prefs(s);
-    let config = (s.weather, s.city.clone(), s.lyrics);
+    // The weather worker also runs when only the widget wants it.
+    let config = (s.weather || s.widget_weather, s.city.clone(), s.lyrics);
     let restart = with_bar(|bar| {
         bar.hide_when_maximized = s.hide_when_maximized;
         bar.order = bar_items(s.items.as_deref(), s.weather, s.usage);
@@ -883,12 +884,13 @@ pub(crate) fn apply_settings(s: &Settings) {
     if restart == Some(true) && !cfg!(test) {
         // The new workers start from the old values, so open pages keep showing them.
         let seed = with_bar(|bar| bar.system.as_ref().map(System::latest)).flatten().unwrap_or_default();
-        let fresh = System::start(hwnd, MSG_SYSTEM, system::Config { weather: s.weather, city: s.city.clone(), lyrics: s.lyrics }, seed);
+        let fresh = System::start(hwnd, MSG_SYSTEM, system::Config { weather: config.0, city: s.city.clone(), lyrics: s.lyrics }, seed);
         if let Some(Some(old)) = with_bar(|bar| bar.system.replace(fresh)) {
             old.stop();
         }
     }
     dock_window::apply_settings(s);
+    crate::widgets::apply_settings(s);
     check(hwnd);
     redraw(hwnd);
 }
@@ -957,7 +959,8 @@ fn trim_when_idle() {
         || crate::settings_window::is_open()
         || crate::tray_overflow::is_open()
         || crate::window_preview::is_open()
-        || dock_window::is_busy();
+        || dock_window::is_busy()
+        || crate::widgets::is_busy();
     // A bar fade (hover, lyric line) only postpones the trim: lyric lines change too often to restart the wait.
     if with_bar(|bar| !bar.animating && bar.idle.poll(busy, Instant::now())) == Some(true) {
         // SAFETY: trims our own process's working set; the pseudo-handle needs no closing.
@@ -1108,6 +1111,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         MSG_FOREGROUND => {
             scene::forget_color();
+            crate::widgets::foreground();
             if refresh_label() {
                 redraw(hwnd);
             }
@@ -1203,6 +1207,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 if let Some(board) = &snap.board {
                     notes_window::snapshot(board);
                 }
+                crate::widgets::update(&snap);
                 popover::update(snap);
                 // The open popover's item is gone (media stopped, Wi-Fi radio removed): close it.
                 let gone = with_bar(|bar| bar.panel_origin.as_ref().is_some_and(|o| *o != Hit::Banner && !bar.items.iter().any(|(_, _, h)| h == o)));
@@ -1388,6 +1393,8 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         WM_POWERBROADCAST if wparam.0 == PBT_APMRESUMEAUTOMATIC as usize => {
             send_command(system::Command::Resumed);
+            // A timer due during sleep may fire late: the calendar's "today" catches up now.
+            crate::widgets::rescale();
             LRESULT(1)
         }
         WM_COPYDATA => {
@@ -1502,7 +1509,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     #[cfg(test)]
     let system = TEST_SYSTEM.with(|s| s.borrow_mut().take());
     #[cfg(not(test))]
-    let system = Some(System::start(hwnd, MSG_SYSTEM, system::Config { weather: settings.weather, city: settings.city.clone(), lyrics: settings.lyrics }, Snapshot::default()));
+    let system = Some(System::start(hwnd, MSG_SYSTEM, system::Config { weather: settings.weather || settings.widget_weather, city: settings.city.clone(), lyrics: settings.lyrics }, Snapshot::default()));
     BAR.with(|b| {
         *b.borrow_mut() = Some(Bar {
             canvas,
@@ -1520,7 +1527,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
             animating: false,
             hide_when_maximized: settings.hide_when_maximized,
             glass_on: false,
-            config: (settings.weather, settings.city.clone(), settings.lyrics),
+            config: (settings.weather || settings.widget_weather, settings.city.clone(), settings.lyrics),
             tray: Vec::new(),
             tray_keys: Vec::new(),
             tray_exes: HashMap::new(),
@@ -1577,6 +1584,10 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     tick_clock(hwnd);
     check(hwnd);
     let dock = dock_window::create(&state_dir, &settings).ok();
+    // Unit tests put no widgets on the user's desktop.
+    if !cfg!(test) {
+        crate::widgets::start(&state_dir, &settings, &Snapshot::default());
+    }
     // Unit tests must not take over the user's tray (apps would re-add every icon).
     let tray = if cfg!(test) {
         None
@@ -1618,6 +1629,7 @@ pub fn run(taskbar_file: Option<PathBuf>, on_end_session: impl FnMut() + 'static
     if let Some(dock) = dock {
         dock_window::destroy(dock);
     }
+    crate::widgets::destroy_all();
     crate::tray_overflow::destroy();
     crate::window_preview::destroy();
     crate::settings_window::destroy();

@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Shell windows that are never "the app": desktop, taskbars.
 const SHELL_CLASSES: [&str; 4] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
 
-fn class_name(hwnd: HWND) -> String {
+pub(crate) fn class_name(hwnd: HWND) -> String {
     let mut buf = [0u16; 64];
     // SAFETY: reads the class name into a local buffer.
     let n = unsafe { GetClassNameW(hwnd, &mut buf) };

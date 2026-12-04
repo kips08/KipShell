@@ -247,6 +247,11 @@ pub fn subtasks<'a>(b: &'a Board, parent: &str) -> Vec<&'a Task> {
 }
 
 /// The bar popup: undone overdue, today, then undated (newest first), at most `POPUP_ROWS`.
+/// How many to-dos `popup_rows` would list without its limit (overdue, today, undated).
+pub fn popup_count(b: &Board, now: i64, offset: i64) -> usize {
+    badge(b, now, offset) + tasks_in(b, &View::All, now, offset, "").iter().filter(|t| t.due.is_none() && t.done_at.is_none()).count()
+}
+
 pub fn popup_rows<'a>(b: &'a Board, now: i64, offset: i64) -> Vec<(Bucket, &'a Task)> {
     let undone = |view| tasks_in(b, &view, now, offset, "").into_iter().filter(|t| t.done_at.is_none());
     let mut undated: Vec<&Task> = undone(View::All).filter(|t| t.due.is_none()).collect();
@@ -875,6 +880,7 @@ mod tests {
         let b = Board { tasks, ..Board::default() };
         let rows = popup_rows(&b, NOW, WIB);
         assert_eq!(rows.len(), POPUP_ROWS);
+        assert_eq!(popup_count(&b, NOW, WIB), 12, "the count is not cut at the limit");
         let kinds: Vec<Bucket> = rows.iter().map(|r| r.0).collect();
         assert_eq!(kinds[..3], [Bucket::Overdue; 3]);
         assert_eq!(kinds[3..7], [Bucket::Today; 4]);

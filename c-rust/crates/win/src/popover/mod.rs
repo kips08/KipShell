@@ -6,7 +6,7 @@
 mod battery;
 mod calendar;
 mod control;
-mod media;
+pub(crate) mod media;
 mod menu;
 mod notes;
 mod sound;

@@ -728,6 +728,13 @@ impl Canvas {
             if right {
                 let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
             }
+            if self.text_shadow {
+                for (down, a) in TEXT_SHADOW {
+                    if let Ok(shadow) = self.target.CreateSolidColorBrush(&color(Rgb(0, 0, 0), a * alpha), None) {
+                        self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0, y: rect.1 + down * self.scale }, &layout, &shadow, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                }
+            }
             if let Ok(brush) = self.target.CreateSolidColorBrush(&color(rgb, alpha), None) {
                 self.target.DrawTextLayout(D2D_POINT_2F { x: rect.0, y: rect.1 }, &layout, &brush, font.options());
             }

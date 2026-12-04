@@ -35,3 +35,4 @@ pub mod focus;
 pub mod log;
 pub mod sequoia;
 pub mod symbols;
+pub mod widgets;

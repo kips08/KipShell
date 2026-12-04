@@ -10,6 +10,7 @@ use island_core::control_layout::Rect;
 use island_core::motion::{moving, ease_out_cubic, linear, Tween, HOVER_ALPHA, PRESS_ALPHA};
 use island_core::settings::Settings;
 use island_core::settings_form::{self as form, Hit, Row, Section, Switch};
+use island_core::widgets::{LyricColor, PALETTE};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -324,6 +325,26 @@ fn draw_row(w: &mut Win, row: &Row, r: Rect, fade: f32, now: Instant) {
                     }
                 }
                 w.canvas.centered(text, Font::Body, px(s, *rect), WHITE, 0.95 * fade);
+            }
+        }
+        Row::Swatches(title, sub) => {
+            let sw = form::swatch_rects(r, PALETTE.len());
+            label(w, title, Some(sub), r, sw[0].0, fade);
+            for (i, (rect, (color, _, rgb))) in sw.iter().zip(PALETTE).enumerate() {
+                let c = ((rect.0 + rect.2) / 2.0 * s, (rect.1 + rect.3) / 2.0 * s);
+                w.canvas.circle(c, 10.0 * s, rgb, fade);
+                if color == LyricColor::White {
+                    // A faint rim keeps the white swatch apart from a bright glass blur behind the panel.
+                    w.canvas.circle_outline(c, 10.0 * s, Rgb(0, 0, 0), 0.3 * fade, 1.0 * s);
+                }
+                if color == w.settings.widget_lyric_color {
+                    w.canvas.circle_outline(c, 13.0 * s, WHITE, 0.9 * fade, 2.0 * s);
+                } else {
+                    let a = lit_alpha(w.hovers.lit(Hit::Swatch(i), now));
+                    if a > 0.001 {
+                        w.canvas.circle_outline(c, 13.0 * s, WHITE, a * 0.5 * fade, 2.0 * s);
+                    }
+                }
             }
         }
         Row::Heading(text) => {
