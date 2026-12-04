@@ -9,7 +9,7 @@ use std::hash::Hash;
 use std::time::Instant;
 
 pub const WHITE: Rgb = Rgb(255, 255, 255);
-pub const ACCENT: Rgb = Rgb(10, 133, 255);
+pub const ACCENT: Rgb = island_core::sequoia::BLUE;
 pub const GRAPH: Rgb = Rgb(89, 158, 255);
 pub const INK: Rgb = Rgb(40, 40, 46);
 pub const CARD_RADIUS: f32 = 14.0;
@@ -45,16 +45,18 @@ impl Ui<'_> {
         self.module(r, CARD_RADIUS, hover);
     }
 
-    /// A Control Center module: a rounded card with its own corner radius. On glass it is a
-    /// lens of its own: a touch lighter, with the panel's specular edge, softer.
+    /// A Control Center module: a rounded card with its own corner radius, a faint lift over the
+    /// panel and a hairline rim, like Sequoia's.
     pub fn module(&mut self, r: Rect, radius: f32, hover: f32) {
         let rr = self.at(r);
-        let glass = crate::glass::enabled();
-        let base = if glass { 0.10 * crate::glass::white() } else { 0.08 };
-        self.canvas.rounded(rr, radius * self.scale, WHITE, (base + 0.05 * hover) * self.alpha, None);
-        if glass {
-            self.canvas.glass_edge(rr, radius * self.scale, 0.55 * crate::glass::white() * self.alpha, 0.55 * crate::glass::edge() * self.alpha);
-        }
+        let rim = Some((WHITE, 0.5 * island_core::sequoia::RIM_INNER * self.alpha));
+        self.canvas.rounded(rr, radius * self.scale, WHITE, (0.08 + 0.05 * hover) * self.alpha, rim);
+    }
+
+    /// `sym` (SF Symbols, Segoe fallback) centred in `r` at the icon size, white.
+    pub fn symbol(&mut self, sym: island_core::symbols::Symbol, r: Rect, alpha: f32) {
+        let rr = self.at(r);
+        self.canvas.symbol(sym, rr, 15.0 * self.scale, WHITE, crate::glass::text_alpha(alpha) * self.alpha);
     }
 
     /// A progress ring from twelve o'clock, clockwise: a faint full track and `value` 0..1 of it lit.

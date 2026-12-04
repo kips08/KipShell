@@ -8,7 +8,7 @@ use crate::canvas::Font;
 use crate::system::{Command, ConnectState, ListError, Network, Secret, Snapshot};
 use island_core::control_layout::{contains, wifi_list, Rect, PAD, WIFI_WIDTH as WIDTH};
 use island_core::motion::{caret_on, ease_out_cubic, Tween, BLINK_MS, TEXT_CHANGE};
-use island_core::status::wifi_glyph;
+use island_core::status::wifi_symbol;
 use island_core::wifi::{password_ok, Security};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -230,7 +230,7 @@ impl Page for Wifi {
 
         if let (Some(r), Some(n)) = (l.current, &current) {
             ui.card(r, 0.0);
-            ui.label(&wifi_glyph(true, n.signal).to_string(), Font::Icon, (r.0 + 10.0, r.1, r.0 + 30.0, r.3), false, 0.95);
+            ui.symbol(wifi_symbol(true, n.signal), (r.0 + 10.0, r.1, r.0 + 30.0, r.3), 0.95);
             ui.label(&n.ssid, Font::Text, (r.0 + 38.0, r.1, r.2 - 54.0, r.3), false, 0.95);
             let cr = ui.at((r.2 - 28.0, r.1, r.2 - 8.0, r.3));
             ui.canvas.text_in(CHECK, Font::Icon, cr, true, ACCENT, ui.alpha);
@@ -255,7 +255,7 @@ impl Page for Wifi {
                 }
                 Entry::Net(n) => {
                     ui.hover_box(*r, self.hovers.lit(Spot::Row(i), now));
-                    ui.label(&wifi_glyph(true, n.signal).to_string(), Font::Icon, (r.0 + 10.0, r.1, r.0 + 30.0, r.3), false, 0.85);
+                    ui.symbol(wifi_symbol(true, n.signal), (r.0 + 10.0, r.1, r.0 + 30.0, r.3), 0.85);
                     let status = connect.as_ref().filter(|(s, _)| *s == n.ssid).and_then(|(_, st)| status_text(*st));
                     let right = if status.is_some() { 120.0 } else { 30.0 };
                     ui.label(&n.ssid, Font::Body, (r.0 + 38.0, r.1, r.2 - right, r.3), false, 0.9);

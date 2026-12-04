@@ -349,7 +349,8 @@ pub fn apply(hwnd: HWND, on: bool) {
 const DWMWA_USE_IMMERSIVE_DARK_MODE: i32 = 20;
 const DWMWA_WINDOW_CORNER_PREFERENCE: i32 = 33;
 const DWMWA_SYSTEMBACKDROP_TYPE: i32 = 38;
-const DWMWCP_DONOTROUND: u32 = 1;
+/// DWM's own 8 DIP corners: the only clip a system backdrop gets (it ignores the window region).
+const DWMWCP_ROUND: u32 = 2;
 /// Acrylic (DWMSBT_TRANSIENTWINDOW).
 const DWMSBT_TRANSIENTWINDOW: u32 = 3;
 
@@ -369,7 +370,7 @@ fn acrylic(hwnd: HWND) -> bool {
         let set = |attr: i32, v: u32| DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(attr), &v as *const u32 as *const c_void, 4);
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
         let _ = set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
-        let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
+        let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
         set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW).is_ok()
     }
 }

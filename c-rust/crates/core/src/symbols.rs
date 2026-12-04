@@ -223,6 +223,12 @@ pub fn pick(sym: Symbol, has_sf: impl Fn(u32) -> bool) -> Glyph {
     }
 }
 
+/// The symbol whose Segoe fallback is `c` (weather shares one glyph, so it never matches): lets
+/// code that still names Segoe glyphs get SF Symbols.
+pub fn from_segoe(c: char) -> Option<Symbol> {
+    Symbol::ALL.iter().copied().find(|s| !s.is_weather() && s.segoe() == c)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,6 +249,15 @@ mod tests {
     #[test]
     fn present_sf_glyph_is_used() {
         assert_eq!(pick(Symbol::Bell, |_| true), Glyph::Sf(char::from_u32(0x100000 + 0x2D9).unwrap()));
+    }
+
+    #[test]
+    fn segoe_glyphs_map_back_to_their_symbol() {
+        for &s in Symbol::ALL.iter().filter(|s| !s.is_weather()) {
+            assert_eq!(from_segoe(s.segoe()), Some(s), "{s:?}: Segoe glyphs must be unique");
+        }
+        assert_eq!(from_segoe('\u{E753}'), None, "weather shares one glyph");
+        assert_eq!(from_segoe('A'), None);
     }
 
     #[test]

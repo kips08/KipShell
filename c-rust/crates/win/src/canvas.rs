@@ -2,7 +2,7 @@
 //! window with UpdateLayeredWindow, the way the mod's bar does (no DirectComposition).
 
 use island_core::bar::Rgb;
-use island_core::symbols::{pick, Glyph, Symbol};
+use island_core::symbols::{from_segoe, pick, Glyph, Symbol};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::core::{w, Result, HSTRING};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
@@ -121,6 +121,21 @@ fn symbol_glyph(sym: Symbol, tenths: u16) -> (String, Font) {
         Glyph::Segoe(c) => (c.to_string(), Font::Sized(Face::Icons, false, tenths)),
         Glyph::Drawn(_) => (Symbol::Wifi(3).sf().and_then(char::from_u32).unwrap_or(' ').to_string(), Font::Sized(Face::Symbols, false, tenths)),
     }
+}
+
+/// A lone Segoe Fluent Icons glyph in an icon font, as its SF Symbols glyph at the same size when
+/// SF Pro has it: every page that still names Segoe glyphs draws SF Symbols. Else None (unchanged).
+fn sf_swap(s: &str, font: Font) -> Option<(String, Font)> {
+    let tenths = match font {
+        Font::Icon => 150,
+        Font::Sized(Face::Icons, _, t) => t,
+        _ => return None,
+    };
+    let mut chars = s.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+    let (sf, font) = symbol_glyph(from_segoe(c)?, tenths);
+    // A weak Wi-Fi level through text is SF's full wifi (a toggle shows the radio, not its signal).
+    matches!(font, Font::Sized(Face::Symbols, ..)).then_some((sf, font))
 }
 
 /// A soft drop shadow under text on a see-through bar: two faint passes, 1 and 2 px down.
@@ -334,6 +349,9 @@ impl Canvas {
 
     /// Width `text` would use with the same `max_width`: the ellipsis-cut width when it doesn't fit.
     pub fn measure_cut(&mut self, s: &str, font: Font, max_width: f32) -> f32 {
+        if let Some((s, font)) = sf_swap(s, font) {
+            return self.measure_cut(&s, font, max_width);
+        }
         let Some(format) = self.layout_format(font) else { return 0.0 };
         let text: Vec<u16> = s.encode_utf16().collect();
         let mut metrics = DWRITE_TEXT_METRICS::default();
@@ -355,6 +373,9 @@ impl Canvas {
     /// `text` moved down by `dy` pixels (negative: up), for the rise-and-fade transitions.
     #[allow(clippy::too_many_arguments)]
     pub fn text_at(&mut self, s: &str, font: Font, x: f32, dy: f32, max_width: f32, rgb: Rgb, alpha: f32) -> f32 {
+        if let Some((s, font)) = sf_swap(s, font) {
+            return self.text_at(&s, font, x, dy, max_width, rgb, alpha);
+        }
         let Some(format) = self.layout_format(font) else { return 0.0 };
         let text: Vec<u16> = s.encode_utf16().collect();
         let mut metrics = DWRITE_TEXT_METRICS::default();
@@ -647,6 +668,9 @@ impl Canvas {
 
     /// `s` centred in `rect` (the fallback icon's letter).
     pub fn centered(&mut self, s: &str, font: Font, rect: (f32, f32, f32, f32), rgb: Rgb, alpha: f32) {
+        if let Some((s, font)) = sf_swap(s, font) {
+            return self.centered(&s, font, rect, rgb, alpha);
+        }
         let Some(format) = self.layout_format(font) else { return };
         let text: Vec<u16> = s.encode_utf16().collect();
         // SAFETY: lays out an owned buffer and draws it inside an open BeginDraw.
@@ -737,6 +761,9 @@ impl Canvas {
 
     /// `s` in `rect`, vertically centred, left- or right-aligned, cut with an ellipsis.
     pub fn text_in(&mut self, s: &str, font: Font, rect: (f32, f32, f32, f32), right: bool, rgb: Rgb, alpha: f32) {
+        if let Some((s, font)) = sf_swap(s, font) {
+            return self.text_in(&s, font, rect, right, rgb, alpha);
+        }
         let Some(format) = self.layout_format(font) else { return };
         let text: Vec<u16> = s.encode_utf16().collect();
         // SAFETY: lays out an owned buffer and draws it inside an open BeginDraw.
@@ -819,13 +846,16 @@ impl Canvas {
         // (a system backdrop on a layered window draws black), so it shows from half opacity on.
         match self.live {
             Some((r, radius)) if opacity >= 0.5 => {
-                // 1 px inside the panel's edge, so no unblurred acrylic edge peeks past its rim.
-                let rect = (x + r.0.ceil() as i32 + 1, y + r.1.ceil() as i32 + 1, x + r.2.floor() as i32 - 1, y + r.3.floor() as i32 - 1);
+                // DWM ignores the window region for a system backdrop and clips it only to its own
+                // 8 DIP corners: inset far enough that those corners sit inside the panel's arc
+                // (√2·(R − d − r) + r ≤ R), and at least 1 px so no acrylic edge peeks past the rim.
+                let d = ((radius - 8.0 * self.scale).max(0.0) * (1.0 - std::f32::consts::FRAC_1_SQRT_2)).ceil().max(1.0) as i32;
+                let rect = (x + r.0.ceil() as i32 + d, y + r.1.ceil() as i32 + d, x + r.2.floor() as i32 - d, y + r.3.floor() as i32 - d);
                 if self.live_window.is_none() {
                     self.live_window = crate::glass::Backdrop::new();
                 }
                 if let Some(b) = &mut self.live_window {
-                    b.place(rect, (radius - 1.0).max(0.0).round() as i32, hwnd);
+                    b.place(rect, (radius - d as f32).max(0.0).round() as i32, hwnd);
                 }
             }
             _ => self.hide_backdrop(),
