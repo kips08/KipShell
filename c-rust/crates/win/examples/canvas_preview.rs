@@ -74,9 +74,9 @@ fn draw(hwnd: HWND) {
             use island_win::bar_window::{draw_badge, BADGE_RED};
             let mut right = w as f32 - 12.0 * s;
             for (sym, n) in [(Symbol::Bell, 0), (Symbol::BellOff, 12), (Symbol::Bell, 3)] {
-                let gw = c.symbol_width(sym, 15.0 * s);
+                let gw = c.symbol_width(sym, 15.0);
                 let x = right - 6.0 * s - gw;
-                c.symbol(sym, (x, 0.0, x + gw, h as f32), 15.0 * s, fg, 0.95);
+                c.symbol(sym, (x, 0.0, x + gw, h as f32), 15.0, fg, 0.95);
                 draw_badge(c, n, right, h as f32, s, BADGE_RED);
                 right -= gw + 16.0 * s + 16.0 * s;
             }

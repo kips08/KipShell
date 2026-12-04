@@ -125,7 +125,8 @@ thread_local! {
 
 /// What panels are drawn on now.
 pub fn material() -> GlassMaterial {
-    island_core::glass::material(enabled(), TRANSPARENCY.with(Cell::get), composition().is_some())
+    let live = composition().is_some() && !LIVE_FAILED.load(std::sync::atomic::Ordering::Relaxed);
+    island_core::glass::material(enabled(), TRANSPARENCY.with(Cell::get), live)
 }
 
 /// Windows' Settings > Personalisation > Colours > "Transparency effects" (on when unreadable).
@@ -370,6 +371,9 @@ fn acrylic(hwnd: HWND) -> bool {
     }
 }
 
+/// Set once a backdrop window could not get the system backdrop.
+static LIVE_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// A live-blurred, rounded patch of screen right under a panel window. Click-through, never
 /// activated; destroyed with its owner (the panel's Canvas).
 pub struct Backdrop {
@@ -378,7 +382,17 @@ pub struct Backdrop {
 }
 
 impl Backdrop {
+    /// None when the system backdrop is unavailable (before Windows 11 22H2); from then on the
+    /// material is the captured blur, so no window is made and dropped every frame.
     pub fn new() -> Option<Backdrop> {
+        let b = Backdrop::create();
+        if b.is_none() {
+            LIVE_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        b
+    }
+
+    fn create() -> Option<Backdrop> {
         // SAFETY: class registration and window creation on this thread with static strings.
         let hwnd = unsafe {
             let instance = GetModuleHandleW(PCWSTR::null()).ok()?;

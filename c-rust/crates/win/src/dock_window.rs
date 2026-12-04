@@ -273,7 +273,7 @@ fn render(hwnd: HWND, d: &mut Dock) {
             // A monochrome app-grid tile, like the macOS Apps/Launchpad icon.
             let tile = px((rect.0 + size * 0.06, rect.1 + size * 0.06, rect.2 - size * 0.06, rect.3 - size * 0.06));
             d.canvas.rounded(tile, size * 0.88 * 0.225 * s, START_TILE, 1.0, Some((Rgb(255, 255, 255), 0.18)));
-            d.canvas.symbol(Symbol::Apps, tile, size * 0.48 * s, Rgb(255, 255, 255), 0.92);
+            d.canvas.symbol(Symbol::Apps, tile, size * 0.48, Rgb(255, 255, 255), 0.92);
             continue;
         }
         let exe = exe_of(item, &d.windows);

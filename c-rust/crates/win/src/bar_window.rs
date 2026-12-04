@@ -466,7 +466,7 @@ fn glyph_item(bar: &mut Bar, hit: Hit, parts: &[Part], right: f32, fg: Rgb) -> f
         .iter()
         .map(|p| match p {
             Part::Text(t) => bar.canvas.measure(t, Font::Text),
-            Part::Sym(sym) => bar.canvas.symbol_width(*sym, SYMBOL * s),
+            Part::Sym(sym) => bar.canvas.symbol_width(*sym, SYMBOL),
             Part::Battery(..) => BATTERY_WIDTH * s,
         })
         .collect();
@@ -477,7 +477,7 @@ fn glyph_item(bar: &mut Bar, hit: Hit, parts: &[Part], right: f32, fg: Rgb) -> f
     for (p, wd) in parts.iter().zip(&widths) {
         match p {
             Part::Text(t) => _ = bar.canvas.text(t, Font::Text, x, wd + 1.0, fg, 0.95),
-            Part::Sym(sym) => bar.canvas.symbol(*sym, (x, 0.0, x + wd, h), SYMBOL * s, fg, 0.95),
+            Part::Sym(sym) => bar.canvas.symbol(*sym, (x, 0.0, x + wd, h), SYMBOL, fg, 0.95),
             Part::Battery(percent, charging) => bar.canvas.battery((x, 0.0, x + wd, h), *percent, *charging, fg, 0.95),
         }
         x += wd + STATUS_GAP * s;
@@ -562,13 +562,13 @@ fn weather_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
     let sym = island_core::weather::symbol(wx.code, wx.is_day);
     let sf = matches!(island_core::symbols::pick(sym, crate::fonts::has_sf), island_core::symbols::Glyph::Sf(_));
     let icon = island_core::weather::emoji(wx.code, wx.is_day);
-    let iw = if sf { bar.canvas.symbol_width(sym, SYMBOL * s) } else { bar.canvas.measure(icon, Font::Emoji) };
+    let iw = if sf { bar.canvas.symbol_width(sym, SYMBOL) } else { bar.canvas.measure(icon, Font::Emoji) };
     let tw = bar.canvas.measure(&temp, Font::Text);
     let r = (right - iw - 3.0 * s - tw - 2.0 * pad, right);
     begin_item(bar, &Hit::Weather, r, fg);
     if sf {
         let x = r.0 + pad;
-        bar.canvas.symbol(sym, (x, 0.0, x + iw, bar.height as f32), SYMBOL * s, fg, 0.95);
+        bar.canvas.symbol(sym, (x, 0.0, x + iw, bar.height as f32), SYMBOL, fg, 0.95);
     } else {
         bar.canvas.text(icon, Font::Emoji, r.0 + pad, iw + 1.0, fg, 1.0);
     }
@@ -597,10 +597,10 @@ fn tray_item(bar: &mut Bar, right: f32, fg: Rgb) -> f32 {
         }
         end_item(bar, (x0, x0 + slot), hit);
     }
-    let cw = bar.canvas.symbol_width(Symbol::ChevronDown, 12.0 * s);
+    let cw = bar.canvas.symbol_width(Symbol::ChevronDown, 12.0);
     let r = (icons_x - ITEM_GAP * s - cw - 2.0 * pad, icons_x - ITEM_GAP * s);
     begin_item(bar, &Hit::Chevron, r, fg);
-    bar.canvas.symbol(Symbol::ChevronDown, (r.0 + pad, 0.0, r.0 + pad + cw, h), 12.0 * s, fg, 0.85);
+    bar.canvas.symbol(Symbol::ChevronDown, (r.0 + pad, 0.0, r.0 + pad + cw, h), 12.0, fg, 0.85);
     end_item(bar, r, Hit::Chevron);
     r.0 - ITEM_GAP * s
 }

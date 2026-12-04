@@ -58,7 +58,7 @@ impl Ui<'_> {
     /// `sym` (SF Symbols, Segoe fallback) centred in `r` at the icon size, white.
     pub fn symbol(&mut self, sym: island_core::symbols::Symbol, r: Rect, alpha: f32) {
         let rr = self.at(r);
-        self.canvas.symbol(sym, rr, 15.0 * self.scale, WHITE, crate::glass::text_alpha(alpha) * self.alpha);
+        self.canvas.symbol(sym, rr, 15.0, WHITE, crate::glass::text_alpha(alpha) * self.alpha);
     }
 
     /// A progress ring from twelve o'clock, clockwise: a faint full track and `value` 0..1 of it lit.
