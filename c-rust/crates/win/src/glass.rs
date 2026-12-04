@@ -100,14 +100,9 @@ pub fn text_alpha(alpha: f32) -> f32 {
     island_core::glass::text_alpha(alpha, TEXT_LUM.with(Cell::get))
 }
 
-/// Strength of the white sheen and cards on the panel drawn last: softer on bright glass.
+/// Strength of the white cards on the panel drawn last: softer on bright captured glass.
 pub fn white() -> f32 {
     island_core::glass::glass_white(TEXT_LUM.with(Cell::get))
-}
-
-/// Strength of the specular rim and refraction ring on the panel drawn last.
-pub fn edge() -> f32 {
-    island_core::glass::edge_strength(TEXT_LUM.with(Cell::get))
 }
 
 pub fn enabled() -> bool {

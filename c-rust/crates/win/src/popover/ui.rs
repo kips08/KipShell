@@ -50,7 +50,9 @@ impl Ui<'_> {
     pub fn module(&mut self, r: Rect, radius: f32, hover: f32) {
         let rr = self.at(r);
         let rim = Some((WHITE, 0.5 * island_core::sequoia::RIM_INNER * self.alpha));
-        self.canvas.rounded(rr, radius * self.scale, WHITE, (0.08 + 0.05 * hover) * self.alpha, rim);
+        // Softer on bright captured glass, so text keeps 4.5:1 (core glass tests).
+        let lift = (0.08 + 0.05 * hover) * crate::glass::white();
+        self.canvas.rounded(rr, radius * self.scale, WHITE, lift * self.alpha, rim);
     }
 
     /// `sym` (SF Symbols, Segoe fallback) centred in `r` at the icon size, white.
