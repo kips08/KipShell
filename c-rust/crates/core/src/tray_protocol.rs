@@ -105,15 +105,15 @@ pub fn icon_rect_reply(dw_data: usize, bytes: &[u8], cursor: (i32, i32)) -> Opti
     Some(((y as u16 as u32) << 16 | x as u16 as u32) as i32 as isize)
 }
 
-/// Where to move a tray icon's menu that opened in the screen's corner while the cursor is
-/// elsewhere (Explorer's own icons, Bluetooth, place it from its hidden taskbar). `menu` and
-/// `screen` are [left, top, right, bottom]; None leaves the menu where it is.
-pub fn corner_menu_fix(menu: [i32; 4], cursor: (i32, i32), screen: [i32; 4]) -> Option<(i32, i32)> {
-    const NEAR: i32 = 8;
+/// Where to move a tray icon's menu that opened far from the cursor: apps place it from the
+/// hidden taskbar (Explorer's own icons and Bluetooth in the screen's corner, MFC apps such as
+/// FortiClient over the tray, bottom right). `menu` and `screen` are [left, top, right, bottom];
+/// None leaves a menu that opened at the cursor where it is.
+pub fn stray_menu_fix(menu: [i32; 4], cursor: (i32, i32), screen: [i32; 4]) -> Option<(i32, i32)> {
     const FAR: i32 = 64;
-    let in_corner = (menu[0] - screen[0]).abs() <= NEAR && (menu[1] - screen[1]).abs() <= NEAR;
-    let cursor_far = (cursor.0 - menu[0]).abs() > FAR || (cursor.1 - menu[1]).abs() > FAR;
-    if !in_corner || !cursor_far {
+    let dx = (menu[0] - cursor.0).max(cursor.0 - menu[2]).max(0);
+    let dy = (menu[1] - cursor.1).max(cursor.1 - menu[3]).max(0);
+    if dx <= FAR && dy <= FAR {
         return None;
     }
     let (w, h) = (menu[2] - menu[0], menu[3] - menu[1]);
@@ -241,13 +241,22 @@ mod tests {
         let screen = [0, 0, 1920, 1080];
         // Bluetooth's menu at (0,0), 320x256, cursor on the grid: it moves to the cursor.
         // At the right edge it is pulled back so all of it shows.
-        assert_eq!(corner_menu_fix([0, 0, 320, 256], (1700, 125), screen), Some((1920 - 320, 125)));
-        assert_eq!(corner_menu_fix([0, 0, 320, 256], (600, 125), screen), Some((600, 125)));
+        assert_eq!(stray_menu_fix([0, 0, 320, 256], (1700, 125), screen), Some((1920 - 320, 125)));
+        assert_eq!(stray_menu_fix([0, 0, 320, 256], (600, 125), screen), Some((600, 125)));
         // Near the bottom it opens upward from the cursor.
-        assert_eq!(corner_menu_fix([0, 0, 320, 256], (600, 1000), screen), Some((600, 1000 - 256)));
+        assert_eq!(stray_menu_fix([0, 0, 320, 256], (600, 1000), screen), Some((600, 1000 - 256)));
         // A menu already by the cursor, or one placed anywhere but the corner, is left alone.
-        assert_eq!(corner_menu_fix([0, 0, 320, 256], (20, 30), screen), None);
-        assert_eq!(corner_menu_fix([1200, 40, 1520, 296], (1315, 125), screen), None);
+        assert_eq!(stray_menu_fix([0, 0, 320, 256], (20, 30), screen), None);
+        assert_eq!(stray_menu_fix([1200, 40, 1520, 296], (1315, 125), screen), None);
+    }
+
+    #[test]
+    fn a_menu_placed_by_the_hidden_taskbar_moves_to_the_cursor() {
+        let screen = [0, 0, 1920, 1080];
+        // An MFC app (FortiClient) opens its menu over the hidden taskbar's tray, bottom right.
+        assert_eq!(stray_menu_fix([1600, 760, 1880, 1040], (1315, 12), screen), Some((1315, 12)));
+        // A menu opened at the cursor (here up-left of it) is left alone, even if it doesn't contain it.
+        assert_eq!(stray_menu_fix([1035, 14, 1315, 300], (1315, 12), screen), None);
     }
 
     #[test]

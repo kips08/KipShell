@@ -1,14 +1,14 @@
 //! Our own `Shell_TrayWnd`: kept above Explorer's so `Shell_NotifyIcon` reaches it
 //! first. Every message is passed on to Explorer unchanged, so its tray keeps working.
 
-use island_core::tray_protocol::{corner_menu_fix, icon_rect_reply, parse_copydata, TrayCommand, TrayIconData, TrayStore};
+use island_core::tray_protocol::{stray_menu_fix, icon_rect_reply, parse_copydata, TrayCommand, TrayIconData, TrayStore};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
-use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, EVENT_SYSTEM_MENUPOPUPSTART, SWP_NOZORDER, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS};
+use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, GetWindowThreadProcessId, EVENT_SYSTEM_MENUPOPUPSTART, SWP_NOZORDER, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS};
 use std::cell::RefCell;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -283,13 +283,19 @@ const MENU_FIX_MS: u64 = 2000;
 static MENU_FIX_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// The cursor at that right-click: x in the low 32 bits, y in the high.
 static MENU_FIX_AT: AtomicU64 = AtomicU64::new(0);
+/// The icon's process: only its menu is moved, never another app's opened meanwhile.
+static MENU_FIX_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 thread_local! {
     static MENU_HOOK: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Watches for the icon's menu (the hook is installed on first use and kept; it returns at once when not armed).
-fn arm_menu_fix(cursor: POINT) {
+fn arm_menu_fix(cursor: POINT, owner: HWND) {
+    let mut pid = 0;
+    // SAFETY: reads the icon window's process id into a local (0 when the window is gone).
+    unsafe { GetWindowThreadProcessId(owner, Some(&mut pid)) };
+    MENU_FIX_PID.store(pid, Ordering::Relaxed);
     MENU_FIX_AT.store((cursor.x as u32 as u64) | ((cursor.y as u32 as u64) << 32), Ordering::Relaxed);
     // SAFETY: reads the tick count.
     MENU_FIX_UNTIL.store(unsafe { GetTickCount64() } + MENU_FIX_MS, Ordering::Relaxed);
@@ -311,6 +317,13 @@ extern "system" fn on_menu(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32,
         if GetTickCount64() > MENU_FIX_UNTIL.load(Ordering::Relaxed) {
             return;
         }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid != MENU_FIX_PID.load(Ordering::Relaxed) {
+            return;
+        }
+        // Only the icon's own menu, the first to open: its submenus sit by it, not by the cursor.
+        MENU_FIX_UNTIL.store(0, Ordering::Relaxed);
         let at = MENU_FIX_AT.load(Ordering::Relaxed);
         let cursor = POINT { x: at as u32 as i32, y: (at >> 32) as u32 as i32 };
         let mut r = RECT::default();
@@ -323,11 +336,10 @@ extern "system" fn on_menu(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32,
             return;
         }
         let m = info.rcMonitor;
-        if let Some((x, y)) = corner_menu_fix([r.left, r.top, r.right, r.bottom], (cursor.x, cursor.y), [m.left, m.top, m.right, m.bottom]) {
-            MENU_FIX_UNTIL.store(0, Ordering::Relaxed);
+        if let Some((x, y)) = stray_menu_fix([r.left, r.top, r.right, r.bottom], (cursor.x, cursor.y), [m.left, m.top, m.right, m.bottom]) {
             let _ = SetWindowPos(hwnd, HWND::default(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             #[cfg(not(test))]
-            island_core::log::write("tray: menu opened in the corner, moved to the cursor");
+            island_core::log::write("tray: menu opened far from the icon, moved to the cursor");
         }
     }
 }
@@ -340,10 +352,10 @@ pub fn send_click(icon: &TrayIconData, right: bool) {
         let _ = GetCursorPos(&mut cursor);
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
-    if right {
-        arm_menu_fix(cursor);
-    }
     let target = HWND(icon.hwnd as usize as *mut core::ffi::c_void);
+    if right {
+        arm_menu_fix(cursor, target);
+    }
     let events: &[u32] = if right { &[WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU] } else { &[WM_LBUTTONUP] };
     for &event in events {
         let (wparam, lparam) = if icon.version >= 4 {
