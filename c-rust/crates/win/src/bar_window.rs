@@ -149,7 +149,7 @@ enum Hit {
     ControlCenter,
     /// The next deadline: opens the to-do window on it.
     Next,
-    /// Opens the Notes window on the notes.
+    /// Opens the pinned notes under it.
     Notes,
     Todo,
     /// The bell: opens the notifications panel under it.
@@ -754,6 +754,7 @@ fn page_of(hit: &Hit, snap: &Snapshot) -> Option<popover::PageId> {
         Hit::Usage => ItemId::Usage,
         Hit::Weather => ItemId::Weather,
         Hit::ControlCenter => ItemId::ControlCenter,
+        Hit::Notes => ItemId::Notes,
         Hit::Todo => ItemId::Todo,
         Hit::Notifications => ItemId::Notifications,
         Hit::Media => ItemId::Media,
@@ -771,6 +772,7 @@ fn page_of(hit: &Hit, snap: &Snapshot) -> Option<popover::PageId> {
         PageKind::Control => PageId::Control,
         PageKind::Calendar => PageId::Calendar,
         PageKind::Notifications => PageId::Notifications,
+        PageKind::Notes => PageId::Notes,
         PageKind::Todo => PageId::Todo,
         PageKind::Player if media => PageId::Media(MediaView::Player),
         PageKind::Lyrics if media => PageId::Media(MediaView::Lyrics),
@@ -1270,7 +1272,6 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 Page(Hit, popover::PageId, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot),
                 Tray(TrayIconData),
                 Next(String),
-                Notes,
                 Nothing,
             }
             let target = with_bar(|bar| {
@@ -1290,7 +1291,6 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         Some(i) => Target::Tray(bar.tray[i].clone()),
                         None => Target::Nothing,
                     },
-                    Some((_, _, Hit::Notes)) => Target::Notes,
                     Some((_, _, Hit::Next)) => match &bar.next {
                         Some((id, ..)) => Target::Next(id.clone()),
                         None => Target::Nothing,
@@ -1338,7 +1338,6 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 Some(Target::Chevron(anchor, scale, entries)) => tray_overflow::toggle(anchor, scale, entries, toggle_tray_pin),
                 Some(Target::Tray(icon)) => tray_host::send_click(&icon, right),
                 Some(Target::Next(id)) => notes_window::open(Some(id)),
-                Some(Target::Notes) => notes_window::open_notes(),
                 _ => {}
             }
             LRESULT(0)

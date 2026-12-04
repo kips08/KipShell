@@ -1,5 +1,5 @@
 //! Opens one popover page under a fake bar item with sample values, for screenshots.
-//! Usage: popover_preview [control|battery|usage|weather|calendar|notifications|todo|todo-error|menu|search] [seconds] [glass]
+//! Usage: popover_preview [control|battery|usage|weather|calendar|notifications|todo|todo-error|notes|notes-error|menu|search] [seconds] [glass]
 //! PREVIEW_OFFSCREEN=1: the popover opens off-screen and never takes the focus (capture it with PrintWindow).
 //! search: the Alt+Space panel; PREVIEW_QUERY types into it (and into the to-do page's quick add).
 //! PREVIEW_EMPTY=1: no notifications and no to-dos (the empty states). PREVIEW_MEDIA=1|<image>: a song plays.
@@ -44,7 +44,27 @@ fn sample_board(now: i64) -> island_core::todo::Board {
             repeat: island_core::todo::Repeat::None,
         })
         .collect();
-    Board { tasks, ..Board::default() }
+    let notes = [
+        ("Ide desain dock", "Ikon lebih besar saat hover, garis pemisah tipis sebelum Tong Sampah", true),
+        ("Resep nasi goreng", "Bawang merah, bawang putih, kecap manis, telur, cabai rawit secukupnya", true),
+        ("", "Catatan tanpa judul yang disematkan", true),
+        ("Daftar belanja", "Tidak disematkan, jadi tidak tampil", false),
+    ];
+    let notes = notes
+        .iter()
+        .enumerate()
+        .map(|(i, (title, body, pinned))| island_core::todo::Note {
+            id: format!("{{10000000-0000-0000-0000-{i:012}}}"),
+            group: island_win::store::CATATAN.into(),
+            title: (*title).into(),
+            body: (*body).into(),
+            pinned: *pinned,
+            created_at: now - i as i64,
+            updated_at: now - i as i64,
+            deleted_at: None,
+        })
+        .collect();
+    Board { tasks, notes, ..Board::default() }
 }
 
 fn sample() -> Snapshot {
@@ -94,6 +114,7 @@ fn main() {
         Some("calendar") => PageId::Calendar,
         Some("notifications") => PageId::Notifications,
         Some("todo" | "todo-error") => PageId::Todo,
+        Some("notes" | "notes-error") => PageId::Notes,
         Some("menu") => PageId::Menu,
         _ => PageId::Control,
     };
@@ -174,7 +195,7 @@ fn main() {
     if std::env::var("PREVIEW_EMPTY").is_ok() {
         (snap.notices, snap.board) = (Some(Vec::new()), Some(std::sync::Arc::default()));
     }
-    if std::env::args().nth(1).as_deref() == Some("todo-error") {
+    if std::env::args().nth(1).as_deref() == Some("todo-error") || std::env::args().nth(1).as_deref() == Some("notes-error") {
         (snap.board, snap.store_error) = (None, true);
     }
     // PREVIEW_FOCUS: a Fokus session running (its Control Center module and countdown).

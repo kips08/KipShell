@@ -8,6 +8,7 @@ mod calendar;
 mod control;
 mod media;
 mod menu;
+mod notes;
 mod sound;
 pub(crate) mod todo;
 mod usage;
@@ -60,6 +61,7 @@ pub enum PageId {
     Calendar,
     /// The bell's panel: notifications only.
     Notifications,
+    Notes,
     Todo,
     Media(MediaView),
     /// The KipShell menu under the bar's logo.
@@ -79,6 +81,8 @@ pub enum Action {
     Notifications,
     /// The Notes & To-do window, on this task when given.
     OpenTodo(Option<String>),
+    /// The Notes window on the notes.
+    OpenNotes,
     /// KipShell's settings window.
     Settings,
     /// Lock, sleep, restart, shut down or sign out (asking first where the old menu did).
@@ -140,6 +144,7 @@ fn make(id: PageId, send: fn(Command)) -> Box<dyn Page> {
         PageId::Control => Box::new(control::Control::new(send)),
         PageId::Calendar => Box::new(calendar::Calendar::new(send)),
         PageId::Notifications => Box::new(calendar::Calendar::bell(send)),
+        PageId::Notes => Box::<notes::Notes>::default(),
         PageId::Todo => Box::new(todo::Todo::new(send)),
         PageId::Media(view) => Box::new(media::MediaPage::new(send, view, LYRICS.with(Cell::get))),
         PageId::Menu => Box::<menu::Menu>::default(),
@@ -362,6 +367,10 @@ fn act(action: Action) {
         Action::OpenTodo(focus) => {
             close();
             crate::notes_window::open(focus);
+        }
+        Action::OpenNotes => {
+            close();
+            crate::notes_window::open_notes();
         }
         Action::Settings => {
             close();

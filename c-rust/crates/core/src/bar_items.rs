@@ -13,7 +13,7 @@ pub enum ItemId {
     ControlCenter,
     /// The nearest deadline ("Kirim laporan · 14.30"); clicking opens the to-do window.
     Next,
-    /// Opens the Notes window on the notes ("Catatan").
+    /// The pinned notes ("Catatan") and the way into the Notes window.
     Notes,
     Todo,
     /// A bell (crossed out in Jangan Ganggu) with the count of notifications in Windows' list.
@@ -52,11 +52,12 @@ pub enum PageKind {
     Calendar,
     /// The bell's panel: notifications only.
     Notifications,
+    Notes,
     Todo,
 }
 
 impl ItemId {
-    /// None for the tray, the next deadline and the notes, which act on click themselves.
+    /// None for the tray and the next deadline, which act on click themselves.
     pub fn page(self) -> Option<PageKind> {
         Some(match self {
             ItemId::Wifi => PageKind::Wifi,
@@ -69,8 +70,9 @@ impl ItemId {
             ItemId::Lyrics => PageKind::Lyrics,
             ItemId::Clock => PageKind::Calendar,
             ItemId::Notifications => PageKind::Notifications,
+            ItemId::Notes => PageKind::Notes,
             ItemId::Todo => PageKind::Todo,
-            ItemId::Tray | ItemId::Next | ItemId::Notes => return None,
+            ItemId::Tray | ItemId::Next => return None,
         })
     }
 
@@ -287,11 +289,11 @@ mod tests {
     }
 
     #[test]
-    fn notes_sit_before_the_todo_and_open_no_page() {
+    fn notes_sit_before_the_todo_and_open_their_page() {
         assert_eq!(ItemId::parse("notes"), Some(Notes));
         assert_eq!(Notes.name(), "notes");
         assert_eq!(Notes.label(), "Catatan");
-        assert_eq!(Notes.page(), None, "a click opens the Notes window itself");
+        assert_eq!(Notes.page(), Some(PageKind::Notes));
         let at = |id| DEFAULT_ITEMS.iter().position(|&i| i == id).unwrap();
         assert_eq!(at(Notes) + 1, at(Todo));
         assert_eq!(*DEFAULT_ITEMS.last().unwrap(), Clock);

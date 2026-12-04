@@ -911,6 +911,8 @@ fn focus_on(id: &str) {
             Some(Item::Task(id))
         } else if let Some(n) = b.notes.iter().find(|n| n.id == id) {
             w.side = if n.deleted_at.is_some() { Side::Deleted } else { Side::Notes(None) };
+            // A search or scroll left from before must not hide the note's row.
+            w.scroll[1] = 0.0;
             Some(Item::Note(n.id.clone()))
         } else {
             None
@@ -919,6 +921,13 @@ fn focus_on(id: &str) {
     .flatten() else {
         return;
     };
+    if matches!(item, Item::Note(_)) {
+        if let Some(c) = ctl() {
+            if !controls::text(c.search).is_empty() {
+                controls::set_text(c.search, "", false);
+            }
+        }
+    }
     select(Some(item));
 }
 
@@ -1060,7 +1069,7 @@ fn priority_mark(p: Priority) -> Option<(&'static str, Rgb)> {
     }
 }
 
-fn first_line(s: &str) -> &str {
+pub(crate) fn first_line(s: &str) -> &str {
     s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")
 }
 
