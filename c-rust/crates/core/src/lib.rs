@@ -31,3 +31,4 @@ pub mod search;
 pub mod idle;
 pub mod focus;
 pub mod log;
+pub mod sequoia;
