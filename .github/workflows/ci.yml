@@ -1,0 +1,26 @@
+# Tests every pull request (only PRs, to save the private repo's Actions minutes).
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    env:
+      # Link with rustup's bundled MinGW, as on the development machine, not the runner's own gcc.
+      RUSTFLAGS: -Clink-self-contained=yes
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain (GNU, as in development)
+        run: |
+          rustup set default-host x86_64-pc-windows-gnu
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --target x86_64-pc-windows-gnu
+      - name: Test
+        run: ./tools/cargo.ps1 test
+      - name: Release build
+        run: ./tools/cargo.ps1 build --release

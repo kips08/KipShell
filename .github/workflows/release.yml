@@ -1,0 +1,46 @@
+# Push a tag vX.Y.Z (matching version in c-rust/Cargo.toml) to build and publish a release:
+# installer, portable zip and SHA256SUMS.txt.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      # Link with rustup's bundled MinGW, as on the development machine, not the runner's own gcc.
+      RUSTFLAGS: -Clink-self-contained=yes
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (GNU, as in development)
+        run: |
+          rustup set default-host x86_64-pc-windows-gnu
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --target x86_64-pc-windows-gnu
+          Push-Location c-rust; rustc -vV; Pop-Location
+
+      - name: Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Test
+        run: ./tools/cargo.ps1 test
+
+      - name: Package
+        run: ./tools/package.ps1 -Version ($env:GITHUB_REF_NAME.TrimStart('v'))
+
+      - name: Installer must exist
+        run: if (-not (Test-Path "dist/KipShell-Setup-*.exe")) { throw 'installer missing' }
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist -File).FullName --title "KipShell $($env:GITHUB_REF_NAME)" --generate-notes

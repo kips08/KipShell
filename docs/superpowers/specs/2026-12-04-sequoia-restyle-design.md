@@ -78,7 +78,7 @@ works today lost, and no noticeable cost in RAM or smoothness.
 ## Constraints
 
 - Rust, `windows` 0.58, GNU toolchain (`tools/cargo.ps1`), software D2D into layered windows
-  (canvas.rs). `unsafe` only in island-win with `// SAFETY:` comments. GPL-3.0-only repo.
+  (canvas.rs). `unsafe` only in island-win with `// SAFETY:` comments. Source-available repo (see LICENSE).
 - KipShell runs elevated (scheduled task, same user). Per-user fonts are expected to be visible in
   DirectWrite's system collection there, but unverified: load SF Pro through an explicit
   DirectWrite font set built from the font files in `%LOCALAPPDATA%\Microsoft\Windows\Fonts`

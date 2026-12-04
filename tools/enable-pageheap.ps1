@@ -4,7 +4,7 @@ New-Item $ifeo -Force | Out-Null
 Set-ItemProperty $ifeo GlobalFlag 0x02000000 -Type DWord   # FLG_HEAP_PAGE_ALLOCS
 Set-ItemProperty $ifeo PageHeapFlags 0x3 -Type DWord       # full page heap
 
-$dumps = 'C:\Users\Rizky - Set. BSKJI\AppData\Local\CrashDumps\windhawk-pageheap'
+$dumps = Join-Path $env:LOCALAPPDATA 'CrashDumps\windhawk-pageheap'
 New-Item $dumps -ItemType Directory -Force | Out-Null
 $ld = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\windhawk.exe'
 New-Item $ld -Force | Out-Null

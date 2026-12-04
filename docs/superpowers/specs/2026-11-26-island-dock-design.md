@@ -97,7 +97,7 @@ Dock adalah **jendela baru buatan aplikasi ini** (lihat bagian 5), jadi tampilan
   - **Gagal** jika ada ikon yang hilang atau flyout Windows rusak. Kalau gagal, fallback-nya adalah bar menampilkan satu tombol yang membuka overflow tray Windows asli, bukan ikon satu per satu.
 - **Hak akses**: island-dock.exe berjalan **elevated** lewat Task Scheduler ("run with highest privileges"), sama seperti windhawk.exe sekarang. Dengan begitu fokus, klik tray, hotkey, dan pembacaan warna/judul tetap bekerja untuk aplikasi yang berjalan sebagai admin. Watchdog berjalan dengan level yang sama.
 - **OAuth Google**: aplikasi pribadi memakai OAuth client "Desktop app" milik pengguna di Google Cloud Console, dengan status "testing" dan email pengguna sebagai test user. Scope yang dipakai: `calendar.readonly` dan `drive.file`. Token disimpan terenkripsi DPAPI. Pengguna perlu membuat client ID sekali, dan aplikasi menyediakan panduan langkahnya.
-- **Lisensi**: GPL-3.0. Aplikasi ini ditulis dari nol, tetapi perilaku dan tata letaknya mengacu pada mod GPL-3.0, sehingga lisensi yang sama dipakai supaya aman.
+- **Lisensi**: semula GPL-3.0; sejak 2026-12-04 lisensi source-available milik sendiri (lihat `LICENSE`). Aplikasi ini ditulis dari nol dalam Rust. Dari mod Windhawk (GPL-3.0, karya pihak lain) hanya diacu perilaku, nilai tata letak/animasi, dan format kunci registry untuk migrasi, bukan kodenya.
 - **Privasi**: judul dan artis lagu dikirim ke lrclib.net, lokasi kota ke Open-Meteo. Keduanya bisa dimatikan di pengaturan.
 
 ## 6. Pendekatan yang dipertimbangkan
