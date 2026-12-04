@@ -150,6 +150,8 @@ enum Hit {
     ControlCenter,
     /// The next deadline: opens the to-do window on it.
     Next,
+    /// Opens the Notes window on the notes.
+    Notes,
     Todo,
     /// The bell: opens the notifications panel under it.
     Notifications,
@@ -401,6 +403,7 @@ fn draw_item(bar: &mut Bar, id: ItemId, right: f32, fg: Rgb) -> f32 {
             glyph_item(bar, Hit::ControlCenter, &parts, right, fg)
         }
         ItemId::Next => next_item(bar, right),
+        ItemId::Notes => glyph_item(bar, Hit::Notes, &[Part::Sym(Symbol::Note)], right, fg),
         ItemId::Todo => {
             let next = glyph_item(bar, Hit::Todo, &[Part::Sym(Symbol::Checklist)], right, fg);
             todo_badge(bar, right);
@@ -1268,6 +1271,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 Page(Hit, popover::PageId, (f32, f32, f32, f32), f32, (f32, f32), f32, Snapshot),
                 Tray(TrayIconData),
                 Next(String),
+                Notes,
                 Nothing,
             }
             let target = with_bar(|bar| {
@@ -1287,6 +1291,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                         Some(i) => Target::Tray(bar.tray[i].clone()),
                         None => Target::Nothing,
                     },
+                    Some((_, _, Hit::Notes)) => Target::Notes,
                     Some((_, _, Hit::Next)) => match &bar.next {
                         Some((id, ..)) => Target::Next(id.clone()),
                         None => Target::Nothing,
@@ -1334,6 +1339,7 @@ fn handle(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
                 Some(Target::Chevron(anchor, scale, entries)) => tray_overflow::toggle(anchor, scale, entries, toggle_tray_pin),
                 Some(Target::Tray(icon)) => tray_host::send_click(&icon, right),
                 Some(Target::Next(id)) => notes_window::open(Some(id)),
+                Some(Target::Notes) => notes_window::open_notes(),
                 _ => {}
             }
             LRESULT(0)

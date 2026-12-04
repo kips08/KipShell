@@ -13,13 +13,15 @@ pub enum ItemId {
     ControlCenter,
     /// The nearest deadline ("Kirim laporan · 14.30"); clicking opens the to-do window.
     Next,
+    /// Opens the Notes window on the notes ("Catatan").
+    Notes,
     Todo,
     /// A bell (crossed out in Jangan Ganggu) with the count of notifications in Windows' list.
     Notifications,
     Clock,
 }
 
-pub const DEFAULT_ITEMS: [ItemId; 13] = [
+pub const DEFAULT_ITEMS: [ItemId; 14] = [
     ItemId::Tray,
     ItemId::Lyrics,
     ItemId::Media,
@@ -30,6 +32,7 @@ pub const DEFAULT_ITEMS: [ItemId; 13] = [
     ItemId::Battery,
     ItemId::ControlCenter,
     ItemId::Next,
+    ItemId::Notes,
     ItemId::Todo,
     ItemId::Notifications,
     ItemId::Clock,
@@ -53,7 +56,7 @@ pub enum PageKind {
 }
 
 impl ItemId {
-    /// None for the tray and the next deadline, which act on click themselves.
+    /// None for the tray, the next deadline and the notes, which act on click themselves.
     pub fn page(self) -> Option<PageKind> {
         Some(match self {
             ItemId::Wifi => PageKind::Wifi,
@@ -67,7 +70,7 @@ impl ItemId {
             ItemId::Clock => PageKind::Calendar,
             ItemId::Notifications => PageKind::Notifications,
             ItemId::Todo => PageKind::Todo,
-            ItemId::Tray | ItemId::Next => return None,
+            ItemId::Tray | ItemId::Next | ItemId::Notes => return None,
         })
     }
 
@@ -84,6 +87,7 @@ impl ItemId {
             ItemId::Battery => "battery",
             ItemId::ControlCenter => "controlCenter",
             ItemId::Next => "next",
+            ItemId::Notes => "notes",
             ItemId::Todo => "todo",
             ItemId::Notifications => "notifications",
             ItemId::Clock => "clock",
@@ -103,6 +107,7 @@ impl ItemId {
             ItemId::Battery => "Baterai",
             ItemId::ControlCenter => "Pusat Kontrol",
             ItemId::Next => "Tenggat berikutnya",
+            ItemId::Notes => "Catatan",
             ItemId::Todo => "To-do",
             ItemId::Notifications => "Notifikasi",
             ItemId::Clock => "Jam",
@@ -121,6 +126,7 @@ impl ItemId {
             "battery" => ItemId::Battery,
             "controlCenter" => ItemId::ControlCenter,
             "next" => ItemId::Next,
+            "notes" => ItemId::Notes,
             "todo" => ItemId::Todo,
             "notifications" => ItemId::Notifications,
             "clock" => ItemId::Clock,
@@ -147,10 +153,11 @@ pub fn items(list: Option<&[String]>, weather: bool, usage: bool) -> Vec<ItemId>
 }
 
 /// The `bar.itemsVersion` that has every item below.
-pub const ITEMS_VERSION: u32 = 4;
+pub const ITEMS_VERSION: u32 = 5;
 
 /// Adds the items newer than a saved `bar.items` of `version`: `"todo"` (2) before the clock,
-/// `"next"` (3) before the to-do or the clock (or last), `"notifications"` (4) before the clock. Run once per version, so a user who
+/// `"next"` (3) before the to-do or the clock (or last), `"notifications"` (4) before the clock,
+/// `"notes"` (5) before the to-do or the clock. Run once per version, so a user who
 /// removes one later keeps it removed.
 pub fn with_new_items(mut saved: Vec<String>, version: u32) -> Vec<String> {
     let mut add = |name: &str, before: &[&str]| {
@@ -167,6 +174,9 @@ pub fn with_new_items(mut saved: Vec<String>, version: u32) -> Vec<String> {
     }
     if version < 4 {
         add("notifications", &["clock"]);
+    }
+    if version < 5 {
+        add("notes", &["todo", "clock"]);
     }
     saved
 }
@@ -193,7 +203,7 @@ mod tests {
     fn default_order_when_missing() {
         assert_eq!(items(None, true, true), DEFAULT_ITEMS.to_vec());
         assert_eq!(DEFAULT_ITEMS[0], Tray);
-        assert_eq!(DEFAULT_ITEMS[12], Clock);
+        assert_eq!(DEFAULT_ITEMS[13], Clock);
     }
 
     #[test]
@@ -228,14 +238,14 @@ mod tests {
     #[test]
     fn todo_opens_its_page() {
         assert_eq!(Todo.page(), Some(PageKind::Todo));
-        assert_eq!(DEFAULT_ITEMS[10], Todo);
+        assert_eq!(DEFAULT_ITEMS[11], Todo);
     }
 
     #[test]
     fn saved_list_gets_todo_before_clock_once() {
-        assert_eq!(with_new_items(list(&["wifi", "clock"]), 0), list(&["wifi", "next", "todo", "notifications", "clock"]));
-        assert_eq!(with_new_items(list(&["clock", "todo"]), 1), list(&["notifications", "clock", "next", "todo"]));
-        assert_eq!(with_new_items(list(&["wifi"]), 0), list(&["wifi", "next", "todo", "notifications"]));
+        assert_eq!(with_new_items(list(&["wifi", "clock"]), 0), list(&["wifi", "next", "notes", "todo", "notifications", "clock"]));
+        assert_eq!(with_new_items(list(&["clock", "todo"]), 1), list(&["notifications", "clock", "next", "notes", "todo"]));
+        assert_eq!(with_new_items(list(&["wifi"]), 0), list(&["wifi", "next", "notes", "todo", "notifications"]));
     }
 
     #[test]
@@ -247,26 +257,25 @@ mod tests {
 
     #[test]
     fn saved_list_gets_next_before_todo_once() {
-        assert_eq!(with_new_items(list(&["todo", "clock"]), 2), list(&["next", "todo", "notifications", "clock"]));
-        assert_eq!(with_new_items(list(&["wifi", "clock"]), 2), list(&["wifi", "next", "notifications", "clock"]), "a removed to-do stays removed");
-        assert_eq!(with_new_items(list(&["wifi"]), 2), list(&["wifi", "next", "notifications"]));
-        assert_eq!(with_new_items(list(&["next", "todo"]), 3), list(&["next", "todo", "notifications"]));
+        assert_eq!(with_new_items(list(&["todo", "clock"]), 2), list(&["next", "notes", "todo", "notifications", "clock"]));
+        assert_eq!(with_new_items(list(&["wifi", "clock"]), 2), list(&["wifi", "next", "notifications", "notes", "clock"]), "a removed to-do stays removed");
+        assert_eq!(with_new_items(list(&["wifi"]), 2), list(&["wifi", "next", "notifications", "notes"]));
+        assert_eq!(with_new_items(list(&["next", "todo"]), 3), list(&["next", "notes", "todo", "notifications"]));
     }
 
     #[test]
     fn notifications_sit_before_the_clock_and_open_the_panel() {
-        assert_eq!(DEFAULT_ITEMS[11], Notifications);
+        assert_eq!(DEFAULT_ITEMS[12], Notifications);
         assert_eq!(Notifications.page(), Some(PageKind::Notifications));
         assert_eq!(Notifications.label(), "Notifikasi");
-        assert_eq!(ITEMS_VERSION, 4);
     }
 
     #[test]
     fn saved_list_gets_notifications_before_the_clock_once() {
         let mine = list(&["clock", "wifi", "todo"]);
-        assert_eq!(with_new_items(mine.clone(), 3), list(&["notifications", "clock", "wifi", "todo"]), "the user's order is kept");
-        assert_eq!(with_new_items(list(&["wifi"]), 3), list(&["wifi", "notifications"]));
-        assert_eq!(with_new_items(list(&["wifi"]), 4), list(&["wifi"]), "removed later: stays removed");
+        assert_eq!(with_new_items(mine.clone(), 3), list(&["notifications", "clock", "wifi", "notes", "todo"]), "the user's order is kept");
+        assert_eq!(with_new_items(list(&["wifi"]), 3), list(&["wifi", "notifications", "notes"]));
+        assert_eq!(with_new_items(list(&["wifi"]), 5), list(&["wifi"]), "removed later: stays removed");
     }
 
     #[test]
@@ -275,6 +284,26 @@ mod tests {
         assert_eq!(badge_text(3).as_deref(), Some("3"));
         assert_eq!(badge_text(9).as_deref(), Some("9"));
         assert_eq!(badge_text(10).as_deref(), Some("9+"));
+    }
+
+    #[test]
+    fn notes_sit_before_the_todo_and_open_no_page() {
+        assert_eq!(ItemId::parse("notes"), Some(Notes));
+        assert_eq!(Notes.name(), "notes");
+        assert_eq!(Notes.label(), "Catatan");
+        assert_eq!(Notes.page(), None, "a click opens the Notes window itself");
+        let at = |id| DEFAULT_ITEMS.iter().position(|&i| i == id).unwrap();
+        assert_eq!(at(Notes) + 1, at(Todo));
+        assert_eq!(*DEFAULT_ITEMS.last().unwrap(), Clock);
+        assert_eq!(ITEMS_VERSION, 5);
+    }
+
+    #[test]
+    fn saved_list_gets_notes_before_the_todo_once() {
+        let mine = list(&["wifi", "next", "todo", "notifications", "clock"]);
+        assert_eq!(with_new_items(mine, 4), list(&["wifi", "next", "notes", "todo", "notifications", "clock"]));
+        assert_eq!(with_new_items(list(&["wifi", "clock"]), 4), list(&["wifi", "notes", "clock"]), "no to-do: before the clock");
+        assert_eq!(with_new_items(list(&["wifi"]), 5), list(&["wifi"]), "removed later: stays removed");
     }
 
     #[test]

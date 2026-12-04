@@ -798,20 +798,15 @@ impl Canvas {
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         let size = SIZE { cx: self.width, cy: self.height };
-        // The backdrop goes first: it is under the panel, so it is never seen late. It can't fade
-        // (a system backdrop on a layered window draws black), so it shows from half opacity on.
+        // The backdrop goes first: it is under the panel, so it is never seen late; it fades with it.
         match self.live {
-            Some((r, radius)) if opacity >= 0.5 => {
-                // DWM ignores the window region for a system backdrop and clips it only to its own
-                // 8 DIP corners: inset far enough that those corners sit inside the panel's arc
-                // (√2·(R − d − r) + r ≤ R), and at least 1 px so no acrylic edge peeks past the rim.
-                let d = ((radius - 8.0 * self.scale).max(0.0) * (1.0 - std::f32::consts::FRAC_1_SQRT_2)).ceil().max(1.0) as i32;
-                let rect = (x + r.0.ceil() as i32 + d, y + r.1.ceil() as i32 + d, x + r.2.floor() as i32 - d, y + r.3.floor() as i32 - d);
+            Some((r, radius)) if opacity > 0.0 => {
+                let rect = (x + r.0.ceil() as i32, y + r.1.ceil() as i32, x + r.2.floor() as i32, y + r.3.floor() as i32);
                 if self.live_window.is_none() {
                     self.live_window = crate::glass::Backdrop::new();
                 }
                 if let Some(b) = &mut self.live_window {
-                    b.place(rect, (radius - d as f32).max(0.0).round() as i32, hwnd);
+                    b.place(rect, radius.round() as i32, opacity, hwnd);
                 }
             }
             _ => self.hide_backdrop(),

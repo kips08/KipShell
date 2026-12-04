@@ -1,10 +1,10 @@
 //! "Kaca blur" (settings `appearance.glass`): macOS Sequoia's frosted material.
 //!
-//! Live (the default): each panel window gets an acrylic `Backdrop` window right under it,
-//! clipped to the panel's rounded rect, so what is behind blurs live; the panel draws a dark
-//! tint, its content and a hairline rim on top (`Canvas::present` moves and fades the backdrop
-//! with the panel). Acrylic is SetWindowCompositionAttribute, undocumented but stable since
-//! Windows 10, looked up at run time; the bar uses it directly.
+//! Live (the default): each panel window gets a `Backdrop` window right under it, DWM's live blur
+//! of what is behind (a composition host backdrop) clipped to the panel's own rounded rect; the
+//! panel draws a dark tint, its content and a hairline rim on top (`Canvas::present` moves and
+//! fades the backdrop with the panel). The bar keeps the accent acrylic
+//! (SetWindowCompositionAttribute, undocumented but stable since Windows 10, looked up at run time).
 //!
 //! Captured (Windows "Transparency effects" off, or no accent API): just before a panel shows,
 //! the screen is captured once at a quarter size and lightly blurred; each panel draws its part
@@ -21,17 +21,23 @@ use std::ffi::c_void;
 use std::rc::Rc;
 use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmFlush, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
-use windows::Win32::UI::Controls::MARGINS;
+use windows::Foundation::Numerics::Vector2;
+use windows::System::DispatcherQueueController;
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::{CompositionRoundedRectangleGeometry, Compositor, SpriteVisual};
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
+use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT};
+use windows_core::Interface;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateRoundRectRgn, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, SetBrushOrgEx,
-    SetStretchBltMode, SetWindowRgn, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, SetBrushOrgEx,
+    SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindowVisible, RegisterClassW, SendMessageW, SetWindowDisplayAffinity, SetWindowPos,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindowVisible, RegisterClassW, SetWindowDisplayAffinity, SetWindowPos,
     ShowWindow, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_NCACTIVATE, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 /// Acrylic tint on the bar (AABBGGRR).
@@ -342,48 +348,68 @@ pub fn apply(hwnd: HWND, on: bool) {
     }
 }
 
-const DWMWA_USE_IMMERSIVE_DARK_MODE: i32 = 20;
-const DWMWA_WINDOW_CORNER_PREFERENCE: i32 = 33;
-const DWMWA_SYSTEMBACKDROP_TYPE: i32 = 38;
-/// DWM's own 8 DIP corners: the only clip a system backdrop gets (it ignores the window region).
-const DWMWCP_ROUND: u32 = 2;
-/// Acrylic (DWMSBT_TRANSIENTWINDOW).
-const DWMSBT_TRANSIENTWINDOW: u32 = 3;
-
 extern "system" fn backdrop_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // DWM draws a system backdrop only on windows it thinks are active (else a flat fallback);
-    // this one is never activated, so it always says it is.
+    // Never activated; DWM is told it is, as for any backdrop.
     let wparam = if msg == WM_NCACTIVATE { WPARAM(1) } else { wparam };
     // SAFETY: default handling with the arguments we were given.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// Windows 11's documented acrylic system backdrop on a plain window (examples/glass_spike.rs B):
-/// the accent policy on a window under another no longer blurs on current builds.
-fn acrylic(hwnd: HWND) -> bool {
-    // SAFETY: DWM attributes on our own window with locals of the documented sizes.
-    unsafe {
-        let set = |attr: i32, v: u32| DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(attr), &v as *const u32 as *const c_void, 4);
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
-        let _ = set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
-        let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-        set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW).is_ok()
-    }
+/// The composition objects a thread's backdrops share: its dispatcher queue (kept alive for the
+/// thread's life) and compositor. None once they could not be made.
+struct Comp {
+    _queue: DispatcherQueueController,
+    compositor: Compositor,
 }
 
-/// Set once a backdrop window could not get the system backdrop.
+thread_local! {
+    static COMP: RefCell<Option<Option<Rc<Comp>>>> = const { RefCell::new(None) };
+}
+
+fn comp() -> Option<Rc<Comp>> {
+    COMP.with(|c| {
+        c.borrow_mut()
+            .get_or_insert_with(|| {
+                let options = DispatcherQueueOptions {
+                    dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
+                    threadType: DQTYPE_THREAD_CURRENT,
+                    apartmentType: DQTAT_COM_NONE,
+                };
+                // SAFETY: a dispatcher queue for this thread (its message loop pumps it).
+                let made = unsafe { CreateDispatcherQueueController(options) }
+                    .and_then(|queue| Ok(Comp { _queue: queue, compositor: Compositor::new()? }));
+                match made {
+                    Ok(c) => Some(Rc::new(c)),
+                    Err(e) => {
+                        island_core::log::write(&format!("glass: no compositor: {e}"));
+                        None
+                    }
+                }
+            })
+            .clone()
+    })
+}
+
+/// Set once a backdrop window could not get its blur.
 static LIVE_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A live-blurred, rounded patch of screen right under a panel window. Click-through, never
-/// activated; destroyed with its owner (the panel's Canvas).
+/// A live-blurred, rounded patch of screen right under a panel window: a window with no
+/// redirection surface hosting one composition visual, DWM's host backdrop (the blurred screen
+/// behind it) clipped to the panel's own rounded rect. DWM's system backdrop and the accent blur
+/// both ignore the window region and keep their 8 DIP corners, which showed as a tighter blurred
+/// layer inside a 16 DIP panel. Click-through, never activated; destroyed with its owner (the
+/// panel's Canvas).
 pub struct Backdrop {
     hwnd: HWND,
-    last: Option<((i32, i32, i32, i32), i32)>,
+    _target: DesktopWindowTarget,
+    visual: SpriteVisual,
+    clip: CompositionRoundedRectangleGeometry,
+    last: Option<((i32, i32, i32, i32), i32, f32)>,
 }
 
 impl Backdrop {
-    /// None when the system backdrop is unavailable (before Windows 11 22H2); from then on the
-    /// material is the captured blur, so no window is made and dropped every frame.
+    /// None when the live blur is unavailable; from then on the material is the captured blur,
+    /// so no window is made and dropped every frame.
     pub fn new() -> Option<Backdrop> {
         let b = Backdrop::create();
         if b.is_none() {
@@ -393,13 +419,14 @@ impl Backdrop {
     }
 
     fn create() -> Option<Backdrop> {
+        let comp = comp()?;
         // SAFETY: class registration and window creation on this thread with static strings.
         let hwnd = unsafe {
             let instance = GetModuleHandleW(PCWSTR::null()).ok()?;
             let class = WNDCLASSW { lpfnWndProc: Some(backdrop_proc), hInstance: instance.into(), lpszClassName: w!("KipShellBackdrop"), ..Default::default() };
             RegisterClassW(&class);
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP,
                 w!("KipShellBackdrop"),
                 w!("KipShell"),
                 WS_POPUP,
@@ -414,33 +441,49 @@ impl Backdrop {
             )
             .ok()?
         };
-        if !acrylic(hwnd) {
-            // SAFETY: our own window, created above.
-            let _ = unsafe { DestroyWindow(hwnd) };
-            return None;
+        let made = (|| -> windows::core::Result<Backdrop> {
+            let on: BOOL = true.into();
+            // SAFETY: a DWM attribute on our own window, from a local of the documented size.
+            unsafe { DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const BOOL as *const c_void, 4)? };
+            let c = &comp.compositor;
+            // SAFETY: our own window, alive for as long as the target (both dropped together).
+            let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd, true)? };
+            let visual = c.CreateSpriteVisual()?;
+            visual.SetBrush(&c.CreateHostBackdropBrush()?)?;
+            let clip = c.CreateRoundedRectangleGeometry()?;
+            visual.SetClip(&c.CreateGeometricClipWithGeometry(&clip)?)?;
+            target.SetRoot(&visual)?;
+            Ok(Backdrop { hwnd, _target: target, visual, clip, last: None })
+        })();
+        match made {
+            Ok(b) => Some(b),
+            Err(e) => {
+                island_core::log::write(&format!("glass: no live backdrop: {e}"));
+                // SAFETY: our own window, created above.
+                let _ = unsafe { DestroyWindow(hwnd) };
+                None
+            }
         }
-        Some(Backdrop { hwnd, last: None })
     }
 
-    /// Covers `rect` (screen px) with rounded corners right under `above`.
-    pub fn place(&mut self, rect: (i32, i32, i32, i32), radius: i32, above: HWND) {
+    /// Covers `rect` (screen px) with `radius` px corners right under `above`, at `opacity`.
+    pub fn place(&mut self, rect: (i32, i32, i32, i32), radius: i32, opacity: f32, above: HWND) {
         let (w, h) = (rect.2 - rect.0, rect.3 - rect.1);
         if w <= 0 || h <= 0 {
             return self.hide();
         }
-        // SAFETY: region and position of our own window; the region is owned by it after.
-        unsafe {
-            if self.last.map(|(r, rad)| (r.2 - r.0, r.3 - r.1, rad)) != Some((w, h, radius)) {
-                SetWindowRgn(self.hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * radius, 2 * radius), true);
-            }
-            // Re-stacked every time: the panel may have been raised above it since.
-            let _ = SetWindowPos(self.hwnd, above, rect.0, rect.1, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if self.last.map(|(r, rad, _)| (r.2 - r.0, r.3 - r.1, rad)) != Some((w, h, radius)) {
+            let size = Vector2 { X: w as f32, Y: h as f32 };
+            let _ = self.visual.SetSize(size);
+            let _ = self.clip.SetSize(size);
+            let _ = self.clip.SetCornerRadius(Vector2 { X: radius as f32, Y: radius as f32 });
         }
-        if self.last.is_none() {
-            // SAFETY: a message to our own window (see backdrop_proc).
-            unsafe { SendMessageW(self.hwnd, WM_NCACTIVATE, WPARAM(1), LPARAM(0)) };
+        if self.last.map(|l| l.2) != Some(opacity) {
+            let _ = self.visual.SetOpacity(opacity);
         }
-        self.last = Some((rect, radius));
+        // SAFETY: position of our own window, re-stacked every time: the panel may have been raised above it since.
+        let _ = unsafe { SetWindowPos(self.hwnd, above, rect.0, rect.1, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+        self.last = Some((rect, radius, opacity));
     }
 
     pub fn hide(&mut self) {

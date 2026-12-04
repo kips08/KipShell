@@ -7,7 +7,7 @@ use crate::control_layout::Rect;
 use crate::settings::{DockHide, Settings};
 
 pub const WIDTH: f32 = 680.0;
-pub const HEIGHT: f32 = 660.0;
+pub const HEIGHT: f32 = 690.0;
 pub const SIDEBAR: f32 = 190.0;
 /// The draggable title strip.
 pub const HEADER: f32 = 52.0;

@@ -531,6 +531,14 @@ pub fn open(focus: Option<String>) {
     }
 }
 
+/// Opens the window on the notes ("Catatan"), as a click on that sidebar entry does: the bar's Notes item.
+pub fn open_notes() {
+    open(None);
+    if let Some(hwnd) = with(|w| w.hwnd) {
+        click(hwnd, Spot::Side(Side::Notes(None)));
+    }
+}
+
 pub fn is_open() -> bool {
     WIN.with(|w| w.try_borrow().map_or(true, |w| w.is_some()))
 }
